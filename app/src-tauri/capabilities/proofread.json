@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "proofread",
+  "description": "The proofread window: read the view, apply, cancel, record or apply a hand correction, read and save the 「この修正を記録する」 checkbox, and listen for view updates.",
+  "windows": [
+    "proofread"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-proofread-view",
+    "allow-proofread-apply",
+    "allow-proofread-cancel",
+    "allow-proofread-record",
+    "allow-proofread-record-edits",
+    "allow-proofread-set-record-edits"
+  ]
+}

@@ -1,0 +1,540 @@
+# ローマ字の並びの中で英語として扱う語（小文字の打ち方 \t 正しい表記）。english_words.py を参照。
+# 節: "# [ツール]"・"# [コマンド]"・"# [記号]"・"# [複数語]" の行から "# [/ツール]"・"# [/コマンド]"・"# [/記号]"・"# [/複数語]"
+# の行までの語がその節に入る（入れ子にしない。終わりの印の後の行はどの節にも入らない）。節は語の表記を変えない。
+# 「記号」の節の語（記号・数字を含む名前）と「複数語」の節の語（2語以上の名前）は load_table の表に入らない
+# （english_words.SYMBOL_NAMES・MULTI_WORD_NAMES）
+# サービス名・製品名
+github	GitHub
+gitlab	GitLab
+slack	Slack
+zoom	Zoom
+teams	Teams
+excel	Excel
+word	Word
+powerpoint	PowerPoint
+outlook	Outlook
+google	Google
+gmail	Gmail
+youtube	YouTube
+notion	Notion
+figma	Figma
+discord	Discord
+line	LINE
+iphone	iPhone
+ipad	iPad
+mac	Mac
+macos	macOS
+windows	Windows
+linux	Linux
+chrome	Chrome
+safari	Safari
+firefox	Firefox
+aws	AWS
+azure	Azure
+jira	Jira
+confluence	Confluence
+trello	Trello
+dropbox	Dropbox
+twitter	Twitter
+instagram	Instagram
+facebook	Facebook
+amazon	Amazon
+android	Android
+python	Python
+rust	Rust
+java	Java
+javascript	JavaScript
+typescript	TypeScript
+react	React
+vscode	VSCode
+chatgpt	ChatGPT
+claude	Claude
+gemini	Gemini
+# 略語
+api	API
+pdf	PDF
+url	URL
+csv	CSV
+json	JSON
+html	HTML
+css	CSS
+sql	SQL
+pr	PR
+ci	CI
+os	OS
+ui	UI
+ux	UX
+pc	PC
+ai	AI
+id	ID
+faq	FAQ
+mtg	MTG
+ok	OK
+wifi	WiFi
+# よく使う英単語（ローマ字としても読めるものを含む）
+branch	branch
+deploy	deploy
+update	update
+test	test
+login	login
+logout	logout
+issue	issue
+review	review
+release	release
+bug	bug
+fix	fix
+main	main
+note	note
+mine	mine
+email	email
+mail	mail
+link	link
+file	file
+folder	folder
+slide	slide
+meeting	meeting
+online	online
+setup	setup
+error	error
+server	server
+data	data
+site	site
+page	page
+app	app
+web	web
+# 追加（2026-11-24、Q9）: よく使われるサービス・製品・道具の名前。打ち方は英字だけで書ける表記に限る。
+# ローマ字の助詞や語とよく重なる名前（deno = で＋の、miro = 見ろ）と、小文字で書くことの多い名前（llama-server、llama.cpp）は入れない
+# 開発・ホスティング・クラウド
+vercel	Vercel
+netlify	Netlify
+supabase	Supabase
+firebase	Firebase
+heroku	Heroku
+cloudflare	Cloudflare
+digitalocean	DigitalOcean
+bitbucket	Bitbucket
+circleci	CircleCI
+jenkins	Jenkins
+sentry	Sentry
+datadog	Datadog
+grafana	Grafana
+prometheus	Prometheus
+kibana	Kibana
+elasticsearch	Elasticsearch
+splunk	Splunk
+pagerduty	PagerDuty
+postman	Postman
+swagger	Swagger
+kubernetes	Kubernetes
+ansible	Ansible
+vagrant	Vagrant
+nginx	nginx
+apache	Apache
+redis	Redis
+postgres	Postgres
+postgresql	PostgreSQL
+mysql	MySQL
+sqlite	SQLite
+mongodb	MongoDB
+mariadb	MariaDB
+dynamodb	DynamoDB
+cassandra	Cassandra
+kafka	Kafka
+rabbitmq	RabbitMQ
+graphql	GraphQL
+bigquery	BigQuery
+snowflake	Snowflake
+databricks	Databricks
+tableau	Tableau
+looker	Looker
+metabase	Metabase
+redash	Redash
+lambda	Lambda
+cloudwatch	CloudWatch
+cloudfront	CloudFront
+cognito	Cognito
+amplify	Amplify
+gcp	GCP
+ecs	ECS
+eks	EKS
+rds	RDS
+sqs	SQS
+iam	IAM
+vpc	VPC
+gke	GKE
+# ビルド・テスト・エディタ
+webpack	webpack
+vite	Vite
+babel	Babel
+eslint	ESLint
+prettier	Prettier
+jest	Jest
+vitest	Vitest
+cypress	Cypress
+playwright	Playwright
+selenium	Selenium
+storybook	Storybook
+homebrew	Homebrew
+vim	Vim
+neovim	Neovim
+emacs	Emacs
+intellij	IntelliJ
+pycharm	PyCharm
+xcode	Xcode
+eclipse	Eclipse
+copilot	Copilot
+iterm	iTerm
+tmux	tmux
+zsh	zsh
+bash	bash
+powershell	PowerShell
+maven	Maven
+cmake	CMake
+llvm	LLVM
+gcc	GCC
+clang	Clang
+pypi	PyPI
+poetry	Poetry
+ruff	Ruff
+mypy	mypy
+pytest	pytest
+rspec	RSpec
+junit	JUnit
+mocha	Mocha
+sourcetree	Sourcetree
+gitkraken	GitKraken
+codepen	CodePen
+replit	Replit
+raycast	Raycast
+# OS・端末
+ubuntu	Ubuntu
+debian	Debian
+centos	CentOS
+fedora	Fedora
+wsl	WSL
+ios	iOS
+ipados	iPadOS
+watchos	watchOS
+macbook	MacBook
+imac	iMac
+airpods	AirPods
+chromebook	Chromebook
+icloud	iCloud
+testflight	TestFlight
+xbox	Xbox
+playstation	PlayStation
+nintendo	Nintendo
+steam	Steam
+kindle	Kindle
+# 言語・フレームワーク・ライブラリ
+django	Django
+flask	Flask
+fastapi	FastAPI
+rails	Rails
+laravel	Laravel
+nestjs	NestJS
+nuxt	Nuxt
+svelte	Svelte
+angular	Angular
+vue	Vue
+jquery	jQuery
+bootstrap	Bootstrap
+tailwind	Tailwind
+sass	Sass
+redux	Redux
+electron	Electron
+tauri	Tauri
+flutter	Flutter
+dart	Dart
+kotlin	Kotlin
+swift	Swift
+swiftui	SwiftUI
+scala	Scala
+haskell	Haskell
+elixir	Elixir
+erlang	Erlang
+ruby	Ruby
+perl	Perl
+php	PHP
+lua	Lua
+julia	Julia
+matlab	MATLAB
+fortran	Fortran
+cobol	COBOL
+golang	Golang
+webassembly	WebAssembly
+wasm	Wasm
+pytorch	PyTorch
+tensorflow	TensorFlow
+keras	Keras
+numpy	NumPy
+pandas	pandas
+jupyter	Jupyter
+colab	Colab
+kaggle	Kaggle
+anaconda	Anaconda
+langchain	LangChain
+unity	Unity
+blender	Blender
+# 形式・仕組みの略語
+yaml	YAML
+toml	TOML
+xml	XML
+markdown	Markdown
+latex	LaTeX
+oauth	OAuth
+jwt	JWT
+ssh	SSH
+ssl	SSL
+tls	TLS
+http	HTTP
+https	HTTPS
+dns	DNS
+vpn	VPN
+cdn	CDN
+sdk	SDK
+cli	CLI
+saas	SaaS
+paas	PaaS
+iaas	IaaS
+crm	CRM
+erp	ERP
+kpi	KPI
+okr	OKR
+seo	SEO
+qa	QA
+usb	USB
+gpu	GPU
+cpu	CPU
+ram	RAM
+ssd	SSD
+lan	LAN
+bluetooth	Bluetooth
+nfc	NFC
+qr	QR
+sms	SMS
+# 仕事・コミュニケーション・デザイン
+chatwork	Chatwork
+kintone	kintone
+backlog	Backlog
+asana	Asana
+clickup	ClickUp
+airtable	Airtable
+zapier	Zapier
+hubspot	HubSpot
+salesforce	Salesforce
+zendesk	Zendesk
+intercom	Intercom
+mailchimp	Mailchimp
+typeform	Typeform
+calendly	Calendly
+docusign	DocuSign
+loom	Loom
+figjam	FigJam
+canva	Canva
+photoshop	Photoshop
+illustrator	Illustrator
+lightroom	Lightroom
+evernote	Evernote
+onenote	OneNote
+onedrive	OneDrive
+sharepoint	SharePoint
+skype	Skype
+webex	Webex
+obsidian	Obsidian
+todoist	Todoist
+gitbook	GitBook
+qiita	Qiita
+zenn	Zenn
+wordpress	WordPress
+shopify	Shopify
+webflow	Webflow
+wix	Wix
+squarespace	Squarespace
+stripe	Stripe
+paypal	PayPal
+paypay	PayPay
+# SNS・メディア・検索
+whatsapp	WhatsApp
+wechat	WeChat
+telegram	Telegram
+messenger	Messenger
+tiktok	TikTok
+bluesky	Bluesky
+mastodon	Mastodon
+reddit	Reddit
+linkedin	LinkedIn
+pinterest	Pinterest
+snapchat	Snapchat
+twitch	Twitch
+spotify	Spotify
+netflix	Netflix
+wikipedia	Wikipedia
+bing	Bing
+yahoo	Yahoo
+duckduckgo	DuckDuckGo
+uber	Uber
+airbnb	Airbnb
+# AI の道具・会社
+openai	OpenAI
+anthropic	Anthropic
+gpt	GPT
+mistral	Mistral
+perplexity	Perplexity
+midjourney	Midjourney
+deepl	DeepL
+grammarly	Grammarly
+notebooklm	NotebookLM
+ollama	Ollama
+cline	Cline
+windsurf	Windsurf
+# 会社・製品
+nvidia	NVIDIA
+intel	Intel
+amd	AMD
+qualcomm	Qualcomm
+samsung	Samsung
+huawei	Huawei
+xiaomi	Xiaomi
+dell	Dell
+lenovo	Lenovo
+asus	ASUS
+ibm	IBM
+oracle	Oracle
+sap	SAP
+adobe	Adobe
+autodesk	Autodesk
+atlassian	Atlassian
+# [ツール]（2026-11-25）: コマンドとして打つ道具の名前。後ろに空白1つとコマンドの語（または読めない英単語）が続く
+# コマンドの形なら、正しい表記にせず打ったまま（git rebase。ユーザー決定 Q5 = A）。表記はほかの節と同じ（git → Git）。
+# ローマ字の語とよく重なる名前（deno = で＋の、node = ので）は入れない
+git	Git
+docker	Docker
+go	Go
+npm	npm
+yarn	Yarn
+pnpm	pnpm
+pip	pip
+bun	Bun
+conda	conda
+gradle	Gradle
+terraform	Terraform
+cargo	cargo
+kubectl	kubectl
+brew	brew
+uv	uv
+npx	npx
+rustup	rustup
+mvn	mvn
+# [/ツール]
+# [コマンド]（2026-11-25）: CLI のコマンド・サブコマンド。英語の文かを見るときは英単語として数える。
+# 日本語の文で名詞としてもよく使う語（test・deploy・update・branch・login）は入れない（kyouha test deploy を英語の文にしない）
+# ローマ字としても読める語（make・run）も入れる（読めない語は表がなくても英語で残る）。use（失せ。kusetsu などの中にも出る）は入れない
+commit	commit
+merge	merge
+push	push
+pull	pull
+make	make
+run	run
+rebase	rebase
+remote	remote
+remove	remove
+info	info
+image	image
+generate	generate
+# [/コマンド]
+# [記号]（2026-11-25）: 記号・数字を含む名前。打ち方は小文字・数字・". - + #"（english_words.SYMBOL_KEY）。
+# load_table の表には入らない（SYMBOL_NAMES）。語の頭の名前にローマ字の続きがくっついたとき（next.jsde → Next.jsで）
+# だけ使う。小文字の打ち方どおりなら、続きを直したときに正しい表記にする。記号のない打ち方（nextjs・gpt4o）は入れない
+next.js	Next.js
+node.js	Node.js
+vue.js	Vue.js
+nuxt.js	Nuxt.js
+three.js	Three.js
+d3.js	D3.js
+chart.js	Chart.js
+express.js	Express.js
+pdf.js	PDF.js
+socket.io	Socket.IO
+llama.cpp	llama.cpp
+gpt-4	GPT-4
+gpt-4o	GPT-4o
+gpt-5	GPT-5
+gpt-3.5	GPT-3.5
+wi-fi	Wi-Fi
+c++	C++
+c#	C#
+f#	F#
+.net	.NET
+asp.net	ASP.NET
+objective-c	Objective-C
+web3	Web3
+python3	Python3
+html5	HTML5
+css3	CSS3
+ipv4	IPv4
+ipv6	IPv6
+utf-8	UTF-8
+usb-c	USB-C
+k8s	k8s
+covid-19	COVID-19
+# [/記号]
+# [複数語]（2026-11-25）: 2語以上の名前。打ち方は小文字の語を空白1つでつないだもの、表記は語ごとの正しい表記
+# （english_words.MULTI_WORD_NAMES）。load_table の表には入らない。並びの中で語全体の並びが名前なら、全部の語を正しい表記で
+# 英語として残す候補を足す（romaji_full_segment）。最初の語が1語の表の語と同じでもよい（google）。道具の名前（git・docker）で
+# 始まる名前は入れない（コマンドの形 Q5 とぶつかる）。英字だけの語に限る（記号・数字を含む名前は「記号」の節）
+google drive	Google Drive
+google docs	Google Docs
+google sheets	Google Sheets
+google slides	Google Slides
+google forms	Google Forms
+google meet	Google Meet
+google maps	Google Maps
+google calendar	Google Calendar
+google photos	Google Photos
+google chrome	Google Chrome
+google cloud	Google Cloud
+google cloud platform	Google Cloud Platform
+google analytics	Google Analytics
+google home	Google Home
+google play	Google Play
+google play store	Google Play Store
+google workspace	Google Workspace
+google colab	Google Colab
+google translate	Google Translate
+microsoft teams	Microsoft Teams
+microsoft word	Microsoft Word
+microsoft excel	Microsoft Excel
+microsoft edge	Microsoft Edge
+microsoft office	Microsoft Office
+microsoft forms	Microsoft Forms
+power bi	Power BI
+power automate	Power Automate
+visual studio	Visual Studio
+visual studio code	Visual Studio Code
+apple music	Apple Music
+apple watch	Apple Watch
+apple pay	Apple Pay
+apple tv	Apple TV
+app store	App Store
+play store	Play Store
+amazon web services	Amazon Web Services
+amazon prime	Amazon Prime
+aws lambda	AWS Lambda
+azure devops	Azure DevOps
+adobe acrobat	Adobe Acrobat
+adobe illustrator	Adobe Illustrator
+adobe photoshop	Adobe Photoshop
+adobe premiere	Adobe Premiere
+adobe xd	Adobe XD
+android studio	Android Studio
+intellij idea	IntelliJ IDEA
+github actions	GitHub Actions
+github copilot	GitHub Copilot
+github pages	GitHub Pages
+github desktop	GitHub Desktop
+claude code	Claude Code
+stack overflow	Stack Overflow
+hugging face	Hugging Face
+final cut pro	Final Cut Pro
+# [/複数語]

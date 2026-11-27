@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-proofread-set-record-edits"
+description = "Enables the proofread_set_record_edits command without any pre-configured scope."
+commands.allow = ["proofread_set_record_edits"]
+
+[[permission]]
+identifier = "deny-proofread-set-record-edits"
+description = "Denies the proofread_set_record_edits command without any pre-configured scope."
+commands.deny = ["proofread_set_record_edits"]

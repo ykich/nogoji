@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "licenses",
+  "description": "The 「ライセンス」 window: read the license notices built into the app, and close (hide) itself on Esc. Nothing else (no events, no file access). The window is created at run time on its first show; Tauri matches this file by the window's label, so it applies all the same.",
+  "windows": ["licenses"],
+  "permissions": ["allow-licenses-text", "allow-licenses-close"]
+}

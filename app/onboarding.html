@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>nogoji の準備</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body class="onboarding">
+    <main>
+      <section aria-labelledby="download-heading">
+        <h1 id="download-heading">モデルのダウンロード</h1>
+
+        <div id="consent">
+          <ul id="consent-intro" class="plain-lines"></ul>
+          <ul id="consent-sizes" class="plain-lines"></ul>
+          <ul id="consent-replaces" class="plain-lines" hidden></ul>
+          <p id="sources-lead" class="description"></p>
+          <ul id="sources" class="sources"></ul>
+          <ul id="consent-notes" class="plain-lines description"></ul>
+        </div>
+
+        <div id="download-state" aria-live="polite">
+          <ul id="state-lines" class="plain-lines"></ul>
+          <div id="bar-block" hidden>
+            <progress id="bar" max="100" value="0" aria-label="ダウンロードの進み具合"></progress>
+            <p id="bar-text" class="bar-text"></p>
+          </div>
+        </div>
+        <p id="error" class="error" role="alert" hidden></p>
+
+        <div class="onboarding-buttons">
+          <button id="download" type="button" hidden>ダウンロードする</button>
+          <button id="retry" type="button" hidden>もう一度</button>
+          <button id="cancel" type="button" hidden>中止</button>
+          <button id="later" type="button" hidden>あとで</button>
+          <button id="close" type="button" hidden>閉じる</button>
+        </div>
+        <p id="later-note" class="description" hidden></p>
+      </section>
+
+      <section id="accessibility" aria-labelledby="accessibility-heading" hidden>
+        <h1 id="accessibility-heading" class="section">アクセシビリティの許可</h1>
+        <ul id="accessibility-lines" class="plain-lines description"></ul>
+        <div class="onboarding-buttons">
+          <button id="open-accessibility" type="button">システム設定を開く</button>
+        </div>
+        <p id="accessibility-state" class="accessibility-state" aria-live="polite"></p>
+        <p id="accessibility-error" class="error" role="alert" hidden></p>
+      </section>
+    </main>
+    <script type="module" src="/src/onboarding.ts"></script>
+  </body>
+</html>

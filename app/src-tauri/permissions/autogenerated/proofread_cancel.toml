@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-proofread-cancel"
+description = "Enables the proofread_cancel command without any pre-configured scope."
+commands.allow = ["proofread_cancel"]
+
+[[permission]]
+identifier = "deny-proofread-cancel"
+description = "Denies the proofread_cancel command without any pre-configured scope."
+commands.deny = ["proofread_cancel"]

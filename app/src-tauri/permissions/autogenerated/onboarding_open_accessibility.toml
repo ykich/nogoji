@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-onboarding-open-accessibility"
+description = "Enables the onboarding_open_accessibility command without any pre-configured scope."
+commands.allow = ["onboarding_open_accessibility"]
+
+[[permission]]
+identifier = "deny-onboarding-open-accessibility"
+description = "Denies the onboarding_open_accessibility command without any pre-configured scope."
+commands.deny = ["onboarding_open_accessibility"]

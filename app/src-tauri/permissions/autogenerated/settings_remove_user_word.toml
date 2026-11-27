@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-settings-remove-user-word"
+description = "Enables the settings_remove_user_word command without any pre-configured scope."
+commands.allow = ["settings_remove_user_word"]
+
+[[permission]]
+identifier = "deny-settings-remove-user-word"
+description = "Denies the settings_remove_user_word command without any pre-configured scope."
+commands.deny = ["settings_remove_user_word"]

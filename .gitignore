@@ -1,0 +1,26 @@
+# 検証用のモデル・データ・出力（コミットしてはいけない第三者のデータセットを含む）
+models/
+data/
+eval/outputs/
+# llama-server のログ（入力の文が載ることがある）
+*.server.log
+
+# 個人の実例（外部に出さない）
+eval/real.md
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+.DS_Store
+
+# Rust
+target/
+
+# アプリ (Tauri) のビルド生成物
+node_modules/
+app/dist/
+app/src-tauri/target/
+app/src-tauri/gen/schemas/

@@ -1,0 +1,292 @@
+//! 実際のモデルを読み込む試験。重みと辞書が要るので、普通の `cargo test` では動かさない（`#[ignore]`）。
+//!
+//! ```sh
+//! cargo test --release -p nogoji-model --test models -- --ignored --test-threads 1
+//! ```
+//!
+//! 場所は環境変数で変えられる（省くとリポジトリの models/ と eval/.venv の辞書）:
+//! `NOGOJI_ZENZ_MODEL` / `NOGOJI_Q_MODEL` / `NOGOJI_SUDACHI_DICT`。
+//! 文はこの試験のために作ったもの。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use nogoji_model::{
+    LoadError, ProofreadError, Proofreader, ProofreaderConfig, SkipReason, SkippedLine, Stage1Settings,
+};
+
+const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+
+fn path_from_env(name: &str, default: &str) -> PathBuf {
+    std::env::var(name)
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(REPO_ROOT).join(default))
+}
+
+fn load() -> Proofreader {
+    load_with(|_| {})
+}
+
+fn config() -> ProofreaderConfig {
+    ProofreaderConfig::new(
+        path_from_env("NOGOJI_ZENZ_MODEL", "models/zenz/zenz-v3.2-small-Q5_K_M.gguf"),
+        path_from_env("NOGOJI_Q_MODEL", "models/nogoji-proofread-v1-Q8_0.gguf"),
+        path_from_env(
+            "NOGOJI_SUDACHI_DICT",
+            "eval/.venv/lib/python3.12/site-packages/sudachidict_core/resources/system.dic",
+        ),
+    )
+}
+
+fn load_with(adjust: impl FnOnce(&mut ProofreaderConfig)) -> Proofreader {
+    let mut config = config();
+    adjust(&mut config);
+    Proofreader::load(&config).expect("モデルと辞書を読み込めない（場所は環境変数で渡す）")
+}
+
+const TEXT: &str = "来週の打ち合わせの資料を用意しまづ。\n\n場所は三階の会議室です。";
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn repeated_calls_on_one_context_give_identical_results() {
+    let mut proofreader = load();
+    let never = AtomicBool::new(false);
+    let first = proofreader.proofread(TEXT, &never).expect("校閲");
+    for _ in 0..5 {
+        let again = proofreader.proofread(TEXT, &never).expect("校閲");
+        assert_eq!(again.stage1, first.stage1);
+        assert_eq!(again.stage2, first.stage2);
+        assert_eq!(again.final_text, first.final_text);
+    }
+    // 空行と改行は残る
+    assert_eq!(first.final_text.matches('\n').count(), 2);
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn cancellation_is_reported_and_the_context_stays_usable() {
+    let mut proofreader = load();
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        proofreader.proofread(TEXT, &cancelled),
+        Err(ProofreadError::Cancelled)
+    ));
+    let never = AtomicBool::new(false);
+    assert!(proofreader.proofread(TEXT, &never).is_ok());
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn proofreader_runs_on_a_background_thread_and_can_be_cancelled_from_another() {
+    let proofreader = load();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let long_text = TEXT.repeat(20);
+    let worker = std::thread::spawn(move || {
+        let mut proofreader = proofreader;
+        proofreader.proofread(&long_text, &worker_cancel)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cancel.store(true, Ordering::Relaxed);
+    let result = worker.join().expect("スレッドが panic した");
+    assert!(matches!(result, Err(ProofreadError::Cancelled)));
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn empty_and_symbol_only_inputs_pass_through() {
+    let mut proofreader = load();
+    let never = AtomicBool::new(false);
+    for text in ["", "\n\n", "```\nlet x = 1;\n```", "!!!"] {
+        let result = proofreader.proofread(text, &never).expect("校閲");
+        assert_eq!(result.final_text, text);
+    }
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn a_line_that_does_not_fit_the_context_is_kept_and_listed() {
+    // コンテキストを小さくして、2行目だけが入らないようにする（指示文とテンプレートで約 60 トークン）
+    let mut proofreader = load_with(|config| config.q.context_size = 160);
+    let never = AtomicBool::new(false);
+    let long_line = "長い行の中身です。".repeat(8);
+    let text = format!("短い行でしまづ。\n{long_line}");
+    let result = proofreader.proofread(&text, &never).expect("校閲");
+    assert_eq!(
+        result.unproofread_lines(),
+        &[SkippedLine {
+            line: 2,
+            reason: SkipReason::TooLong
+        }]
+    );
+    assert!(result.final_text.ends_with(&long_line));
+    assert!(result.final_text.starts_with("短い行でします。"));
+}
+
+/// 段階1 だけで比べる例文の数（dev の一部）
+const STAGE1_ONLY_ROWS: usize = 60;
+
+fn jsonl(relative: &str) -> Vec<serde_json::Value> {
+    let path = PathBuf::from(REPO_ROOT).join(relative);
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{} を読めない: {error}", path.display()));
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("JSON の行"))
+        .collect()
+}
+
+#[test]
+#[ignore = "zenz の重みと Sudachi の辞書、eval/outputs の Python の出力が要る"]
+fn stage1_only_loads_without_the_q_model_and_matches_python_c_only() {
+    // 方式Q を実在しない場所にした設定は、読み込みに失敗する（Q を読みに行く）
+    let mut config = config();
+    config.q_model = Some(PathBuf::from("/nonexistent/q-model.gguf"));
+    config.q.context_size = 0;
+    assert!(matches!(
+        Proofreader::load(&config),
+        Err(LoadError::MissingFile {
+            what: "方式Q のモデル",
+            ..
+        })
+    ));
+    // 同じ設定から q_model だけを外すと読み込める（Q のファイルも、不正な Q の設定も見ない）
+    config.q_model = None;
+    // Python の C だけの出力と比べるので、romaji 段階は止める
+    config.romaji = nogoji_model::romaji::RomajiSettings { enabled: false };
+    let mut proofreader = Proofreader::load(&config).expect("段階1 だけで読み込める");
+    assert!(!proofreader.has_stage2());
+    let never = AtomicBool::new(false);
+    assert!(matches!(
+        proofreader.stage2("文", &never),
+        Err(ProofreadError::Stage2Disabled)
+    ));
+    let python: std::collections::HashMap<String, String> =
+        jsonl("eval/outputs/zenz-recheck-ime-dev__both-m3-noproper__nothink.jsonl")
+            .into_iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap_or_default().to_string(),
+                    row["output"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+    let items = jsonl("eval/datasets/ime_typical_dev.jsonl");
+    let (mut same, mut changed) = (0, 0);
+    for item in items.iter().take(STAGE1_ONLY_ROWS) {
+        let source = item["source"].as_str().expect("source");
+        let result = proofreader.proofread(source, &never).expect("校閲");
+        assert!(!result.stage2_ran() && result.outcome.is_none() && result.unproofread_lines().is_empty());
+        assert_eq!(result.final_text, result.stage1.text);
+        let expected = &python[item["id"].as_str().expect("id")];
+        same += usize::from(&result.final_text == expected);
+        changed += usize::from(result.final_text != source);
+    }
+    // 文は表示しない。件数だけ
+    println!("stage1-only: {same}/{STAGE1_ONLY_ROWS} identical to Python C-only（段階1 が変えた例文 {changed}）");
+    assert_eq!(same, STAGE1_ONLY_ROWS);
+    assert!(changed > 0, "段階1 が何も変えない例文だけでは、比べた意味がない");
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn changing_the_threshold_after_loading_matches_a_run_loaded_with_it() {
+    // 既定（3）で読み込んでから 2 に変えたものと、最初から 2 で読み込んだものを、typo-dev の全行で比べる
+    let mut changed = load();
+    assert_eq!(changed.stage1_settings(), Stage1Settings::default());
+    let two = Stage1Settings::new(2.0).expect("閾値 2");
+    changed.set_stage1_settings(two);
+    let mut loaded = load_with(|config| config.stage1 = two);
+    let never = AtomicBool::new(false);
+    let items = jsonl("eval/datasets/typo_typical_dev.jsonl");
+    let mut same = 0;
+    for item in &items {
+        let source = item["source"].as_str().expect("source");
+        let a = changed.proofread(source, &never).expect("校閲");
+        let b = loaded.proofread(source, &never).expect("校閲");
+        same += usize::from(a.stage1.text == b.stage1.text && a.final_text == b.final_text);
+    }
+    // 文は表示しない。件数だけ
+    println!(
+        "threshold 2 after load: {same}/{} identical to loading with 2",
+        items.len()
+    );
+    assert_eq!(same, items.len());
+    assert_eq!(changed.stage1_settings().threshold(), 2.0);
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn the_romaji_stage_restores_a_dropped_vowel_and_keeps_an_english_word() {
+    use nogoji_model::romaji::ROMAJI_THRESHOLD;
+    let mut proofreader = load_with(|config| config.q_model = None);
+    let never = AtomicBool::new(false);
+    // 文はこの試験のために作ったもの（Python の test_romaji_fix.py の遅い試験と同じ文）
+    let fixed = proofreader
+        .romaji("昔はよくkわで遊んだ。", ROMAJI_THRESHOLD, &never)
+        .expect("romaji");
+    assert!(!fixed.text.contains('k'), "英字が残った");
+    assert_eq!(fixed.edits.len(), 1);
+    let kept = proofreader.romaji("Pythonで集計した。", 4.0, &never).expect("romaji");
+    assert_eq!(kept.text, "Pythonで集計した。");
+    // 校閲の流れでも直り、直した箇所が結果に入る
+    let result = proofreader.proofread("昔はよくkわで遊んだ。", &never).expect("校閲");
+    assert_eq!(result.romaji_edits().len(), 1);
+    assert_eq!(result.final_text, fixed.text);
+    // 取り消すと止まる
+    let cancelled = AtomicBool::new(true);
+    assert!(matches!(
+        proofreader.romaji("昔はよくkわで遊んだ。", ROMAJI_THRESHOLD, &cancelled),
+        Err(ProofreadError::Cancelled)
+    ));
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn romaji_can_be_cancelled_from_another_thread_and_then_gives_the_same_output() {
+    use nogoji_model::romaji::ROMAJI_THRESHOLD;
+    // 文はこの試験のために作ったもの（英字の跡が4か所ある段落を3回つなげる）
+    let paragraph = "資料は共有のDrivenoフォルダにあります。今週中にかkにんしてください。\
+                     質問はSlackniまとめてください。議事録も読んでおいてくだsい。"
+        .repeat(3);
+    let mut proofreader = load_with(|config| config.q_model = None);
+    let never = AtomicBool::new(false);
+    let before = proofreader
+        .romaji(&paragraph, ROMAJI_THRESHOLD, &never)
+        .expect("romaji");
+    assert!(!before.edits.is_empty());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let text = paragraph.clone();
+    let worker = std::thread::spawn(move || {
+        let mut proofreader = proofreader;
+        let result = proofreader.romaji(&text, ROMAJI_THRESHOLD, &worker_cancel);
+        (proofreader, result)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    cancel.store(true, Ordering::Relaxed);
+    let (mut proofreader, result) = worker.join().expect("スレッドが panic した");
+    assert!(matches!(result, Err(ProofreadError::Cancelled)));
+    let after = proofreader
+        .romaji(&paragraph, ROMAJI_THRESHOLD, &never)
+        .expect("romaji");
+    assert_eq!(after, before);
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn the_romaji_stage_follows_neighbouring_katakana() {
+    use nogoji_model::romaji::ROMAJI_THRESHOLD;
+    // 文はこの試験のために作ったもの（片仮名の規則。b9f04f8 の Python でも同じ出力になることを確かめた）
+    let mut proofreader = load_with(|config| config.q_model = None);
+    let never = AtomicBool::new(false);
+    for (typed, expected) in [
+        ("詳細はmールで送ります。", "詳細はメールで送ります。"),
+        ("新しいパソkンを買った。", "新しいパソコンを買った。"),
+        ("会議の後でテストsた。", "会議の後でテストした。"),
+        ("カメrで写真を撮る。", "カメラで写真を撮る。"),
+    ] {
+        let output = proofreader.romaji(typed, ROMAJI_THRESHOLD, &never).expect("romaji");
+        assert_eq!(output.text, expected);
+    }
+}

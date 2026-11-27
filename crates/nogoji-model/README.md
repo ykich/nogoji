@@ -1,0 +1,231 @@
+# nogoji-model
+
+nogoji のモデルを動かす部分です。Python の試作（`eval/nogoji_eval`）の本番の設定と同じ結果を出します。
+
+| 段階 | 中身 | 元にした Python |
+| --- | --- | --- |
+| 段階1（方式C） | Sudachi（分割単位 C）＋ zenz-v3.2-small。設定 `both-m3-noproper` | `zenz_recheck` / `zenz_model` / `zenz_text` |
+| romaji 段階 | 日本語にくっついた英字（ローマ字の打ち間違い）を、キー列の側で直す。zenz を言語モデルとして採点（余裕 6） | `romaji_candidates` / `romaji_fix`（コミット b9f04f8）/ `kana_romaji` |
+| 段階2（方式Q） | 微調整した Sarashina2.2-1B（Q8_0）。行ごと・貪欲法・繰り返しの罰則なし | `q_infer`（gguf）/ `q_format` |
+| 絞り込み | `nogoji_core::final_output`（1か所の変更は 2 文字まで） | `stage2_filter` / `pipeline.final_output` |
+
+流れは「段階1 → romaji 段階 → 段階2 → 絞り込み」です。段階2 と絞り込みの基準の文は、romaji 段階の出力です（romaji 段階の直しは絞り込みで戻されません）。
+
+モデルは llama.cpp を埋め込んで動かします（`llama-cpp-2 =0.1.161`、Metal）。
+
+## 使い方
+
+```rust
+use std::sync::atomic::AtomicBool;
+use nogoji_model::{Proofreader, ProofreaderConfig};
+
+let config = ProofreaderConfig::new(zenz_gguf, q_gguf, sudachi_system_dic); // パスは config.toml から
+let mut proofreader = Proofreader::load(&config)?;   // 辞書とモデル2つを読み、1回通して温める
+let cancel = AtomicBool::new(false);
+let result = proofreader.proofread("直したい文章", &cancel)?;
+println!("{}", result.final_text);                    // アプリに見せる文
+```
+
+### 段階1 だけで動かす（`stage2_enabled = false`）
+
+```rust
+let config = ProofreaderConfig::stage1_only(zenz_gguf, sudachi_system_dic); // q_model は None
+let mut proofreader = Proofreader::load(&config)?;   // 方式Q は読まない（ファイルがなくてもよい）
+let result = proofreader.proofread("直したい文章", &cancel)?;
+assert!(result.stage2.is_none() && result.outcome.is_none());
+```
+
+- `final_text` は段階1 の出力（romaji 段階を通すときは、その出力）です。絞り込みは通しません。
+  Python の C だけの構成と同じにするには、romaji 段階も止めます（`config.romaji = RomajiSettings { enabled: false }`）。
+- `unproofread_lines()` と `reverted()` は空です。`stage2()` を呼ぶと `ProofreadError::Stage2Disabled` が返ります。
+- 方式Q のファイルと設定（`config.q`）は確かめません。読み込み後の footprint は約 85MB です（Q ありの既定では約 445MB）。
+- `ProofreaderConfig::new(...)` で作った設定でも、`config.q_model = None` にすれば同じです。`Proofreader::has_stage2()` で、どちらで読み込んだか分かります。
+- 結果の側では `result.stage2_ran()` が `false` になります（`stage2.is_some()` と同じ）。
+- 例（`run_dataset` / `bench`）は `--no-q` で段階1 だけになります。段階2 の計測・出力は飛ばし、その旨を表示します（`--mode q-on-py` とは一緒に使えません）。
+
+`ProofreadResult` の中身:
+
+| 欄 | 意味 |
+| --- | --- |
+| `stage1` | 段階1 の出力（`text`）、置き換えた箇所（`edits`）、語ごとの判定（`candidates`、調査用） |
+| `stage2` | `Option`。段階2 の生の出力（`text`）、`finish_reason`（`stop` / `length`）、トークン数、直さなかった行（`skipped_lines`）。段階1 だけなら `None` |
+| `outcome` | `Option`。絞り込みの結果（`nogoji_core::Stage2Outcome`）。`outcome.text` は Python の filtered の出力と同じ。段階1 だけなら `None` |
+| `final_text` | アプリに見せる文。絞り込みが失敗（出力が空・前置きの付け足しあり）なら段階2 に渡した文（`stage2_input()`。romaji 段階の出力、止めているときは段階1 の出力） |
+| `reverted()` | 絞り込みで元に戻した変更（位置は `stage2_input()` の文字の番号。差分のウィンドウの基準もこの文） |
+| `unproofread_lines()` | 段階2 で直さなかった行（行番号は 1 から、理由は `too_long` / `empty_output`）。アプリは差分のウィンドウに出す |
+| `timings` | 段階ごとの時間（ミリ秒） |
+
+位置は、すべて文字（Unicode スカラー値）の番号です（`nogoji_core` と同じ）。
+
+### スレッドと取り消し
+
+- `Proofreader` は `Send` ですが、`Sync` ではありません。llama.cpp のコンテキストが、同時に2つの処理を受け付けないためです。
+- アプリでは、専用のスレッドに持たせて依頼を channel で渡すか、`Mutex<Proofreader>` に入れて使います。
+- 取り消しは `Arc<AtomicBool>` を共有し、別のスレッドから `store(true)` します。
+  段階1 は語ごと、段階2 は行ごととトークンごとに確かめ、`ProofreadError::Cancelled` で戻ります。取り消した後も、同じ `Proofreader` をそのまま使えます。
+- llama.cpp の初期化（`LlamaBackend::init`）は、プロセスに1回だけです。このクレートが1回だけ行います。ほかのクレートから先に初期化しないでください。
+
+### 設定（`ProofreaderConfig`）
+
+既定値は Python の試作と同じです。
+
+| 欄 | 既定値 | 説明 |
+| --- | --- | --- |
+| `zenz.flash_attention` | `Disabled` | 試作（llama-cpp-python）と同じ。有効にすると対数確率が約 1e-2 変わる |
+| `q.flash_attention` | `Auto` | 試作（llama-server、`-fa` の指定なし）と同じ。dev では `Disabled` でも全件同じ出力だった |
+| `q.context_size` | 4096 | 試作は 8192。KV キャッシュの大きさに比例する（読み込み後の footprint は 8192 で約 780MB、4096 で約 445MB、2048 で約 280MB）。1行のプロンプトと出力の上限（入力のトークン数 × 1.5 + 64）の合計がこれを超える行は、直さずに残す（`too_long`） |
+| `*.gpu` | `true` | `false` で CPU だけ（2〜4 倍遅く、対数確率も少し変わる） |
+| `romaji` | 通す | romaji 段階（ローマ字の打ち間違いを直す）を通すか。`RomajiSettings { enabled }` |
+| `stage1` | 閾値 3.0 | 段階1 が置き換える余裕（語単位と文単位の小さいほう）の下限。下げるほど多く直し、正しい文を変えることも増える。`Stage1Settings::new(閾値)` で作る（下を参照） |
+
+### 直す強さ（段階1 の閾値）を変える
+
+アプリの設定「直す強さ」は、段階1 の閾値に当てはめます（控えめ = 3、強め = 2。既定の値は 3 のまま）。
+読み込み直さずに変えられます。次の `proofread` から効きます。
+
+```rust
+use nogoji_model::Stage1Settings;
+
+let strong = Stage1Settings::new(2.0)?;                 // 不正な値なら SettingsError
+proofreader.set_stage1_settings(strong);                 // 強め（失敗しない）
+proofreader.set_stage1_settings(Stage1Settings::default()); // 控えめ（3）
+let now = proofreader.stage1_settings().threshold();
+```
+
+- 閾値を確かめるのは `Stage1Settings::new` の1か所だけです。負の数・NaN・無限大は `SettingsError::InvalidThreshold` になります。
+  欄は外から書き換えられないので、不正な設定は作れません。そのため `set_stage1_settings`・`run_stage1_with_settings`・読み込みは、確かめ直さずに受け取ります（失敗しません）。
+- 読み込むときから変えるなら `config.stage1 = Stage1Settings::new(2.0)?` です。
+- dev での目安（C→Q、2026-11-23）は次のとおりです。
+
+  | 閾値 | ime-typical の修正 | 正しい文を変えた件数（235件中） |
+  | --- | --- | --- |
+  | 3 | 54 | 8（3.4%） |
+  | 2 | 62 | 11（4.7%） |
+
+- 中身は `Pipeline`（モデル・形態素解析・段階1 の設定をまとめた型。`nogoji_model::Pipeline` として公開）です。偽の部品でも組み立てられるので、試験はそちらで書いています。
+
+### romaji 段階
+
+ローマ字入力の打ち間違いで日本語に残った英字（「さmくて」「Drivenoフォルダ」）を、キー列に戻して直します。
+中身は Python の参照実装（`eval/nogoji_eval/romaji_candidates.py` と `romaji_fix.py`、コミット b9f04f8。7d23e07 に片仮名の規則を足したもの）と同じです。説明は `src/romaji/mod.rs` にあります。
+- 英字だった部分は、前後の文字種に合わせて書きます（`romaji::scripts::latin_scripts`。例: パソkン → パソコン、詳細はmール → メール と めール の両方を同じ費用で作って採点）。片仮名の語を読みに戻した候補は、仮名漢字変換にかけず、片仮名で書き直します。
+
+- 既定で通します。`config.romaji = RomajiSettings { enabled: false }` か、読み込んだ後に
+  `proofreader.set_romaji_settings(RomajiSettings { enabled: false })` で止めます。止めると、出力は今までと全く同じです（dev 504/504 で確認）。
+- 段階2 がない設定（`stage1_only`）でも、romaji 段階は通します。そのときの `final_text` は romaji 段階の出力です（2026-11-23 に決定）。
+- 結果: `result.romaji`（段階の出力・直した箇所・英字の範囲ごとの記録）、`result.romaji_edits()`（直した箇所。範囲は窓全体＝英字と左右の語。位置は段階1 の出力の文字の番号。最小の差分は差分のウィンドウの `side_by_side` が作る）、
+  `result.stage2_input()`（段階2 に渡した文）、`result.timings.romaji_ms`。
+- 隣の漢字語の別の読みは、Sudachi の辞書を引いて求めます（`nogoji_core::SudachiReading::lookup`。SudachiPy の `Dictionary.lookup` と同じ）。
+- 速くするための工夫（結果は Python と同じ。dev の 67 範囲で、選んだ置き換えがすべて同じ）:
+  - 候補の採点と仮名漢字変換のビーム探索を、系列を分けて1回の評価にまとめる。プロンプトは1回だけ評価し、その KV を各系列に写す。
+  - まとめた評価は zenz の2つ目のコンテキスト（系列 32、unified KV）で行う。段階1 の数値は変わらない。
+  - まとめ方が違うので、点数は Python（まとめない評価）と約 1e-3〜1e-2 違う（dev で余裕の差は最大 0.011）。
+    点数は塊の分け方（何個を1回の評価に入れるか）でも変わる。同じ入力なら毎回同じだが、余裕が閾値 6 ちょうど付近の範囲では、
+    Python と採否が変わりうる（dev では、閾値から 0.5 以内の範囲はなかった）。
+  - 候補は上限の前にすべて作る（Python の説明文の「上限の前に全部作らない」とは違う。2026-11-23 に了承）。
+    理由: Rust では候補作りが速い（候補 2504 個の重い窓でも1回 14ms）。費用の順に作って途中で止めると、
+    同じ費用の候補の並び（Python の dict の順と、分け方ごとに交互に並べる規則）をそろえるのが難しくなるため。
+- 2つ目のコンテキストの分、読み込み後の footprint が約 40MB 増えます（4096 の既定で約 445MB → 約 487MB）。
+  romaji 段階を止めていても確保します（実行中に `set_romaji_settings` で切り替えられるようにするため）。
+- 段階2 は、romaji 段階が直した窓（と、それに接する所）を書き換えられません。絞り込みの後で、そこに重なる・接する段階2 の変更を戻します
+  （理由は `RevertReason::RomajiFixed`。`pipeline::finish_protecting`）。段階2 が、romaji 段階の正しい直しの隣を書き換える例があったため
+  （「おくりまsた」→ romaji「おくりました」→ 段階2「おきました」）。窓から離れた所の段階2 の直しは残ります。
+- 1つの文章で調べる英字の範囲は、先頭から 64 個まで（`MAX_LATIN_SPANS`）。超えた分は直さず、`RomajiOutput::skipped_spans` に数えます。
+- 取り消しは、英字の範囲ごと、まとめた評価の塊（最大 31 個の候補）ごと、仮名漢字変換のビーム探索の一歩ごとに確かめます。
+- 関数の `pipeline::proofread` / `proofread_with` / `proofread_with_settings` / `proofread_stage1_only` は、romaji なしの旧経路です
+  （`Proofreader::proofread` と `Pipeline::proofread` は romaji 段階を通します）。
+
+### ログ
+
+- 既定では、llama.cpp と ggml のログを1行も出しません（入力の文章をログに出さない方針のため）。
+  - 初期化（`LlamaBackend::init`）の前に、ログの受け口（`llama_log_set` / `ggml_log_set`）を何もしない関数にしています。
+  - 初期化の中で Metal の準備のログが出るので、初期化の後では間に合いません（以前はこの分が漏れていました）。
+- 読み込みや評価の失敗は、ログではなくエラーの型（`LoadError` / `ModelError`）で返します。
+  ただし、llama.cpp がログにだけ書く細かい理由（例: GGUF の中身のどこが壊れているか）は見えなくなります。
+- 原因を調べるときは、環境変数 `NOGOJI_LLAMA_LOG=1` を付けて起動すると、llama.cpp の既定（標準エラー）に戻ります。
+- llama-cpp-2 自身が、zenz の読み込みのときに `saved ptr: 0x…` の1行を標準エラーに出します（クレートの中の `eprintln!`。ポインタの値だけで、文章は含みません）。これは止められません。
+
+### 読み込む前のファイルの確認
+
+`Proofreader::load` は、llama.cpp と sudachi.rs に渡す前に、次を確かめます。
+
+| ファイル | 確かめること | 違ったときのエラー |
+| --- | --- | --- |
+| zenz・方式Q の GGUF | 存在する / 普通のファイル（ディレクトリ・パイプでない） / 4 GiB 以内 / 先頭 4 バイトが `GGUF` | ない: `MissingFile`、それ以外: `InvalidModelFile { kind, path, reason }` |
+| Sudachi の辞書 | 存在する / 普通のファイル / 1 GiB 以内 | 同上 |
+
+- `reason` は `NotARegularFile` / `TooLarge { bytes, limit }` / `NotGguf` / `Unreadable` のどれかです。上限は `files::MAX_GGUF_BYTES` と `files::MAX_DICTIONARY_BYTES` です。
+- シンボリックリンクは、たどった先のファイルで確かめます。
+- 段階1 だけの設定では、方式Q のファイルは確かめません。
+
+### 移行（段階1 だけの対応で変わったところ）
+
+| 前 | 今 |
+| --- | --- |
+| `ProofreaderConfig.q_model: PathBuf` | `Option<PathBuf>`（`new(...)` は `Some` を入れるので、呼び出し方は同じ） |
+| `result.stage2.text` | `result.stage2.as_ref().map(\|s\| &s.text)` など |
+| `result.outcome.status` | `result.outcome.as_ref().map(\|o\| o.status)` など |
+| `ProofreaderConfig: Eq` | `PartialEq` だけ（閾値を `f64` で持つため） |
+
+`final_text`・`reverted()`・`unproofread_lines()`・`proofread()` の呼び方は変わりません。
+
+## Python との違い（意図したもの）
+
+- 1行のプロンプトと出力の上限がコンテキストに入らないとき、その行だけ段階1 の出力のまま残し、`unproofread_lines()` に `too_long` で入れます。
+  Python（llama-server、コンテキスト 8192）は、コンテキストが埋まったところで出力を打ち切ります。
+- 中身のある行にモデルが何も返さなかったとき、その行だけ段階1 の出力のまま残し、`empty_output` で入れます。
+  Python は例文ごと失敗（error の行）にします。dev では、どちらも起きていません。
+- 入力の行そのものが `</s>` で終わるときは、出力の末尾の `</s>` を取り除きません（利用者が書いた文字列を消さないため）。
+
+- 段階2 のプロンプトで、利用者の文は特殊トークンとして解釈しません（文中の `</s>` や `<|user|>` で会話の形が崩れないようにするため）。
+  llama-server は描いたプロンプト全体を特殊トークンとして解釈します。文中に印の文字列があるときだけ結果が変わります（dev のデータには、ありません）。
+- 段階1 は、余裕が閾値 3 に届きえない語（元の表記の対数確率が −3 より高い語）のビーム探索を飛ばします。Python は `--min-margin 2` で候補を保存してから閾値 3 で選んでいます。
+  余裕は −（元の表記の対数確率）を超えないので、結果は変わりません。
+- 段階1 の置き換え（`stage1.edits`）は、位置の順に並べます（Python の出力の行は余裕の順）。文は同じです。
+
+## 計測（2026-11-23、M2 Pro 16GB、負荷平均 約5。GPU を使うほかのアプリが動いていた）
+
+| 項目 | 結果 |
+| --- | --- |
+| 読み込み（ビルド直後の1回目） | 約 9.4 秒（うち Metal のシェーダーのコンパイル 約 5.7 秒。意図して再現はできない） |
+| 読み込み（2回目以降） | 0.9〜2.0 秒（辞書 0.1、zenz 0.15、方式Q 0.26〜1.4、温め 0.3） |
+| メモリ（読み込み後） | footprint 約 780MB（`q.context_size` 8192）/ 約 445MB（4096、既定）/ 約 280MB（2048）。RSS は約 2.3GB（mmap したモデルのファイルを含む） |
+| 短い文（34 字） | 合計 p50 約 495ms / p95 約 535ms（段階1 約 140ms、段階2 約 350ms） |
+| 長い文（251 字、1行） | 合計 p50 約 3.4 秒 / p95 約 3.5 秒（段階1 約 1.5 秒、段階2 約 1.9 秒） |
+| 同じ入力の繰り返し | 120 回すべて同じ出力。footprint は 776→786→795→798MB（180 回）で、増え方が小さくなっていく |
+
+- 段階2 は、同じ条件の llama-server とほぼ同じ速さです（短い文 360 対 352ms、長い文 1941 対 1927ms）。
+- 段階1 は、Python（llama-cpp-python）より 1〜2 割遅いです（短い文 138 対 120ms、長い文 1498 対 1400ms）。
+
+## 試験
+
+romaji 段階の、モデルを使わない部分（キーの表・仮名の変換・範囲・分け方・編集・候補の並び）は、
+`tests/romaji_golden.rs` が Python の参照実装の記録（`tests/fixtures/romaji_golden.json`）と並びまで比べます。
+記録は `tools/export_romaji_golden.py` が書き出します（b9f04f8 のコードを取り出して `NOGOJI_EVAL_DIR` で渡す）。
+
+```sh
+. "$HOME/.cargo/env"
+cargo test -p nogoji-model                       # モデルの要らない試験（プロンプト・テンプレート・上限・段取りを偽物のモデルで）
+cargo test -p nogoji-model --no-default-features # llama.cpp をビルドせずに、同じ試験
+cargo test --release -p nogoji-model --test models -- --ignored --test-threads 1   # 実際のモデル（重みと辞書が要る）
+```
+
+`tests/models.rs` は、モデルと辞書の場所を環境変数（`NOGOJI_ZENZ_MODEL` / `NOGOJI_Q_MODEL` / `NOGOJI_SUDACHI_DICT`）で受け取ります。
+省くと、リポジトリの `models/` と `eval/.venv` の中の辞書を使います。
+
+## Python との突き合わせ（例）
+
+```sh
+cargo build --release -p nogoji-model --examples
+./target/release/examples/run_dataset --name typo-dev --mode full --dataset eval/datasets/typo_typical_dev.jsonl
+./target/release/examples/run_dataset --name typo-dev --mode q-on-py --flash disabled \
+  --dataset eval/datasets/typo_typical_dev.jsonl \
+  --python-stage1 eval/outputs/zenz-recheck-typo-dev__both-m3-noproper__nothink.jsonl
+cd eval && uv run python -m nogoji_eval.report ../data/rust-model/rust-c-q__typo-dev__filtered.jsonl
+./target/release/examples/bench --repeat 20     # 読み込み時間・メモリ・処理時間・繰り返し
+```
+
+- `--mode romaji` は romaji 段階だけを通し、Python の `romaji_fix` の候補ファイルと同じ中身（範囲ごとの窓・候補の数・上位3件・余裕）を書きます。
+  `--no-romaji` を付けると、ほかのモードで romaji 段階を止めます。
+- `--mode stage1` は段階1 だけ、`full` は段階1 → 段階2 → 絞り込み、`q-on-py` は Python の段階1 の出力を段階2 に通します（段階2 だけを比べるため）。`app` はアプリの入口 `Proofreader::proofread()` をそのまま通し、`final_text` を `output` に書きます（`rust-app__<name>.jsonl`）。
+- 出力は `data/rust-model/`（git の対象外）に書きます。非公開の評価用データの文を含むので、コミットしません。端末には件数と時間だけを出します。

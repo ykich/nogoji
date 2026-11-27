@@ -1,0 +1,321 @@
+//! Reads the selection: snapshot the clipboard, send Cmd+C, wait for the copy.
+
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use tauri::AppHandle;
+
+use super::apps::{self, AppRef};
+use super::clipboard::Clipboard;
+use super::guard::RestoreGuard;
+use super::main_thread::MainThreadError;
+use super::{keys, millis, whole_field, Outcome};
+use crate::config::Config;
+use crate::log;
+use crate::transform::char_count;
+
+const COPY_POLL: Duration = Duration::from_millis(10);
+/// changeCount must stay still for this long before we trust it: apps may
+/// write to the pasteboard in several steps (clear, then add types).
+const COPY_SETTLE: Duration = Duration::from_millis(30);
+const COPY_SETTLE_MAX_ROUNDS: u32 = 10;
+/// After the copy timeout, slow apps get this much longer. A copy arriving in
+/// this window is not used, but the original clipboard is put back.
+const COPY_LATE_GRACE: Duration = Duration::from_millis(200);
+
+/// Longest the copy step can take with `copy_timeout`: the timeout, the late
+/// grace, and two full settle waits (one in the loop, one after it).
+pub fn copy_wait_limit(copy_timeout: Duration) -> Duration {
+    copy_timeout + COPY_LATE_GRACE + COPY_SETTLE * (2 * COPY_SETTLE_MAX_ROUNDS)
+}
+
+const ABORT_MAIN_THREAD: Outcome = Outcome::Aborted("main thread unavailable");
+
+/// The selected text, plus what is needed to paste back and clean up.
+pub struct Captured {
+    /// The app the text was copied from.
+    pub target: AppRef,
+    pub text: String,
+    /// changeCount right after the copy settled.
+    pub change_count: isize,
+    /// Restores the original clipboard when dropped.
+    pub guard: RestoreGuard,
+    /// nogoji selected the whole field (Cmd+A); undo it if nothing is pasted.
+    pub selected_all: bool,
+}
+
+struct Copied {
+    /// `None` when the pasteboard changed but holds no plain text.
+    text: Option<String>,
+    change_count: isize,
+}
+
+enum CopyWait {
+    /// changeCount never moved: nothing was selected.
+    Unchanged,
+    /// The copy landed only after the timeout; holds the settled changeCount.
+    Late(isize),
+    Copied(Copied),
+}
+
+/// What the guard should expect after the copy wait failed half-way: the
+/// pasteboard moved, so restore it (`Some`); or it did not, so leave it.
+fn expectation_after_failed_wait(baseline: isize, current: isize) -> Option<isize> {
+    (current != baseline).then_some(current)
+}
+
+pub(super) fn main_thread_failed(error: MainThreadError) -> Outcome {
+    log::line(&format!("flow aborted: {error}"));
+    ABORT_MAIN_THREAD
+}
+
+/// Runs the capture half of the flow. `Err` carries the outcome when there
+/// is nothing to proofread; the clipboard is already back to normal then.
+pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
+    let target = frontmost_target(app)?;
+    match keys::wait_for_keys_released(keys::KEY_RELEASE_TIMEOUT) {
+        Ok(waited) => log::line(&format!("keys-released ms={}", millis(waited))),
+        Err(error) => {
+            log::line(&format!("copy skipped: {error}"));
+            return Err(Outcome::Aborted("keys not released before copy"));
+        }
+    }
+    // Snapshot as late as possible (right before Cmd+C), so anything written
+    // while we waited for the keys is part of the snapshot, not mistaken for
+    // the selection.
+    let clipboard = Clipboard::new(app);
+    let step = Instant::now();
+    let snapshot = clipboard.snapshot().map_err(main_thread_failed)?;
+    log::line(&format!(
+        "snapshot ms={} change_count={} {}",
+        millis(step.elapsed()),
+        snapshot.change_count,
+        snapshot.describe()
+    ));
+    // Cmd+C goes to whatever is frontmost: make sure it is still the target.
+    ensure_still_frontmost(app, &target, "before Cmd+C")?;
+    let baseline = snapshot.change_count;
+    // Returning `Err` from here on drops the guard, which restores the
+    // clipboard (only if it was changed).
+    let mut guard = RestoreGuard::new(clipboard, snapshot);
+    let (text, change_count, selected_all) = copy_text(app, config, &target, &mut guard, baseline)?;
+    // The text must come from the app we will paste into.
+    if let Err(outcome) = ensure_still_frontmost(app, &target, "after copy") {
+        if selected_all {
+            whole_field::deselect(app, &target);
+        }
+        return Err(outcome);
+    }
+    Ok(Captured {
+        target,
+        text,
+        change_count,
+        guard,
+        selected_all,
+    })
+}
+
+/// The selection, or with the select-all option and nothing selected, the
+/// whole text field (reusing the snapshot taken before the first Cmd+C).
+/// The flag says whether nogoji selected the whole field.
+fn copy_text(
+    app: &AppHandle,
+    config: &Config,
+    target: &AppRef,
+    guard: &mut RestoreGuard,
+    baseline: isize,
+) -> Result<(String, isize, bool), Outcome> {
+    match copy_into(config, guard, baseline) {
+        Ok((text, count)) => Ok((text, count, false)),
+        Err(Outcome::NoSelection) if config.select_all_when_empty => {
+            whole_field::copy_whole_field(app, config, target, guard, baseline)
+                .map(|(text, count)| (text, count, true))
+        }
+        Err(outcome) => Err(outcome),
+    }
+}
+
+/// Sends Cmd+C and waits for the selection. `guard` holds the snapshot
+/// taken before the first Cmd+C (`baseline` is its changeCount); it is armed
+/// whenever the pasteboard is known (or likely) to have changed.
+pub(super) fn copy_into(
+    config: &Config,
+    guard: &mut RestoreGuard,
+    baseline: isize,
+) -> Result<(String, isize), Outcome> {
+    if let Err(error) = keys::post_cmd_key(keys::KEYCODE_C) {
+        log::line(&format!("copy skipped: {error}"));
+        return Err(Outcome::Aborted("could not post Cmd+C"));
+    }
+    let waited = match wait_for_copy(guard.clipboard(), baseline, config.copy_timeout) {
+        Ok(waited) => waited,
+        Err(error) => {
+            arm_after_failed_wait(guard, baseline);
+            return Err(main_thread_failed(error));
+        }
+    };
+    selection_from(waited, guard)
+}
+
+/// The wait failed half-way (main thread did not answer). If the pasteboard
+/// moved meanwhile, arm the guard so the drop puts the original back.
+fn arm_after_failed_wait(guard: &mut RestoreGuard, baseline: isize) {
+    match guard.clipboard().change_count() {
+        Ok(current) => {
+            if let Some(expected) = expectation_after_failed_wait(baseline, current) {
+                guard.expect(expected);
+            }
+        }
+        Err(error) => log::line(&format!("restore not armed: {error}")),
+    }
+}
+
+/// Aborts the capture if another app came to the front.
+pub(super) fn ensure_still_frontmost(
+    app: &AppHandle,
+    target: &AppRef,
+    stage: &str,
+) -> Result<(), Outcome> {
+    match apps::frontmost(app) {
+        Ok(Some(current)) if current.pid == target.pid => Ok(()),
+        Ok(current) => {
+            log::line(&format!(
+                "copy aborted ({stage}): frontmost is now {}",
+                current.map_or_else(|| "<unknown>".to_owned(), |app| app.bundle_id)
+            ));
+            Err(Outcome::Aborted("frontmost app changed during copy"))
+        }
+        Err(error) => Err(main_thread_failed(error)),
+    }
+}
+
+/// Arms the guard as soon as the pasteboard is known to have changed.
+/// Returning `Err` drops the guard in `capture`, which restores the clipboard.
+fn selection_from(waited: CopyWait, guard: &mut RestoreGuard) -> Result<(String, isize), Outcome> {
+    match waited {
+        // The pasteboard never changed: leave it completely untouched.
+        CopyWait::Unchanged => Err(Outcome::NoSelection),
+        CopyWait::Late(change_count) => {
+            guard.expect(change_count);
+            Err(Outcome::Aborted("copy arrived after timeout"))
+        }
+        CopyWait::Copied(copied) => {
+            guard.expect(copied.change_count);
+            copied
+                .text
+                .map(|text| (text, copied.change_count))
+                .ok_or(Outcome::NonTextSelection)
+        }
+    }
+}
+
+/// The app in front, unless it is nogoji itself.
+pub fn frontmost_target(app: &AppHandle) -> Result<AppRef, Outcome> {
+    let Some(target) = apps::frontmost(app).map_err(main_thread_failed)? else {
+        return Err(Outcome::Aborted("frontmost app unknown"));
+    };
+    log::line(&format!(
+        "hotkey frontmost={} pid={}",
+        target.bundle_id, target.pid
+    ));
+    if target.is_self() {
+        // e.g. the hotkey was pressed in nogoji's own settings window.
+        return Err(Outcome::Aborted("frontmost app is nogoji itself"));
+    }
+    Ok(target)
+}
+
+/// Waits until changeCount has stopped moving and returns it.
+fn settle_change_count(clipboard: &Clipboard) -> Result<isize, MainThreadError> {
+    let mut count = clipboard.change_count()?;
+    for _ in 0..COPY_SETTLE_MAX_ROUNDS {
+        sleep(COPY_SETTLE);
+        let now = clipboard.change_count()?;
+        if now == count {
+            break;
+        }
+        count = now;
+    }
+    Ok(count)
+}
+
+/// Polls for the result of Cmd+C. The check runs once more after the last
+/// sleep, and again after a grace period, so a slow copy is not left behind
+/// in the clipboard unnoticed.
+fn wait_for_copy(
+    clipboard: &Clipboard,
+    baseline: isize,
+    timeout: Duration,
+) -> Result<CopyWait, MainThreadError> {
+    let started = Instant::now();
+    let mut changed = false;
+    loop {
+        if clipboard.change_count()? != baseline {
+            changed = true;
+            let count = settle_change_count(clipboard)?;
+            let read = clipboard.read_text()?;
+            // Only accept text read while the pasteboard was stable.
+            if read.text.is_some() && read.change_count == count {
+                return Ok(CopyWait::Copied(log_copied(
+                    count,
+                    read.text,
+                    started.elapsed(),
+                )));
+            }
+        }
+        if started.elapsed() >= timeout {
+            break;
+        }
+        sleep(COPY_POLL);
+    }
+    if changed {
+        let count = settle_change_count(clipboard)?;
+        return Ok(CopyWait::Copied(log_copied(count, None, started.elapsed())));
+    }
+    wait_for_late_copy(clipboard, baseline, timeout, started)
+}
+
+fn wait_for_late_copy(
+    clipboard: &Clipboard,
+    baseline: isize,
+    timeout: Duration,
+    started: Instant,
+) -> Result<CopyWait, MainThreadError> {
+    sleep(COPY_LATE_GRACE);
+    if clipboard.change_count()? != baseline {
+        let count = settle_change_count(clipboard)?;
+        log::line(&format!(
+            "copy: LATE, changed only after {} ms (timeout {} ms), change_count={count}",
+            millis(started.elapsed()),
+            millis(timeout)
+        ));
+        return Ok(CopyWait::Late(count));
+    }
+    log::line(&format!(
+        "copy: changeCount unchanged after {} ms (timeout {} ms + grace)",
+        millis(started.elapsed()),
+        millis(timeout)
+    ));
+    Ok(CopyWait::Unchanged)
+}
+
+fn log_copied(change_count: isize, text: Option<String>, waited: Duration) -> Copied {
+    let chars = text.as_deref().map(char_count);
+    log::line(&format!(
+        "copy ms={} change_count={change_count} chars={chars:?}",
+        millis(waited)
+    ));
+    Copied { text, change_count }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_wait_restores_only_when_the_pasteboard_moved() {
+        assert_eq!(expectation_after_failed_wait(7, 7), None);
+        assert_eq!(expectation_after_failed_wait(7, 8), Some(8));
+        assert_eq!(expectation_after_failed_wait(7, 12), Some(12));
+    }
+}

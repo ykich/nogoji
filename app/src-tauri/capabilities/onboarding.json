@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "onboarding",
+  "description": "The first-run window 「nogoji の準備」: read what the download needs, start, poll and cancel it (the download itself runs in Rust; the page fetches nothing), read the Accessibility permission and open its pane in System Settings, and close (hide) itself. Nothing else (no events, no file access). The window is created at run time on its first show; Tauri matches this file by the window's label.",
+  "windows": ["onboarding"],
+  "permissions": [
+    "allow-onboarding-status",
+    "allow-onboarding-start",
+    "allow-onboarding-progress",
+    "allow-onboarding-cancel",
+    "allow-onboarding-accessibility",
+    "allow-onboarding-open-accessibility",
+    "allow-onboarding-close"
+  ]
+}

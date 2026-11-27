@@ -1,0 +1,29 @@
+{
+  "name": "nogoji-app",
+  "private": true,
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.15.0",
+  "scripts": {
+    "dev": "vite",
+    "build": "pnpm notices:check && pnpm typecheck && vite build",
+    "notices:check": "python3 ../tools/third_party_notices.py --check",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.e2e.json",
+    "tauri": "tauri",
+    "test": "node --test src/*.test.ts",
+    "e2e": "playwright test"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.62.1",
+    "@tauri-apps/cli": "2.12.6",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "nogoji-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74.1"
+license = "MIT"
+description = "nogoji のモデルに依存しない部品（保護範囲・分割・変更の絞り込み・差分の表示用モデル）"
+publish = false
+
+[features]
+default = ["sudachi"]
+# 読みを求める実装（sudachi.rs）。辞書（system.dic）のパスは実行時に渡す
+sudachi = ["dep:sudachi"]
+
+[dependencies]
+serde = { version = "=1.0.229", features = ["derive"] }
+thiserror = "=2.0.21"
+# sudachi.rs v0.7.0（crates.io には無いので、タグのコミットで固定する）
+sudachi = { git = "https://github.com/WorksApplications/sudachi.rs", rev = "5de0410b6edfd428fc510cc9763440772e9619d5", optional = true }
+
+[dev-dependencies]
+serde_json = "=1.0.154"

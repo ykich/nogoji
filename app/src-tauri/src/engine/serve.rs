@@ -1,0 +1,227 @@
+//! Serving one job on the worker thread: strength, the models (or the demo
+//! transform), and what is logged (counts and timings, never text).
+
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use nogoji_model::{ProofreadError, ProofreadResult, Proofreader, SkipReason};
+
+use super::{Backend, Engine, Job, JobError, JobEvent, Proofread, MESSAGE_FAILED};
+use crate::diffview::{Unproofread, UnproofreadReason};
+use crate::engine_state::{self, JobPlan};
+use crate::log;
+use crate::romaji_log;
+use crate::strength::Strength;
+use crate::transform::{self, char_count};
+
+const MESSAGE_READING: &str =
+    "文章を解析できませんでした。文章が長すぎる可能性があります（目安は 16,000 字まで）。";
+
+/// The lines logged when a job panicked: the kind, and the number of user
+/// words in use (never the words), so a crash can be tied to the word list.
+fn panic_lines(user_words: Option<usize>) -> Vec<String> {
+    let mut lines = vec!["model failed: kind=panic".to_owned()];
+    if let Some(count) = user_words {
+        lines.push(format!("user_words entries={count}"));
+    }
+    lines
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Served {
+    Done,
+    Panicked,
+}
+
+pub(super) fn serve(state: &Engine, backend: Option<&mut Backend>, job: Job) -> Served {
+    let Job {
+        text,
+        cancel,
+        reply,
+    } = job;
+    if cancel.load(Ordering::Relaxed) {
+        // The flow is gone already; nobody is waiting for an answer.
+        return Served::Done;
+    }
+    let Some(backend) = backend else {
+        let message = match engine_state::plan_job(&state.status()) {
+            JobPlan::Unavailable(message) => message,
+            _ => MESSAGE_FAILED.to_owned(),
+        };
+        reply(JobEvent::Finished(Err(JobError::Unavailable(message))));
+        return Served::Done;
+    };
+    reply(JobEvent::Started);
+    state.set_busy(true);
+    let strength = state.strength();
+    let user_words = match backend {
+        Backend::Model(proofreader) => Some(proofreader.user_word_count()),
+        Backend::Demo(_) => None,
+    };
+    let caught = panic::catch_unwind(AssertUnwindSafe(|| run(backend, &text, &cancel, strength)));
+    state.set_busy(false);
+    let (result, served) = match caught {
+        Ok(result) => (result, Served::Done),
+        Err(_panic) => {
+            for line in panic_lines(user_words) {
+                log::line(&line);
+            }
+            (
+                Err(JobError::Failed(engine_state::MESSAGE_BROKEN)),
+                Served::Panicked,
+            )
+        }
+    };
+    if !reply(JobEvent::Finished(result)) {
+        log::line("engine: result dropped, the flow already ended");
+    }
+    served
+}
+
+/// The one place where 修正の強さ reaches the models: stage 1's threshold,
+/// changed without reloading (from the next proofread). On an error the
+/// previous setting stays and only the kind of error is logged.
+fn apply_strength(backend: &mut Backend, strength: Strength) {
+    let Backend::Model(proofreader) = backend else {
+        return;
+    };
+    let wanted = match strength.stage1_settings() {
+        Ok(settings) => settings,
+        Err(_invalid) => {
+            log::line(&format!(
+                "strength {}: invalid stage-1 settings; keeping the previous ones",
+                strength.as_str()
+            ));
+            return;
+        }
+    };
+    if proofreader.stage1_settings() != wanted {
+        proofreader.set_stage1_settings(wanted);
+        log::line(&format!(
+            "strength {} applied: stage-1 threshold {}",
+            strength.as_str(),
+            wanted.threshold()
+        ));
+    }
+}
+
+/// Proofreads `text` with `strength` applied first; the result records
+/// that strength (so a feedback record names the one actually used).
+pub(super) fn run(
+    backend: &mut Backend,
+    text: &str,
+    cancel: &AtomicBool,
+    strength: Strength,
+) -> Result<Proofread, JobError> {
+    apply_strength(backend, strength);
+    match backend {
+        Backend::Demo(delay) => transform::proofread_cancellable(text, *delay, cancel)
+            .map(|text| Proofread {
+                stage1: text.clone(),
+                text,
+                strength,
+                romaji: None,
+                unproofread: Vec::new(),
+            })
+            .ok_or(JobError::Cancelled),
+        Backend::Model(proofreader) => run_model(proofreader, text, cancel, strength),
+    }
+}
+
+/// Stage 1, then stage 2 and the filter, unless loaded stage-1-only.
+fn run_model(
+    proofreader: &mut Proofreader,
+    text: &str,
+    cancel: &AtomicBool,
+    strength: Strength,
+) -> Result<Proofread, JobError> {
+    let result = proofreader.proofread(text, cancel).map_err(job_error)?;
+    let unproofread: Vec<Unproofread> = result
+        .unproofread_lines()
+        .iter()
+        .map(|skipped| Unproofread {
+            line: skipped.line,
+            reason: match skipped.reason {
+                SkipReason::TooLong => UnproofreadReason::TooLong,
+                SkipReason::EmptyOutput => UnproofreadReason::EmptyOutput,
+            },
+        })
+        .collect();
+    log_result(text, &result, unproofread.len());
+    Ok(Proofread {
+        romaji: result.romaji.as_ref().map(|romaji| romaji.text.clone()),
+        text: result.final_text,
+        stage1: result.stage1.text,
+        strength,
+        unproofread,
+    })
+}
+
+/// Counts and timings only, never text.
+fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
+    let timings = result.timings;
+    let romaji_ms = timings
+        .romaji_ms
+        .map_or_else(|| "-".to_owned(), |ms| format!("{ms:.0}"));
+    let (romaji_edits, romaji_skipped) = result
+        .romaji
+        .as_ref()
+        .map_or((0, 0), |romaji| (romaji.edits.len(), romaji.skipped_spans));
+    log::line(&format!(
+        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
+        char_count(text),
+        char_count(&result.final_text),
+        result.stage2_ran(),
+        timings.stage1_ms,
+        timings.stage2_ms,
+        timings.filter_ms,
+        timings.total_ms,
+        romaji_log::romaji_full_fields(result),
+    ));
+}
+
+/// Logs only the kind: the error texts of the libraries are not checked
+/// to be free of input text.
+fn job_error(error: ProofreadError) -> JobError {
+    let (kind, message) = match error {
+        ProofreadError::Cancelled => return JobError::Cancelled,
+        ProofreadError::Reading(_) => ("reading", MESSAGE_READING),
+        ProofreadError::Model(_) => ("model", MESSAGE_FAILED),
+        ProofreadError::Edit(_) => ("edit", MESSAGE_FAILED),
+        ProofreadError::Filter(_) => ("filter", MESSAGE_FAILED),
+        ProofreadError::Stage2Disabled => ("stage2-disabled", MESSAGE_FAILED),
+    };
+    log::line(&format!("model failed: kind={kind}"));
+    JobError::Failed(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_panic_logs_the_number_of_user_words_only() {
+        assert_eq!(
+            panic_lines(Some(3)),
+            ["model failed: kind=panic", "user_words entries=3"]
+        );
+        assert_eq!(panic_lines(None), ["model failed: kind=panic"]);
+    }
+
+    /// The strength a job ran with is what its result (and so its feedback
+    /// record) carries; there is no placeholder to forget to overwrite.
+    #[test]
+    fn the_result_carries_the_strength_the_job_ran_with() {
+        let never = AtomicBool::new(false);
+        let mut backend = Backend::Demo(Duration::ZERO);
+        for strength in [Strength::Strong, Strength::Conservative] {
+            let Ok(result) = run(&mut backend, "いtも", &never, strength) else {
+                panic!("demo proofread failed");
+            };
+            assert_eq!(result.strength, strength);
+            assert_eq!(result.text, "いつも");
+        }
+    }
+}

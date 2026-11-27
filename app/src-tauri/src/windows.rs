@@ -1,0 +1,345 @@
+//! The windows: show, hide, and the proofread window's size. The first-run
+//! window lives in `onboarding::window`.
+//! Window methods may be called from any thread; Tauri hops to the main
+//! thread itself. Proofread and settings come from tauri.conf.json at
+//! startup; licenses is created on its first show.
+
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    Window, WindowEvent,
+};
+
+use crate::app_state::AppState;
+use crate::licenses;
+use crate::log;
+use crate::onboarding;
+use crate::placement::{self, Point, Rect, Screen};
+use crate::session;
+use crate::textio::main_thread::on_main;
+use crate::window_size::{self, WindowSize};
+
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSEvent, NSScreen, NSWindow};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+pub const PROOFREAD_LABEL: &str = "proofread";
+pub const SETTINGS_LABEL: &str = "settings";
+pub const LICENSES_LABEL: &str = "licenses";
+/// Tells the settings page to reload its values. Mirrors `EVENT` in ipc.ts.
+const EVENT_SETTINGS_OPENED: &str = "settings:opened";
+/// `set_focus` is tried this many times before the flow is cancelled.
+const FOCUS_ATTEMPTS: u32 = 2;
+
+fn window(app: &AppHandle, label: &str) -> Option<WebviewWindow> {
+    let window = app.get_webview_window(label);
+    if window.is_none() {
+        log::line(&format!("window '{label}' is missing"));
+    }
+    window
+}
+
+fn log_failure(action: &str, result: tauri::Result<()>) {
+    if let Err(error) = result {
+        log::line(&format!("window: {action} failed: {error}"));
+    }
+}
+
+/// Logical size of the screen the window is on (or the primary screen).
+fn screen_size(window: &WebviewWindow) -> Option<WindowSize> {
+    let monitor = match window.current_monitor() {
+        Ok(Some(monitor)) => Some(monitor),
+        _ => window.primary_monitor().ok().flatten(),
+    }?;
+    let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+    Some(WindowSize {
+        width: size.width,
+        height: size.height,
+    })
+}
+
+/// Sizes the hidden proofread window at startup: the remembered size, or
+/// 70% of the screen width the first time.
+pub fn prepare_proofread(app: &AppHandle) {
+    let Some(window) = window(app, PROOFREAD_LABEL) else {
+        return;
+    };
+    let state = app.state::<AppState>();
+    let stored = match window_size::load(&state.paths.window_state_file) {
+        Ok(stored) => stored,
+        Err(error) => {
+            log::line(&format!("window size: {error}; using the default"));
+            None
+        }
+    };
+    let Some(screen) = screen_size(&window) else {
+        log::line("window size: screen unknown; keeping the configured size");
+        return;
+    };
+    let size = window_size::initial_size(stored, screen);
+    if let Some(stored) = stored {
+        state.set_saved_window_size(stored);
+    }
+    log::line(&format!(
+        "window size: {}x{} (stored={}, screen={}x{})",
+        size.width,
+        size.height,
+        stored.is_some(),
+        screen.width,
+        screen.height
+    ));
+    log_failure(
+        "set_size",
+        window.set_size(LogicalSize::new(size.width, size.height)),
+    );
+    log_failure("center", window.center());
+}
+
+/// Shows the window and gives it the keyboard. Without focus Enter / Esc
+/// cannot reach it, so the flow is cancelled (as if Esc had been pressed)
+/// rather than left on screen unanswerable.
+pub fn show_proofread(app: &AppHandle) {
+    let Some(window) = window(app, PROOFREAD_LABEL) else {
+        session::request_cancel(app);
+        return;
+    };
+    place_on_active_screen(app, &window);
+    log_failure("show", window.show());
+    if !focus_with_retry(&window) {
+        log::line("window: no focus; cancelling the flow");
+        session::request_cancel(app);
+    }
+}
+
+pub fn focus_proofread(app: &AppHandle) {
+    if let Some(window) = window(app, PROOFREAD_LABEL) {
+        focus_with_retry(&window);
+    }
+}
+
+/// `set_focus` also activates nogoji, so Enter / Esc reach the window.
+fn focus_with_retry(window: &WebviewWindow) -> bool {
+    for attempt in 1..=FOCUS_ATTEMPTS {
+        match window.set_focus() {
+            Ok(()) => return true,
+            Err(error) => log::line(&format!(
+                "window: set_focus attempt {attempt} failed: {error}"
+            )),
+        }
+    }
+    false
+}
+
+/// Shows the proofread window above other apps without taking focus, for a
+/// short notice. Undone by [`hide_notice`].
+pub fn show_notice(app: &AppHandle) {
+    if let Some(window) = window(app, PROOFREAD_LABEL) {
+        log_failure("set_always_on_top", window.set_always_on_top(true));
+        place_on_active_screen(app, &window);
+        log_failure("show", window.show());
+    }
+}
+
+pub fn hide_notice(app: &AppHandle) {
+    hide_proofread(app);
+}
+
+/// Every way the window goes away (Enter, Esc, notice, panic cleanup) ends
+/// here, so always-on-top from a notice can never outlive it.
+pub fn hide_proofread(app: &AppHandle) {
+    if let Some(window) = window(app, PROOFREAD_LABEL) {
+        remember_size(app, &window);
+        log_failure("hide", window.hide());
+        log_failure("set_always_on_top", window.set_always_on_top(false));
+    }
+}
+
+/// Puts the proofread window on the display under the mouse pointer,
+/// centred, with the remembered size (shrunk if the display is smaller).
+/// Falls back to AppKit's main screen (the one with the focused window),
+/// then to the primary display. Done before every show: the size is kept,
+/// the position follows the user.
+fn place_on_active_screen(app: &AppHandle, window: &WebviewWindow) {
+    let stored = app.state::<AppState>().saved_window_size();
+    let pointer = match window.ns_window() {
+        Ok(pointer) => pointer as usize,
+        Err(error) => {
+            log::line(&format!("window: no native window to place: {error}"));
+            return;
+        }
+    };
+    match on_main(app, move |mtm| place_native_window(mtm, pointer, stored)) {
+        Ok(Some(index)) => log::line(&format!("window: placed on display {index}")),
+        Ok(None) => log::line("window: no display found; left where it was"),
+        Err(error) => log::line(&format!("window: placing failed: {error}")),
+    }
+}
+
+/// Main thread only. Returns the index of the display used.
+fn place_native_window(
+    mtm: MainThreadMarker,
+    pointer: usize,
+    stored: Option<WindowSize>,
+) -> Option<usize> {
+    let screens: Vec<Screen> = NSScreen::screens(mtm)
+        .iter()
+        .map(|screen| Screen {
+            frame: to_rect(screen.frame()),
+            visible: to_rect(screen.visibleFrame()),
+        })
+        .collect();
+    let main = NSScreen::mainScreen(mtm).and_then(|main| {
+        let frame = to_rect(main.frame());
+        screens.iter().position(|screen| screen.frame == frame)
+    });
+    let mouse = NSEvent::mouseLocation();
+    let index = placement::choose_screen(
+        &screens,
+        Some(Point {
+            x: mouse.x,
+            y: mouse.y,
+        }),
+        main,
+    )?;
+    // SAFETY: `pointer` is the NSWindow of the proofread window, which lives
+    // as long as the app (it is only ever hidden, never closed), and this
+    // runs on the main thread.
+    let ns_window: &NSWindow = unsafe { &*(pointer as *const NSWindow) };
+    let current = ns_window.frame();
+    let chrome = current.size.height - ns_window.contentRectForFrameRect(current).size.height;
+    let (_content, frame) = placement::place(screens[index].visible, stored, chrome);
+    let rect = NSRect::new(
+        NSPoint::new(frame.x, frame.y),
+        NSSize::new(frame.width, frame.height),
+    );
+    ns_window.setFrame_display(rect, true);
+    Some(index)
+}
+
+fn to_rect(rect: NSRect) -> Rect {
+    Rect {
+        x: rect.origin.x,
+        y: rect.origin.y,
+        width: rect.size.width,
+        height: rect.size.height,
+    }
+}
+
+/// Saves the window's size if the user changed it.
+fn remember_size(app: &AppHandle, window: &WebviewWindow) {
+    let (Ok(physical), Ok(scale)) = (window.inner_size(), window.scale_factor()) else {
+        log::line("window size: could not read the current size");
+        return;
+    };
+    let logical = physical.to_logical::<f64>(scale);
+    let current = WindowSize {
+        width: logical.width,
+        height: logical.height,
+    };
+    let state = app.state::<AppState>();
+    let changed = state
+        .saved_window_size()
+        .is_none_or(|saved| saved.differs_from(&current));
+    if !changed {
+        return;
+    }
+    match window_size::save(&state.paths.window_state_file, current) {
+        Ok(()) => {
+            state.set_saved_window_size(current);
+            log::line(&format!(
+                "window size: saved {}x{}",
+                current.width, current.height
+            ));
+        }
+        Err(error) => log::line(&format!("window size: {error}")),
+    }
+}
+
+pub fn show_settings(app: &AppHandle) {
+    if let Some(window) = window(app, SETTINGS_LABEL) {
+        if let Err(error) = app.emit_to(SETTINGS_LABEL, EVENT_SETTINGS_OPENED, ()) {
+            log::line(&format!("window: settings event failed: {error}"));
+        }
+        log_failure("show", window.show());
+        log_failure("set_focus", window.set_focus());
+    }
+}
+
+pub fn hide_settings(app: &AppHandle) {
+    if let Some(window) = window(app, SETTINGS_LABEL) {
+        log_failure("hide", window.hide());
+    }
+}
+
+/// 「ライセンスの全文を開く」 in the settings window. The first press creates
+/// the window (it is not in tauri.conf.json); later presses show the same
+/// one. The page loads its text itself. A failed create or `show` is
+/// returned for the button; a failed `set_focus` is only logged (the window
+/// is on screen anyway).
+///
+/// Call it off the main thread (`settings_show_licenses` is an async
+/// command): building a window waits for the event loop.
+pub fn show_licenses(app: &AppHandle) -> Result<(), String> {
+    // Not `window()`: no window yet is the normal first press, not a problem.
+    let window = match app.get_webview_window(LICENSES_LABEL) {
+        Some(window) => window,
+        None => {
+            let built = build_licenses(app).map_err(|error| {
+                log::line(&format!("window: create licenses failed: {error}"));
+                error.to_string()
+            })?;
+            // TESTING.md 4.15 checks for this line (once per run).
+            log::line("window: licenses created");
+            built
+        }
+    };
+    window.show().map_err(|error| {
+        log::line(&format!("window: show licenses failed: {error}"));
+        error.to_string()
+    })?;
+    log_failure("set_focus", window.set_focus());
+    Ok(())
+}
+
+/// Created hidden, then shown by [`show_licenses`]. Not maximizable, like
+/// settings: the green button would otherwise go full screen, and hiding a
+/// full-screen window leaves an empty Space behind.
+fn build_licenses(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let page = WebviewUrl::App(licenses::WINDOW_PAGE.into());
+    WebviewWindowBuilder::new(app, LICENSES_LABEL, page)
+        .title(licenses::WINDOW_TITLE)
+        .inner_size(licenses::WINDOW_WIDTH, licenses::WINDOW_HEIGHT)
+        .min_inner_size(licenses::WINDOW_MIN_WIDTH, licenses::WINDOW_MIN_HEIGHT)
+        .center()
+        .resizable(true)
+        .minimizable(false)
+        .maximizable(false)
+        .visible(false)
+        .build()
+}
+
+/// Esc, the close button and Cmd+W. Only hides: the next press of the
+/// button shows the same window, with its text already loaded.
+pub fn hide_licenses(app: &AppHandle) {
+    if let Some(window) = window(app, LICENSES_LABEL) {
+        log_failure("hide", window.hide());
+    }
+}
+
+/// Closing a window only hides it; once made, a window lives as long as the
+/// app.
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    let WindowEvent::CloseRequested { api, .. } = event else {
+        return;
+    };
+    api.prevent_close();
+    let app = window.app_handle();
+    match window.label() {
+        // The close button means the same as Esc.
+        PROOFREAD_LABEL => session::request_cancel(app),
+        SETTINGS_LABEL => hide_settings(app),
+        LICENSES_LABEL => hide_licenses(app),
+        // A running download goes on; the menu item shows it again.
+        onboarding::window::LABEL => onboarding::window::hide(app),
+        other => log::line(&format!("close requested for unknown window '{other}'")),
+    }
+}

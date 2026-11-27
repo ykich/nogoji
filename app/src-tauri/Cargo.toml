@@ -1,0 +1,58 @@
+[package]
+name = "nogoji-app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "nogoji: fix Japanese typos in the selected text"
+
+# Standalone for now: the root workspace excludes `app`.
+[workspace]
+
+[lib]
+name = "nogoji_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nogoji"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.6", features = [] }
+
+# Exact pins. The objc2 family matches what tauri 2.12.7 resolves to on macOS
+# and what spikes/textio validated on the real machine (2026-11-23).
+[dependencies]
+tauri = { version = "=2.12.7", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "=2.4.1"
+tauri-plugin-dialog = "=2.8.4"
+# 「ログイン時に起動する」 (LaunchAgent on macOS; see src/login_item/).
+tauri-plugin-autostart = "=2.7.0"
+# A second launch (login item + opening the app by hand) exits at once.
+tauri-plugin-single-instance = "=2.5.5"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+toml = "=1.2.2"
+toml_edit = "=0.25.20"
+objc2 = "=0.6.5"
+objc2-foundation = "=0.3.2"
+objc2-app-kit = { version = "=0.3.2", features = ["libc"] }
+objc2-core-graphics = "=0.3.2"
+objc2-application-services = "=0.3.2"
+# CFString / CFRetained for the Accessibility calls (already in the tree).
+objc2-core-foundation = "=0.3.2"
+# O_NOFOLLOW for appending to feedback.jsonl (already in the tree via tauri).
+libc = "=0.2.191"
+# First-run model download (src/download). ureq over the system TLS
+# (Security.framework via native-tls, system trust store): no rustls, ring or
+# webpki roots, and no async runtime. No gzip/brotli features, so the hashed
+# bytes are the bytes on the wire.
+ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
+sha2 = "=0.11.1"
+# Reading one stored-or-deflated entry of the SudachiDict zip.
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2"] }
+# zip's deflate needs a flate2 backend: miniz_oxide (pure Rust, already in the tree).
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+# The model pipeline and the diff model (this repository; see their READMEs).
+nogoji-core = { path = "../../crates/nogoji-core" }
+nogoji-model = { path = "../../crates/nogoji-model" }

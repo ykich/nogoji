@@ -1,0 +1,321 @@
+//! Destination safety: links, folders, stale and planted `.part` files, the
+//! models folder's mode, unreadable paths and the free-space check.
+
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::Path;
+
+use super::fake::{FakeTransport, Reply};
+use super::support::{one, part, plain_asset, run_with, FakeClock, TempDir};
+use crate::download::assets::AssetId;
+use crate::download::error::{DownloadError, IoOp, UnsafeReason};
+use crate::download::job::{run, JobEnv};
+use crate::download::plan::{plan, Target, DISK_MARGIN_BYTES};
+use crate::download::progress::JobControl;
+
+fn mode(path: &Path) -> u32 {
+    std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+#[test]
+fn the_models_folder_is_created_or_tightened_to_0700() {
+    let dir = TempDir::new("dest-mode");
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    run_with(&one(asset, &dir.join("new").join("zenz")), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(mode(&dir.join("new")), 0o700);
+
+    let existing = dir.join("existing");
+    std::fs::create_dir(&existing).expect("mkdir");
+    std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    run_with(&one(asset, &existing.join("zenz")), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(mode(&existing), 0o700);
+}
+
+#[test]
+fn a_symlinked_models_folder_keeps_its_mode() {
+    let dir = TempDir::new("dest-dir-link");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("mkdir");
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    symlink(&elsewhere, dir.join("models")).expect("link");
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    run_with(&one(asset, &dir.join("models").join("zenz")), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(mode(&elsewhere), 0o755);
+    assert_eq!(
+        std::fs::read(elsewhere.join("zenz")).expect("read"),
+        b"zenz"
+    );
+}
+
+#[test]
+fn a_symlink_or_folder_at_a_destination_is_refused_before_any_download() {
+    let dir = TempDir::new("dest-unsafe");
+    let zenz = plain_asset(AssetId::Zenz, b"zenz");
+    let q = plain_asset(AssetId::Proofread, b"proofread");
+    symlink(dir.join("gone"), dir.join("q")).expect("dangling link");
+    let transport = FakeTransport::new()
+        .serve(zenz.url, b"zenz")
+        .serve(q.url, b"proofread");
+    let plan = plan(&[
+        Target::new(zenz, Some(dir.join("zenz"))),
+        Target::new(q, Some(dir.join("q"))),
+    ]);
+    let (result, _) = run_with(&plan, &transport);
+    assert_eq!(
+        result,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::Symlink
+        })
+    );
+    assert!(transport.requests().is_empty());
+    assert!(std::fs::symlink_metadata(dir.join("q"))
+        .expect("link kept")
+        .file_type()
+        .is_symlink());
+
+    std::fs::create_dir(dir.join("folder")).expect("mkdir");
+    let folder = one(plain_asset(AssetId::Zenz, b"zenz"), &dir.join("folder"));
+    assert_eq!(
+        run_with(&folder, &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::NotFile
+        })
+    );
+}
+
+#[test]
+fn a_destination_that_cannot_be_looked_at_is_an_io_error_not_a_folder() {
+    let dir = TempDir::new("dest-stat");
+    let locked = dir.join("locked");
+    std::fs::create_dir(&locked).expect("mkdir");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let plan = one(asset, &locked.join("zenz"));
+    let result = run_with(&plan, &FakeTransport::new()).0;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("unlock");
+    // Needed (it is not known to be there), then refused as unreadable.
+    assert_eq!(plan.needed_ids(), [AssetId::Zenz]);
+    assert_eq!(result, Err(DownloadError::Io { op: IoOp::Stat }));
+}
+
+#[test]
+fn a_stale_part_file_is_replaced_and_a_planted_link_is_not_followed() {
+    let dir = TempDir::new("dest-stale");
+    let body = b"zenz model";
+    let asset = plain_asset(AssetId::Zenz, body);
+    let dest = dir.join("zenz.gguf");
+    let victim = dir.join("victim");
+    std::fs::write(&victim, b"victim").expect("seed");
+    symlink(&victim, part(&dest)).expect("plant");
+    let transport = FakeTransport::new().serve(asset.url, body);
+    run_with(&one(asset, &dest), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(std::fs::read(&victim).expect("read"), b"victim");
+    assert_eq!(std::fs::read(&dest).expect("read"), body);
+}
+
+#[test]
+fn stale_part_files_of_present_files_are_cleaned_at_the_start() {
+    let dir = TempDir::new("dest-clean");
+    let asset = plain_asset(AssetId::Zenz, b"zenz model");
+    let dest = dir.join("zenz.gguf");
+    std::fs::write(&dest, b"zenz model").expect("in place");
+    std::fs::write(part(&dest), b"zenz").expect("stale");
+    let plan = one(asset, &dest);
+    assert!(plan.is_empty());
+    run_with(&plan, &FakeTransport::new())
+        .0
+        .expect("nothing to do");
+    assert!(!part(&dest).exists());
+}
+
+#[test]
+fn a_part_file_planted_during_the_job_is_removed_not_followed() {
+    let dir = TempDir::new("dest-planted-part");
+    let zenz = plain_asset(AssetId::Zenz, b"zenz model");
+    let q = plain_asset(AssetId::Proofread, b"proofread model");
+    let victim = dir.join("victim");
+    std::fs::write(&victim, b"victim").expect("seed");
+    let q_part = part(&dir.join("q"));
+    let planted_victim = victim.clone();
+    let mut reply = Reply::body(b"zenz model", 4);
+    // After the job's start-up cleanup, while the first file streams.
+    reply.hook = Some(Box::new(move |served| {
+        if served == 0 {
+            symlink(&planted_victim, &q_part).expect("plant");
+        }
+    }));
+    let transport = FakeTransport::new()
+        .reply(zenz.url, Ok(reply))
+        .serve(q.url, b"proofread model");
+    let plan = plan(&[
+        Target::new(zenz, Some(dir.join("zenz"))),
+        Target::new(q, Some(dir.join("q"))),
+    ]);
+    run_with(&plan, &transport).0.expect("downloaded");
+    assert_eq!(std::fs::read(&victim).expect("read"), b"victim");
+    assert_eq!(
+        std::fs::read(dir.join("q")).expect("read"),
+        b"proofread model"
+    );
+}
+
+#[test]
+fn a_part_file_swapped_during_the_download_is_not_renamed_into_place() {
+    let dir = TempDir::new("dest-swapped-part");
+    let body = b"zenz model";
+    let asset = plain_asset(AssetId::Zenz, body);
+    let dest = dir.join("zenz");
+    let swapped = part(&dest);
+    let mut reply = Reply::body(body, 4);
+    // Someone replaces the .part with a file of their own mid-download.
+    reply.hook = Some(Box::new(move |served| {
+        if served == 1 {
+            std::fs::remove_file(&swapped).expect("unlink");
+            std::fs::write(&swapped, b"zenz model").expect("swap");
+        }
+    }));
+    let transport = FakeTransport::new().reply(asset.url, Ok(reply));
+    assert_eq!(
+        run_with(&one(asset, &dest), &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::Replaced
+        })
+    );
+    assert!(!dest.exists());
+}
+
+#[test]
+fn a_destination_that_becomes_a_symlink_during_the_download_is_left_alone() {
+    let dir = TempDir::new("dest-late-link");
+    let body = b"zenz model";
+    let asset = plain_asset(AssetId::Zenz, body);
+    let dest = dir.join("zenz");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::write(&elsewhere, b"managed").expect("seed");
+    let (link, target) = (dest.clone(), elsewhere.clone());
+    let mut reply = Reply::body(body, 4);
+    reply.hook = Some(Box::new(move |served| {
+        if served == 1 {
+            symlink(&target, &link).expect("link");
+        }
+    }));
+    let transport = FakeTransport::new().reply(asset.url, Ok(reply));
+    assert_eq!(
+        run_with(&one(asset, &dest), &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::Symlink
+        })
+    );
+    assert_eq!(std::fs::read(&elsewhere).expect("read"), b"managed");
+    assert!(std::fs::symlink_metadata(&dest)
+        .expect("link kept")
+        .file_type()
+        .is_symlink());
+    assert!(!part(&dest).exists());
+}
+
+#[test]
+fn too_little_free_space_stops_the_job_before_any_download() {
+    let dir = TempDir::new("dest-disk");
+    let asset = plain_asset(AssetId::Zenz, b"zenz model");
+    let plan = one(asset, &dir.join("models").join("zenz"));
+    let transport = FakeTransport::new().serve(asset.url, b"zenz model");
+    let control = JobControl::new();
+    let asked = std::sync::Mutex::new(Vec::new());
+    let free_space = |path: &Path| {
+        asked.lock().expect("asked").push(path.to_path_buf());
+        Ok(1000)
+    };
+    let clock = FakeClock::default();
+    let env = JobEnv {
+        transport: &transport,
+        free_space: &free_space,
+        clock: &clock,
+        control: &control,
+    };
+    assert_eq!(
+        run(&plan, &env),
+        Err(DownloadError::NotEnoughDisk {
+            needed: 10 + DISK_MARGIN_BYTES,
+            available: 1000
+        })
+    );
+    assert!(transport.requests().is_empty());
+    // Asked about the models folder, which the job created first.
+    assert_eq!(*asked.lock().expect("asked"), [dir.join("models")]);
+}
+
+#[test]
+fn a_failed_free_space_check_is_an_io_error() {
+    let dir = TempDir::new("dest-statfs");
+    let plan = one(plain_asset(AssetId::Zenz, b"zenz"), &dir.join("zenz"));
+    let control = JobControl::new();
+    let free_space = |_: &Path| Err(std::io::Error::other("statfs"));
+    let clock = FakeClock::default();
+    let env = JobEnv {
+        transport: &FakeTransport::new(),
+        free_space: &free_space,
+        clock: &clock,
+        control: &control,
+    };
+    assert_eq!(
+        run(&plan, &env),
+        Err(DownloadError::Io {
+            op: IoOp::FreeSpace
+        })
+    );
+}
+
+/// A models folder that is a link to `mode`d folder elsewhere (a link is not
+/// tightened, so its target's mode is what the job sees).
+fn linked_models(dir: &TempDir, mode: u32) -> std::path::PathBuf {
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir(&elsewhere).expect("mkdir");
+    std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    symlink(&elsewhere, dir.join("models")).expect("link");
+    dir.join("models")
+}
+
+#[test]
+fn a_models_folder_others_can_write_to_is_refused_before_any_download() {
+    for mode in [0o775, 0o757] {
+        let dir = TempDir::new(&format!("dest-writable-{mode:o}"));
+        let models = linked_models(&dir, mode);
+        let asset = plain_asset(AssetId::Zenz, b"zenz");
+        let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        assert_eq!(
+            run_with(&one(asset, &models.join("zenz")), &transport).0,
+            Err(DownloadError::UnsafeDestination {
+                reason: UnsafeReason::Folder
+            })
+        );
+        assert!(transport.requests().is_empty());
+        assert!(!models.join("zenz").exists());
+    }
+}
+
+#[test]
+fn a_private_models_folder_behind_a_link_is_accepted() {
+    let dir = TempDir::new("dest-private-link");
+    let models = linked_models(&dir, 0o700);
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    run_with(&one(asset, &models.join("zenz")), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(std::fs::read(models.join("zenz")).expect("read"), b"zenz");
+}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-onboarding-cancel"
+description = "Enables the onboarding_cancel command without any pre-configured scope."
+commands.allow = ["onboarding_cancel"]
+
+[[permission]]
+identifier = "deny-onboarding-cancel"
+description = "Denies the onboarding_cancel command without any pre-configured scope."
+commands.deny = ["onboarding_cancel"]

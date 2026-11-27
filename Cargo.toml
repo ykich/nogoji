@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+# app/ は Tauri の独立したプロジェクト、spikes/ は使い捨ての試作
+exclude = ["app", "spikes"]

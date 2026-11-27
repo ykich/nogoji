@@ -1,0 +1,41 @@
+//! nogoji のモデルを動かす部分。Python の試作（`eval/nogoji_eval`）の本番の設定と同じ判定をする。
+//!
+//! - 段階1（方式C）… [`stage1`]: SudachiPy 相当の形態素解析（分割単位 C）と zenz-v3.2-small で、
+//!   同じ読みの漢字語の取り違えを直す（設定 `both-m3-noproper`）
+//! - 段階2（方式Q）… [`stage2`]: 微調整した Sarashina2.2-1B に行ごとに通す（貪欲法、繰り返しの罰則なし）
+//! - 絞り込み … `nogoji_core::final_output`（1か所の変更は 2 文字まで）
+//!
+//! アプリからは [`Proofreader`]（`llama` フィーチャー）を使う。モデルと辞書を1回だけ読み込み、何度でも呼べる。
+//! 段取り（[`pipeline::proofread_with`]）はモデルを trait で受け取るので、偽物のモデルで試験できる。
+//!
+//! 位置の単位は、すべて文字（Unicode スカラー値）の番号（`nogoji_core` と同じ）。
+
+pub mod error;
+pub mod files;
+pub mod logprob;
+pub mod pipeline;
+mod pipeline_romaji;
+pub mod q_format;
+pub mod romaji;
+pub mod romaji_full;
+pub mod span_map;
+pub mod stage1;
+pub mod stage2;
+pub mod zenz_text;
+
+#[cfg(feature = "llama")]
+mod llama;
+#[cfg(feature = "llama")]
+mod proofreader;
+
+pub use error::{LoadError, ModelError, ProofreadError};
+pub use pipeline::{Pipeline, ProofreadResult, Timings};
+pub use stage1::{Analyzer, Candidate, KanaKanjiModel, SettingsError, Stage1Edit, Stage1Output, Stage1Settings};
+pub use stage2::{FinishReason, Generation, SkipReason, SkippedLine, Stage2Output, TextGenerator};
+
+#[cfg(feature = "llama")]
+pub use llama::sarashina::{JudgeDisabled, JudgeStatus};
+#[cfg(feature = "llama")]
+pub use llama::{FlashAttention, QModelOptions, ZenzOptions};
+#[cfg(feature = "llama")]
+pub use proofreader::{LoadTimings, Proofreader, ProofreaderConfig};

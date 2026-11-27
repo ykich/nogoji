@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>nogoji 設定</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body class="settings">
+    <main>
+      <h1>ショートカット</h1>
+      <p class="description">選択した文章を修正するときに押すキーの組み合わせです。</p>
+      <div class="hotkey-row">
+        <output id="hotkey-current" class="hotkey-display"></output>
+        <button id="hotkey-record" type="button">変更</button>
+      </div>
+      <p id="hotkey-guide" class="guide"></p>
+      <p id="hotkey-error" class="error" role="alert" hidden></p>
+
+      <h1 class="section">修正の強さ</h1>
+      <fieldset class="strength">
+        <legend class="description">同じ読みの漢字の取り違えを、どのくらい積極的に修正するかです。変えると次の文章から効きます。</legend>
+        <label class="strength-option">
+          <input type="radio" name="strength" value="conservative" />
+          <span>
+            <strong>控えめ</strong>
+            <span class="option-note">正しい文をなるべく変えない</span>
+          </span>
+        </label>
+        <label class="strength-option">
+          <input type="radio" name="strength" value="strong" />
+          <span>
+            <strong>強め</strong>
+            <span class="option-note">同じ読みの漢字の取り違えをもっと修正する。正しい文を変えることも少し増える</span>
+          </span>
+        </label>
+      </fieldset>
+      <p id="strength-error" class="error" role="alert" hidden></p>
+
+      <h1 class="section">英語のまま残す語</h1>
+      <p class="description">全文ローマ字のとき、ここにある語は打ったまま残します。欄に打つと、その字を含む語だけが並びます。変えると次の文章から効きます。削除すると、大文字・小文字だけが違う行も一緒に消えます。</p>
+      <ul id="user-words-list" class="word-list" aria-label="英語のまま残す語" hidden></ul>
+      <p id="user-words-empty" class="word-empty" role="status" hidden>まだ語がありません。</p>
+      <div class="word-add">
+        <input
+          id="user-words-input"
+          aria-controls="user-words-list"
+          type="text"
+          autocomplete="off"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="例: Zenn、Hono Router、Hono.js"
+          aria-label="追加する語"
+        />
+        <button id="user-words-add" type="button" disabled>追加</button>
+      </div>
+      <p id="user-words-count" class="word-count" aria-live="polite" aria-atomic="true"></p>
+      <p id="user-words-skipped" class="option-note" hidden></p>
+      <p id="user-words-error" class="error" role="alert" hidden></p>
+
+      <h1 class="section">選んでいないとき</h1>
+      <label class="strength-option">
+        <input id="select-all" type="checkbox" />
+        <span>
+          <strong>何も選んでいないときは、入力欄の全文を修正する</strong>
+          <span class="option-note">
+            カーソルのある入力欄の文章を、すべて選んで（⌘A）から読み取ります。入力欄でないところでは全文を選ばず、理由を表示します。
+            やめた（Esc）ときは選択を解きますが、カーソルは文の末尾に移ります（元の位置には戻りません）。パスワードの欄では使えません。
+            置き換えると、太字などの書式は失われることがあります。5,000 字までです。
+          </span>
+        </span>
+      </label>
+      <p id="select-all-error" class="error" role="alert" hidden></p>
+
+      <h1 class="section">起動</h1>
+      <label class="strength-option">
+        <input id="login-item" type="checkbox" disabled />
+        <span>
+          <strong>ログイン時に起動する</strong>
+          <span class="option-note">Mac にログインすると、nogoji がメニューバーに出ます。</span>
+          <span id="login-item-note" class="option-note" hidden></span>
+        </span>
+      </label>
+      <p id="login-item-error" class="error" role="alert" hidden></p>
+
+      <h1 class="section">このアプリについて</h1>
+      <p id="about-name" class="about-name"></p>
+      <p class="description">
+        MIT ライセンス（Copyright (c) 2026 ykich）<br />
+        zenz-v3.2-small（Miwa-Keita）と SudachiDict（Works Applications）を使っています。修正用のモデルは Sarashina2.2（SB Intuitions）をもとにしています。
+      </p>
+      <button id="about-licenses" type="button">ライセンスの全文を開く</button>
+      <p id="about-error" class="error about-error" role="alert" hidden></p>
+    </main>
+    <script type="module" src="/src/settings.ts"></script>
+  </body>
+</html>

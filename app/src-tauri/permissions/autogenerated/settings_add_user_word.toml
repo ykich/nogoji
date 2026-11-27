@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-settings-add-user-word"
+description = "Enables the settings_add_user_word command without any pre-configured scope."
+commands.allow = ["settings_add_user_word"]
+
+[[permission]]
+identifier = "deny-settings-add-user-word"
+description = "Denies the settings_add_user_word command without any pre-configured scope."
+commands.deny = ["settings_add_user_word"]

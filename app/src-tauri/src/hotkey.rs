@@ -1,0 +1,294 @@
+//! Hotkey text <-> shortcut. Pure: parsing, validation and formatting only.
+//!
+//! Accepted text is what `global-hotkey` understands, e.g. `Ctrl+Option+X`,
+//! `ctrl+alt+KeyX`, `Cmd+Shift+F5`. The canonical form written to
+//! config.toml is `Ctrl+Option+Shift+Cmd+<key>` (modifiers in that order).
+
+use std::str::FromStr;
+
+use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+
+const SEPARATOR: &str = "+";
+const KEY_PREFIX: &str = "Key";
+const DIGIT_PREFIX: &str = "Digit";
+
+/// (modifier, name in config.toml, symbol shown to the user), in display order.
+const MODIFIER_NAMES: [(Modifiers, &str, &str); 4] = [
+    (Modifiers::CONTROL, "Ctrl", "⌃"),
+    (Modifiers::ALT, "Option", "⌥"),
+    (Modifiers::SHIFT, "Shift", "⇧"),
+    (Modifiers::SUPER, "Cmd", "⌘"),
+];
+
+/// Keys shown with the symbol macOS menus use. Others keep their name
+/// (`Space`, `F5`, letters, digits).
+const KEY_SYMBOLS: [(Code, &str); 10] = [
+    (Code::Tab, "⇥"),
+    (Code::Enter, "↩"),
+    (Code::Escape, "⎋"),
+    (Code::Backspace, "⌫"),
+    (Code::Delete, "⌦"),
+    (Code::ArrowLeft, "←"),
+    (Code::ArrowRight, "→"),
+    (Code::ArrowUp, "↑"),
+    (Code::ArrowDown, "↓"),
+    (Code::NumpadEnter, "⌤"),
+];
+
+/// The keys nogoji itself sends with Command; they cannot be the hotkey.
+const RESERVED_WITH_COMMAND: [Code; 2] = [Code::KeyC, Code::KeyV];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HotkeyError {
+    Empty,
+    /// Not understood; holds the parser's message.
+    Unparsable(String),
+    /// Shift alone (or no modifier) would swallow ordinary typing.
+    NoModifier,
+    /// Cmd+C / Cmd+V are what nogoji sends to copy and paste.
+    Reserved,
+}
+
+impl std::fmt::Display for HotkeyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "ショートカットが空です"),
+            Self::Unparsable(detail) => {
+                write!(f, "ショートカットとして解釈できません ({detail})")
+            }
+            Self::NoModifier => write!(f, "Control / Option / Command のどれかを含めてください"),
+            Self::Reserved => write!(
+                f,
+                "⌘C と ⌘V は nogoji がコピーと貼り付けに使うため指定できません"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hotkey {
+    pub shortcut: Shortcut,
+}
+
+impl Hotkey {
+    /// Parses and validates hotkey text.
+    pub fn parse(text: &str) -> Result<Self, HotkeyError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(HotkeyError::Empty);
+        }
+        let shortcut =
+            Shortcut::from_str(text).map_err(|error| HotkeyError::Unparsable(error.to_string()))?;
+        let mods = normalize(shortcut.mods);
+        let required = Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER;
+        if !mods.intersects(required) {
+            return Err(HotkeyError::NoModifier);
+        }
+        if mods == Modifiers::SUPER && RESERVED_WITH_COMMAND.contains(&shortcut.key) {
+            return Err(HotkeyError::Reserved);
+        }
+        Ok(Self {
+            shortcut: Shortcut::new(Some(mods), shortcut.key),
+        })
+    }
+
+    /// Form stored in config.toml, e.g. `Ctrl+Option+X`. Parses back to `self`.
+    pub fn canonical(&self) -> String {
+        let mut parts: Vec<String> = MODIFIER_NAMES
+            .iter()
+            .filter(|(modifier, _, _)| self.shortcut.mods.contains(*modifier))
+            .map(|(_, name, _)| (*name).to_owned())
+            .collect();
+        parts.push(key_name(self.shortcut.key));
+        parts.join(SEPARATOR)
+    }
+
+    /// Form shown to the user, e.g. `⌃⌥X`.
+    pub fn label(&self) -> String {
+        let symbols: String = MODIFIER_NAMES
+            .iter()
+            .filter(|(modifier, _, _)| self.shortcut.mods.contains(*modifier))
+            .map(|(_, _, symbol)| *symbol)
+            .collect();
+        format!("{symbols}{}", key_label(self.shortcut.key))
+    }
+}
+
+/// On macOS `META` and `SUPER` both mean Command; keep only `SUPER`.
+fn normalize(mods: Modifiers) -> Modifiers {
+    if mods.contains(Modifiers::META) {
+        (mods - Modifiers::META) | Modifiers::SUPER
+    } else {
+        mods
+    }
+}
+
+/// The symbol from [`KEY_SYMBOLS`], or the key's name.
+fn key_label(key: Code) -> String {
+    KEY_SYMBOLS
+        .iter()
+        .find(|(code, _)| *code == key)
+        .map_or_else(|| key_name(key), |(_, symbol)| (*symbol).to_owned())
+}
+
+/// `KeyX` -> `X`, `Digit1` -> `1`, everything else as is (`F5`, `Space`).
+fn key_name(key: Code) -> String {
+    let name = key.to_string();
+    for prefix in [KEY_PREFIX, DIGIT_PREFIX] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            if rest.chars().count() == 1 {
+                return rest.to_owned();
+            }
+        }
+    }
+    name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(text: &str) -> Hotkey {
+        Hotkey::parse(text).expect("valid hotkey")
+    }
+
+    #[test]
+    fn default_style_text_is_accepted() {
+        let hotkey = parsed("Ctrl+Option+X");
+        assert_eq!(hotkey.shortcut.mods, Modifiers::CONTROL | Modifiers::ALT);
+        assert_eq!(hotkey.shortcut.key, Code::KeyX);
+    }
+
+    #[test]
+    fn spelling_variants_mean_the_same_shortcut() {
+        let expected = parsed("Ctrl+Option+X");
+        for text in [
+            "ctrl+alt+KeyX",
+            "CONTROL+OPTION+x",
+            " Option + Ctrl + KeyX ",
+        ] {
+            assert_eq!(parsed(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_built_by_the_settings_window_is_accepted() {
+        // settings.ts sends modifier names plus `KeyboardEvent.code`.
+        assert_eq!(
+            parsed("Ctrl+Option+Shift+Cmd+KeyJ").canonical(),
+            "Ctrl+Option+Shift+Cmd+J"
+        );
+        assert_eq!(parsed("Cmd+Shift+Digit1").canonical(), "Shift+Cmd+1");
+        assert_eq!(parsed("Option+F5").canonical(), "Option+F5");
+        assert_eq!(parsed("Ctrl+Space").canonical(), "Ctrl+Space");
+    }
+
+    #[test]
+    fn canonical_form_parses_back_to_the_same_shortcut() {
+        for text in [
+            "Ctrl+Option+X",
+            "Cmd+Shift+KeyJ",
+            "Option+F5",
+            "Ctrl+Space",
+            "Ctrl+Digit0",
+        ] {
+            let hotkey = parsed(text);
+            assert_eq!(parsed(&hotkey.canonical()), hotkey, "{text}");
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_space_is_parsed() {
+        let hotkey = parsed("Ctrl+Shift+Space");
+        assert_eq!(hotkey.shortcut.key, Code::Space);
+        assert_eq!(hotkey.shortcut.mods, Modifiers::CONTROL | Modifiers::SHIFT);
+        assert_eq!(hotkey.canonical(), "Ctrl+Shift+Space");
+    }
+
+    #[test]
+    fn non_character_keys_with_a_modifier_are_accepted() {
+        // Names as settings.ts sends them (`KeyboardEvent.code`).
+        for (text, canonical) in [
+            ("Ctrl+Shift+Space", "Ctrl+Shift+Space"),
+            ("Option+Tab", "Option+Tab"),
+            ("Cmd+Shift+Enter", "Shift+Cmd+Enter"),
+            ("Ctrl+Option+ArrowUp", "Ctrl+Option+ArrowUp"),
+            ("Ctrl+F5", "Ctrl+F5"),
+            ("Ctrl+Escape", "Ctrl+Escape"),
+            ("Option+Backspace", "Option+Backspace"),
+        ] {
+            let hotkey = parsed(text);
+            assert_eq!(hotkey.canonical(), canonical, "{text}");
+            assert_eq!(parsed(&hotkey.canonical()), hotkey, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_lone_key_or_shift_only_stays_rejected() {
+        for text in [
+            "Space",
+            "Shift+Space",
+            "Tab",
+            "Enter",
+            "F5",
+            "Shift+ArrowUp",
+        ] {
+            assert_eq!(Hotkey::parse(text), Err(HotkeyError::NoModifier), "{text}");
+        }
+    }
+
+    #[test]
+    fn labels_use_mac_symbols_for_non_character_keys() {
+        assert_eq!(parsed("Ctrl+Shift+Space").label(), "⌃⇧Space");
+        assert_eq!(parsed("Option+Tab").label(), "⌥⇥");
+        assert_eq!(parsed("Cmd+Enter").label(), "⌘↩");
+        assert_eq!(parsed("Ctrl+ArrowLeft").label(), "⌃←");
+        assert_eq!(parsed("Ctrl+ArrowUp").label(), "⌃↑");
+        assert_eq!(parsed("Ctrl+Escape").label(), "⌃⎋");
+        assert_eq!(parsed("Option+Backspace").label(), "⌥⌫");
+        assert_eq!(parsed("Ctrl+F5").label(), "⌃F5");
+    }
+
+    #[test]
+    fn label_uses_mac_symbols() {
+        assert_eq!(parsed("Ctrl+Option+X").label(), "⌃⌥X");
+        assert_eq!(parsed("Cmd+Shift+KeyJ").label(), "⇧⌘J");
+    }
+
+    #[test]
+    fn empty_text_is_rejected() {
+        assert_eq!(Hotkey::parse(""), Err(HotkeyError::Empty));
+        assert_eq!(Hotkey::parse("   "), Err(HotkeyError::Empty));
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        for text in ["Ctrl+Option+NoSuchKey", "Ctrl+", "Ctrl+Option"] {
+            assert!(
+                matches!(Hotkey::parse(text), Err(HotkeyError::Unparsable(_))),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_key_without_ctrl_option_or_cmd_is_rejected() {
+        assert_eq!(Hotkey::parse("X"), Err(HotkeyError::NoModifier));
+        assert_eq!(Hotkey::parse("Shift+X"), Err(HotkeyError::NoModifier));
+    }
+
+    #[test]
+    fn copy_and_paste_shortcuts_are_rejected() {
+        assert_eq!(Hotkey::parse("Cmd+C"), Err(HotkeyError::Reserved));
+        assert_eq!(Hotkey::parse("Cmd+KeyV"), Err(HotkeyError::Reserved));
+        assert!(Hotkey::parse("Cmd+Shift+V").is_ok());
+        assert!(Hotkey::parse("Ctrl+C").is_ok());
+    }
+
+    #[test]
+    fn error_messages_are_japanese_and_keep_the_detail() {
+        assert!(HotkeyError::NoModifier.to_string().contains("Control"));
+        let message = HotkeyError::Unparsable("detail-xyz".to_owned()).to_string();
+        assert!(message.contains("detail-xyz"));
+    }
+}

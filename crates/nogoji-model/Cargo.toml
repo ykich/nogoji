@@ -1,0 +1,48 @@
+[package]
+name = "nogoji-model"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.74.1"
+license = "MIT"
+description = "nogoji のモデルを動かす部分（段階1 = zenz の再変換チェック、段階2 = 方式Q の小さなモデル）"
+publish = false
+
+[features]
+default = ["llama"]
+# llama.cpp（Metal）でモデルを動かす実装。外すと、モデルに依存しない部分（プロンプト・段取り）だけをビルドする
+llama = ["dep:llama-cpp-2", "dep:llama-cpp-sys-2", "nogoji-core/sudachi"]
+
+[dependencies]
+nogoji-core = { path = "../nogoji-core", default-features = false }
+thiserror = "=2.0.21"
+serde = { version = "=1.0.229", features = ["derive"] }
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["metal"], optional = true }
+# flash attention の設定値（llama_flash_attn_type）は sys クレートの型で、llama-cpp-2 からは再公開されていない
+llama-cpp-sys-2 = { version = "=0.1.161", default-features = false, optional = true }
+
+[dev-dependencies]
+serde_json = "=1.0.154"
+
+[[test]]
+name = "models"
+required-features = ["llama"]
+
+[[test]]
+name = "romaji_full_sudachi"
+required-features = ["llama"]
+
+[[test]]
+name = "judge_scores"
+required-features = ["llama"]
+
+[[example]]
+name = "run_dataset"
+required-features = ["llama"]
+
+[[example]]
+name = "bench"
+required-features = ["llama"]
+
+[[example]]
+name = "run_romaji_full"
+required-features = ["llama"]

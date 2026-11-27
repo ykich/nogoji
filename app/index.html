@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>nogoji</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body class="proofread">
+    <main id="view" aria-live="polite">
+      <section id="view-preparing" class="status" hidden>
+        <p class="status-text">準備しています…</p>
+      </section>
+      <section id="view-processing" class="status" hidden>
+        <p class="status-text">修正しています…</p>
+      </section>
+      <section id="view-unchanged" class="status stacked" hidden>
+        <p class="status-text">修正なし</p>
+        <ul id="unchanged-notes" class="notes"></ul>
+      </section>
+      <section id="view-notice" class="status" hidden>
+        <p id="notice-text" class="status-text notice-text"></p>
+      </section>
+      <section id="view-problem" class="status" hidden>
+        <p id="problem-text" class="status-text problem-text"></p>
+      </section>
+      <section id="view-editor" class="editor" hidden>
+        <p id="editor-guide" class="editor-guide">右側（修正後）の文を、正しい文に修正してください。記録してから、この文で置き換えます。</p>
+        <textarea id="editor-text" spellcheck="false" aria-label="正しい文"></textarea>
+        <label class="editor-record"><input id="record-edits" type="checkbox" disabled />この修正を記録する</label>
+        <p id="editor-error" class="error" role="alert" hidden></p>
+      </section>
+      <section id="view-result" class="result" hidden>
+        <div class="diff-head">
+          <h2>元の文章</h2>
+          <h2>修正後</h2>
+        </div>
+        <div id="diff-rows" class="diff"></div>
+        <ul id="result-notes" class="notes"></ul>
+      </section>
+    </main>
+    <footer>
+      <button id="record-button" type="button" hidden>手で修正する…（⌘E）</button>
+      <span id="hint"></span>
+    </footer>
+    <script type="module" src="/src/proofread.ts"></script>
+  </body>
+</html>
