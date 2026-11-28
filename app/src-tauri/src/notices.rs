@@ -121,7 +121,8 @@ const ACCESSIBILITY_MISSING_MESSAGE: &str = "アクセシビリティの許可�
 
 /// Development builds run from a terminal, which holds the permission.
 #[cfg(debug_assertions)]
-const ACCESSIBILITY_MISSING_MESSAGE: &str = "アクセシビリティの許可がないため、文章を読み取れません。\n\n\
+const ACCESSIBILITY_MISSING_MESSAGE: &str =
+    "アクセシビリティの許可がないため、文章を読み取れません。\n\n\
     システム設定 > プライバシーとセキュリティ > アクセシビリティ で nogoji をオンにしてください。\n\
     ターミナルから起動している場合は、nogoji ではなくそのターミナルアプリをオンにします。\n\
     オンにしたあと、nogoji (またはターミナルアプリ) を起動し直してください。";
