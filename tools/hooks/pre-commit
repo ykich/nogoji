@@ -1,0 +1,26 @@
+#!/bin/sh
+# Scan staged changes for secrets with gitleaks. Enable with: git config core.hooksPath tools/hooks
+set -eu
+
+# GUI git clients often run hooks with PATH=/usr/bin:/bin, which leaves out Homebrew.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  for dir in /opt/homebrew/bin /usr/local/bin; do
+    if [ -x "$dir/gitleaks" ]; then
+      PATH="$dir:$PATH"
+      break
+    fi
+  done
+fi
+
+if ! command -v gitleaks >/dev/null 2>&1; then
+  cat >&2 <<'MSG'
+pre-commit: commit stopped because gitleaks was not found in PATH.
+Install it with: brew install gitleaks
+If it is installed somewhere else, add its folder to PATH.
+To skip this check once, run: git commit --no-verify
+MSG
+  exit 1
+fi
+
+# -v names the file, line and rule of each finding; --redact hides the secret itself.
+exec gitleaks git --pre-commit --staged --redact --no-banner -v
