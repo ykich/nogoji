@@ -7,7 +7,7 @@
 //!
 //! --mode
 //!   stage1   段階1 だけ。rust-zenz-recheck-<name>__both-m3-noproper__nothink.jsonl（と候補の記録）
-//!            2語をまとめて確かめる処理（Rust だけ）が文を変えることがあるので、その分は Python の出力と違う
+//!            2語か3語をまとめて確かめる処理（Rust だけ）が文を変えることがあるので、その分は Python の出力と違う
 //!   full     段階1 → 段階2 → 絞り込み → 採点で戻す処理。上に加えて rust-c-q__<name>__{raw,filtered}.jsonl
 //!   q-on-py  Python の段階1 の出力（--python-stage1）を段階2 に通す。rust-q-on-py-c__<name>__{raw,filtered}.jsonl
 //!   （full と q-on-py の filtered の行は、アプリと同じく、段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）も通す）

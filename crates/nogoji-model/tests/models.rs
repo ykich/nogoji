@@ -129,7 +129,7 @@ const STAGE1_ONLY_ROWS: usize = 60;
 /// そのうち、Python と比べる例文の下限（まとめた処理が直した例文は比べない）
 const MIN_COMPARED_ROWS: usize = 50;
 
-/// 段階1 の置き換えに、2語をまとめて確かめる処理（Rust だけ）が採ったものがあるか。
+/// 段階1 の置き換えに、2語か3語をまとめて確かめる処理（Rust だけ）が採ったものがあるか。
 fn changed_by_merged_pass(stage1: &nogoji_model::Stage1Output) -> bool {
     stage1.edits.iter().any(|edit| {
         stage1.merged_candidates.iter().any(|c| {
@@ -189,7 +189,7 @@ fn stage1_only_loads_without_the_q_model_and_matches_python_c_only() {
         let result = proofreader.proofread(source, &never).expect("校閲");
         assert!(!result.stage2_ran() && result.outcome.is_none() && result.unproofread_lines().is_empty());
         assert_eq!(result.final_text, result.stage1.text);
-        // 2語をまとめて確かめる処理（Rust だけ）が直した例文は、Python と比べられないので数えるだけ
+        // 2語か3語をまとめて確かめる処理（Rust だけ）が直した例文は、Python と比べられないので数えるだけ
         if changed_by_merged_pass(&result.stage1) {
             skipped += 1;
             continue;
@@ -336,6 +336,45 @@ fn stage1_reconverts_two_single_kanji_words_together() {
     let correct = proofreader.stage1("来週の会議に出ます。", &never).expect("段階1");
     assert_eq!(correct.text, "来週の会議に出ます。");
     assert!(correct.edits.is_empty());
+}
+
+#[test]
+#[ignore = "zenz の重みと Sudachi の辞書が要る"]
+fn stage1_reconverts_three_single_kanji_words_together() {
+    // 文はこの試験のために作ったもの。3字の語を、同じ読みの1字ずつ3つで書いた文（例: 「冷蔵庫」→「例象個」）。
+    // Sudachi は辞書にない並びを1字ずつに割る（例: 「例」（レイ）「象」（ゾウ）「個」（コ））。2語の組では、
+    // どの2つを変えても辞書にない並びが残るので直らず、3語をまとめて確かめる処理（Rust だけ）で直る
+    let mut proofreader = load_with(|config| config.q_model = None);
+    let never = AtomicBool::new(false);
+    for (typed, wrong, right) in [
+        ("牛乳を例象個に入れた。", "例象個", "冷蔵庫"),
+        ("私は字店社で学校へ行く。", "字店社", "自転車"),
+        ("毎日線宅機を回す。", "線宅機", "洗濯機"),
+        ("子供と有円地で遊んだ。", "有円地", "遊園地"),
+    ] {
+        let output = proofreader.stage1(typed, &never).expect("段階1");
+        assert_eq!(output.text, typed.replace(wrong, right));
+        assert_eq!(output.edits.len(), 1);
+        assert_eq!(
+            (output.edits[0].before.as_str(), output.edits[0].after.as_str()),
+            (wrong, right)
+        );
+        assert!(output.edits[0].margin >= Stage1Settings::default().threshold());
+        // 直したのはまとめて確かめる処理で、まとめたのは3語（語ごとの記録が3つ入る範囲）
+        assert!(changed_by_merged_pass(&output));
+        let edit = &output.edits[0];
+        let words = output
+            .candidates
+            .iter()
+            .filter(|c| edit.start <= c.start && c.end <= edit.end)
+            .count();
+        assert_eq!(words, 3);
+        // 正しい文は変えない
+        let correct = typed.replace(wrong, right);
+        let unchanged = proofreader.stage1(&correct, &never).expect("段階1");
+        assert_eq!(unchanged.text, correct);
+        assert!(unchanged.edits.is_empty());
+    }
 }
 
 #[test]

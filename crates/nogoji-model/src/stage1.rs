@@ -1,5 +1,5 @@
 //! 段階1（方式C）: zenz で、同じ読みの漢字語の取り違えだけを直す。語ごとの確認は Python の `zenz_recheck` と同じ判定。
-//! その後の、隣り合う2語をまとめて確かめる処理（`stage1_merge`）は Rust だけにあり、Python に対応するものはない。
+//! その後の、隣り合う2語か3語をまとめて確かめる処理（`stage1_merge`）は Rust だけにあり、Python に対応するものはない。
 //!
 //! 本番の設定 `both-m3-noproper` に固定している（語単位と文単位の余裕の小さいほうが 3 以上、固有名詞は直さない）。
 //!
@@ -7,7 +7,8 @@
 //! 1. 形態素解析で、漢字語とその読みを取り出す（コード・URL の中は除く）
 //! 2. 語ごとに「左文脈・右文脈・読み」を zenz に渡し、ビーム探索で同じ読みの別の表記を探す
 //! 3. 余裕（候補と元の表記の対数確率の差）が閾値以上で、文全体の読みが変わらないものだけを置き換える
-//! 4. （Rust だけ）1字の漢字語とその隣の漢字語を、読みをつないで1語として 2・3 と同じように確かめる（`stage1_merge`）
+//! 4. （Rust だけ）1字の漢字語とその隣の漢字語（2語、または1字の語を2つ以上含む3語）を、読みをつないで1語として
+//!    2・3 と同じように確かめる（`stage1_merge`）
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -129,7 +130,8 @@ pub struct Stage1Output {
     pub edits: Vec<Stage1Edit>,
     /// 語ごとの確認の記録（Python の候補ファイルと同じ中身）
     pub candidates: Vec<Candidate>,
-    /// 隣り合う2語をまとめて確かめた記録（Rust だけ。`stage1_merge`）。`original` は2語をつないだ表記
+    /// 隣り合う2語か3語をまとめて確かめた記録（Rust だけ。`stage1_merge`）。`original` は語をつないだ表記。
+    /// 2語の組（位置の順）の後に3語の並び（位置の順）が並ぶ
     pub merged_candidates: Vec<Candidate>,
 }
 
@@ -409,7 +411,7 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
     }
     let selected = select_edits(&candidates, settings.threshold);
     let kept = keep_reading_preserving(analyzer, text, &original_reading, selected)?;
-    // ここから Python に対応する処理はない（Rust だけ）: 隣り合う2語をまとめて確かめる
+    // ここから Python に対応する処理はない（Rust だけ）: 隣り合う2語か3語をまとめて確かめる
     let (kept, merged_candidates) = add_merged_edits(model, analyzer, &context, settings.threshold, cancel, kept)?;
     let edits: Vec<Edit> = kept.iter().map(|(edit, _)| edit.clone()).collect();
     let output = apply_edits(text, &edits)?;

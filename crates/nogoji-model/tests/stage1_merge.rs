@@ -1,4 +1,4 @@
-//! 段階1 の、隣り合う2語をまとめて再変換する確認（Rust だけの処理。Python に対応するものはない）を、偽物のモデルで確かめる。
+//! 段階1 の、隣り合う2語か3語をまとめて再変換する確認（Rust だけの処理。Python に対応するものはない）を、偽物のモデルで確かめる。
 //! 文はすべてこの試験のために作ったもの。
 
 mod common;
@@ -176,12 +176,136 @@ fn when_the_best_pair_changes_the_reading_the_overlapping_pair_is_still_tried() 
         .iter()
         .map(|c| (c.original.as_str(), c.sentence_margin))
         .collect();
-    assert_eq!(pairs, vec![("回義", Some(5.0)), ("義室", Some(4.0))]);
+    // 3語（回義室）も確かめるが、元の表記の確率が高いので候補を探さない
+    assert_eq!(pairs, vec![("回義", Some(5.0)), ("義室", Some(4.0)), ("回義室", None)]);
     assert_eq!(output.text, "高回議室。");
-    let changes: Vec<(&str, &str)> = output
+    assert_eq!(changes_of(&output), vec![("甲", "高"), ("義室", "議室")]);
+}
+
+fn changes_of(output: &nogoji_model::Stage1Output) -> Vec<(&str, &str)> {
+    output
         .edits
         .iter()
         .map(|e| (e.before.as_str(), e.after.as_str()))
-        .collect();
-    assert_eq!(changes, vec![("甲", "高"), ("義室", "議室")]);
+        .collect()
+}
+
+#[test]
+fn when_the_best_triple_changes_the_reading_an_overlapping_pair_is_still_tried() {
+    let analyzer = FakeAnalyzer::new(THREE_WORDS);
+    let mut zenz = zenz_for_three_words();
+    // 3語「回義室→会議室」が余裕 5 でいちばん大きい（語単位 11、文単位 5）。回義は余裕 4.5、義室は 4
+    zenz.scores.insert("回義室".to_string(), -12.0);
+    zenz.beams
+        .insert("カイギシツ".to_string(), vec![("会議室".to_string(), -1.0)]);
+    zenz.beams
+        .insert("カイギ".to_string(), vec![("会議".to_string(), -4.5)]);
+    let output = run_stage1(&mut zenz, &analyzer, "甲回義室。", &never_cancel()).expect("段階1");
+    let triple = output
+        .merged_candidates
+        .iter()
+        .find(|c| c.original == "回義室")
+        .expect("3語の記録");
+    assert_eq!(
+        (
+            triple.alternative.as_deref(),
+            triple.margin,
+            triple.sentence_margin,
+            triple.same_reading
+        ),
+        (Some("会議室"), Some(11.0), Some(5.0), Some(true))
+    );
+    // 会議室は「高」と並ぶと「高会」（コウエ）になって読みが変わる。回義も同じ。読みが変わらない義室を採る
+    assert_eq!(output.text, "高回議室。");
+    assert_eq!(changes_of(&output), vec![("甲", "高"), ("義室", "議室")]);
+}
+
+/// 「十分」を、同じ読みの1字ずつ「樹」（ジュ）「宇」（ウ）「文」（ブン）で書いた文。
+const TRIPLE_WORDS: &[(&str, &str)] = &[
+    ("樹", "ジュ"),
+    ("宇", "ウ"),
+    ("文", "ブン"),
+    ("十", "ジュウ"),
+    ("十分", "ジュウブン"),
+    ("だ", "ダ"),
+    ("。", "。"),
+];
+const TRIPLE_SENTENCE: &str = "樹宇文だ。";
+
+/// 組「樹宇→十」（読みジュウ）の余裕が `pair_margin`、3語「樹宇文→十分」（読みジュウブン）の余裕が `triple_margin`。
+/// どちらも語単位と文単位を同じ値にする。1字ずつの語と組「宇文」は確率が高いので、候補を探さない。
+fn zenz_for_triple(pair_margin: f64, triple_margin: f64) -> FakeZenz {
+    let scores = [
+        ("樹宇", -1.0 - pair_margin),
+        ("樹宇文", -1.0 - triple_margin),
+        (TRIPLE_SENTENCE, -20.0),
+        ("十文だ。", -20.0 + pair_margin),
+        ("十分だ。", -20.0 + triple_margin),
+    ];
+    let beams = [
+        ("ジュウ", vec![("十".to_string(), -1.0)]),
+        ("ジュウブン", vec![("十分".to_string(), -1.0)]),
+    ];
+    FakeZenz {
+        scores: scores.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        beams: beams.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        ..FakeZenz::default()
+    }
+}
+
+#[test]
+fn three_single_kanji_words_are_reconverted_together_when_the_triple_has_the_larger_margin() {
+    let analyzer = FakeAnalyzer::new(TRIPLE_WORDS);
+    let mut zenz = zenz_for_triple(4.0, 8.0);
+    let output = run_stage1(&mut zenz, &analyzer, TRIPLE_SENTENCE, &never_cancel()).expect("段階1");
+    assert_eq!(output.text, "十分だ。");
+    assert_eq!(changes_of(&output), vec![("樹宇文", "十分")]);
+    assert_eq!(output.edits[0].margin, 8.0);
+    assert!(asked_reading(&zenz, "ジュウブン"));
+    let checked: Vec<&str> = output.merged_candidates.iter().map(|c| c.original.as_str()).collect();
+    assert_eq!(checked, vec!["樹宇", "宇文", "樹宇文"]);
+}
+
+#[test]
+fn the_pair_wins_over_the_overlapping_triple_when_its_margin_is_larger() {
+    let analyzer = FakeAnalyzer::new(TRIPLE_WORDS);
+    let mut zenz = zenz_for_triple(8.0, 4.0);
+    let output = run_stage1(&mut zenz, &analyzer, TRIPLE_SENTENCE, &never_cancel()).expect("段階1");
+    assert_eq!(output.text, "十文だ。");
+    assert_eq!(changes_of(&output), vec![("樹宇", "十")]);
+}
+
+#[test]
+fn the_pair_wins_over_the_overlapping_triple_when_the_margins_are_equal() {
+    // 2語の組が3語の並びより先に並ぶので、余裕が同じなら組を採る
+    let analyzer = FakeAnalyzer::new(TRIPLE_WORDS);
+    let mut zenz = zenz_for_triple(6.0, 6.0);
+    let output = run_stage1(&mut zenz, &analyzer, TRIPLE_SENTENCE, &never_cancel()).expect("段階1");
+    assert_eq!(output.text, "十文だ。");
+    assert_eq!(changes_of(&output), vec![("樹宇", "十")]);
+}
+
+#[test]
+fn the_triple_is_not_changed_when_its_sentence_margin_is_below_the_threshold() {
+    let analyzer = FakeAnalyzer::new(TRIPLE_WORDS);
+    let mut zenz = zenz_for_triple(1.0, 8.0);
+    zenz.scores.insert("十分だ。".to_string(), -20.0 + 2.9);
+    let output = run_stage1(&mut zenz, &analyzer, TRIPLE_SENTENCE, &never_cancel()).expect("段階1");
+    assert_eq!(output.text, TRIPLE_SENTENCE);
+    assert!(output.edits.is_empty());
+}
+
+#[test]
+fn a_triple_with_a_proper_noun_is_not_changed() {
+    let words: Vec<(&str, &str)> = TRIPLE_WORDS.iter().copied().filter(|(s, _)| *s != "文").collect();
+    let analyzer = FakeAnalyzer::new(&words).with_proper_noun("文", "ブン");
+    let mut zenz = zenz_for_triple(1.0, 8.0);
+    let output = run_stage1(&mut zenz, &analyzer, TRIPLE_SENTENCE, &never_cancel()).expect("段階1");
+    assert_eq!(output.text, TRIPLE_SENTENCE);
+    let triple = output
+        .merged_candidates
+        .iter()
+        .find(|c| c.original == "樹宇文")
+        .expect("3語の記録");
+    assert!(triple.proper_noun);
 }
