@@ -99,6 +99,9 @@ struct Inner {
     busy: bool,
     /// Wanted 修正の強さ; the worker applies it before each job.
     strength: Strength,
+    /// Wanted 「ひらがなで書くのがふつうの語を、ひらがなにする」; applied
+    /// before each job like the strength.
+    kana_style: bool,
 }
 
 /// Shared handle to the worker; managed by Tauri.
@@ -112,12 +115,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn new(demo: bool, strength: Strength) -> Self {
+    pub fn new(demo: bool, strength: Strength, kana_style: bool) -> Self {
         Self {
             inner: Mutex::new(Inner {
                 status: EngineStatus::Loading,
                 busy: false,
                 strength,
+                kana_style,
             }),
             changed: Condvar::new(),
             commands: Mutex::new(None),
@@ -139,6 +143,16 @@ impl Engine {
 
     fn strength(&self) -> Strength {
         self.lock().strength
+    }
+
+    /// Takes effect from the next job (a running one keeps its setting).
+    pub fn set_kana_style(&self, enabled: bool) {
+        self.lock().kana_style = enabled;
+        log::line(&format!("kana_style set to {enabled}"));
+    }
+
+    fn kana_style(&self) -> bool {
+        self.lock().kana_style
     }
 
     pub fn is_demo(&self) -> bool {
@@ -326,5 +340,23 @@ fn refresh_user_words(backend: Option<&mut Backend>, words: &mut UserWordsFile) 
 fn drop_models(backend: Option<Backend>) {
     if panic::catch_unwind(AssertUnwindSafe(|| drop(backend))).is_err() {
         log::line("engine: dropping the models panicked");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Like the strength: the settings window changes the wanted value, and
+    /// the worker reads it before each job (no reload).
+    #[test]
+    fn the_wanted_kana_style_is_what_the_next_job_reads() {
+        let engine = Engine::new(true, Strength::Strong, true);
+        assert!(engine.kana_style());
+        engine.set_kana_style(false);
+        assert!(!engine.kana_style());
+        assert_eq!(engine.strength(), Strength::Strong);
+        engine.set_kana_style(true);
+        assert!(engine.kana_style());
     }
 }

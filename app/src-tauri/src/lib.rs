@@ -86,6 +86,7 @@ fn with_commands(builder: Builder<Wry>) -> Builder<Wry> {
         commands::settings_set_hotkey,
         commands::settings_set_strength,
         commands::settings_set_select_all,
+        commands::settings_set_kana_style,
         commands::settings_login_item,
         commands::settings_set_login_item,
         commands::settings_user_words,
@@ -184,8 +185,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         config_problem: loaded.problem.is_some(),
     });
     let config_file = spec.config_file.clone();
+    let kana_style = loaded.config.kana_style;
     app.manage(AppState::new(paths, loaded.config));
-    app.manage(Engine::new(demo, spec.strength));
+    app.manage(Engine::new(demo, spec.strength, kana_style));
     let handle = app.handle();
     // Before the hotkey is registered: the hotkey handler reads it.
     let start_now = onboarding::manage(handle, targets, spec, startup);
@@ -251,7 +253,7 @@ fn log_ready(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let config = state.config();
     log::line(&format!(
-        "ready hotkey={} registered={} copy_timeout_ms={} restore_delay_ms={} paste_delay_ms={} models_dir={} strength={} romaji={} select_all_when_empty={} feedback_enabled={} accessibility={}",
+        "ready hotkey={} registered={} copy_timeout_ms={} restore_delay_ms={} paste_delay_ms={} models_dir={} strength={} romaji={} kana_style={} select_all_when_empty={} feedback_enabled={} accessibility={}",
         config.hotkey.canonical(),
         state.registered_hotkey().is_some(),
         config.copy_timeout.as_millis(),
@@ -260,6 +262,7 @@ fn log_ready(app: &tauri::AppHandle) {
         config.models_dir.display(),
         config.strength.as_str(),
         config.models.romaji_enabled,
+        config.kana_style,
         config.select_all_when_empty,
         config.feedback_enabled,
         textio::apps::accessibility_trusted()

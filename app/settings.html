@@ -37,6 +37,19 @@
       </fieldset>
       <p id="strength-error" class="error" role="alert" hidden></p>
 
+      <h1 class="section">ひらがなにする語</h1>
+      <label class="strength-option">
+        <input id="kana-style" type="checkbox" />
+        <span>
+          <strong>ひらがなで書くのがふつうの語を、ひらがなにする</strong>
+          <span class="option-note">
+            修正の最後に、ふつうはひらがなで書く語をひらがなにします。例: 殆ど → ほとんど、書いて下さい → 書いてください。
+            修正の強さには関わりません。変えると次の文章から効きます。
+          </span>
+        </span>
+      </label>
+      <p id="kana-style-error" class="error" role="alert" hidden></p>
+
       <h1 class="section">英語のまま残す語</h1>
       <p class="description">全文ローマ字のとき、ここにある語は打ったまま残します。欄に打つと、その字を含む語だけが並びます。変えると次の文章から効きます。削除すると、大文字・小文字だけが違う行も一緒に消えます。</p>
       <ul id="user-words-list" class="word-list" aria-label="英語のまま残す語" hidden></ul>

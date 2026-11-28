@@ -476,6 +476,37 @@ fn save_select_all_keeps_the_rest_of_the_file() {
 }
 
 #[test]
+fn kana_style_is_on_when_the_key_is_absent_and_can_be_turned_off() {
+    assert!(parse("", &paths()).expect("defaults").kana_style);
+    let off = parse("kana_style = false", &paths()).expect("valid");
+    assert!(!off.kana_style);
+    assert!(matches!(
+        parse(r#"kana_style = "no""#, &paths()),
+        Err(ConfigError::Syntax(_))
+    ));
+}
+
+#[test]
+fn a_new_file_documents_kana_style_as_on() {
+    let text = default_text();
+    assert!(text.contains("kana_style = true"), "{text}");
+}
+
+#[test]
+fn save_kana_style_keeps_the_rest_of_the_file() {
+    let paths = temp_paths("kana-style");
+    std::fs::create_dir_all(&paths.data_dir).expect("dir");
+    std::fs::write(&paths.config_file, "# mine\nstrength = \"conservative\"\n").expect("write");
+    save_kana_style(&paths, false).expect("save");
+    let text = std::fs::read_to_string(&paths.config_file).expect("read");
+    assert!(text.contains("# mine"));
+    let config = parse(&text, &paths).expect("valid");
+    assert!(!config.kana_style);
+    assert_eq!(config.strength, Strength::Conservative);
+    cleanup(&paths);
+}
+
+#[test]
 fn record_edits_is_on_when_the_key_is_absent_and_can_be_turned_off() {
     assert!(parse("", &paths()).expect("defaults").record_edits);
     let off = parse("record_edits = false", &paths()).expect("valid");

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-settings-set-kana-style"
+description = "Enables the settings_set_kana_style command without any pre-configured scope."
+commands.allow = ["settings_set_kana_style"]
+
+[[permission]]
+identifier = "deny-settings-set-kana-style"
+description = "Denies the settings_set_kana_style command without any pre-configured scope."
+commands.deny = ["settings_set_kana_style"]

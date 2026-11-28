@@ -8,8 +8,10 @@ nogoji のモデルを動かす部分です。Python の試作（`eval/nogoji_ev
 | romaji 段階 | 日本語にくっついた英字（ローマ字の打ち間違い）を、キー列の側で直す。zenz を言語モデルとして採点（余裕 6） | `romaji_candidates` / `romaji_fix`（コミット b9f04f8）/ `kana_romaji` |
 | 段階2（方式Q） | 微調整した Sarashina2.2-1B（Q8_0）。行ごと・貪欲法・繰り返しの罰則なし | `q_infer`（gguf）/ `q_format` |
 | 絞り込み | `nogoji_core::final_output`（1か所の変更は 2 文字まで） | `stage2_filter` / `pipeline.final_output` |
+| ひらがなにする処理（`kana_style`） | ふつうはひらがなで書く語をひらがなにする（例: 殆ど → ほとんど、書いて下さい → 書いてください）。語と条件は `nogoji_core::kana_style_edits` の表 | なし（Rust だけ） |
 
-流れは「段階1 → romaji 段階 → 段階2 → 絞り込み」です。段階2 と絞り込みの基準の文は、romaji 段階の出力です（romaji 段階の直しは絞り込みで戻されません）。
+流れは「段階1 → romaji 段階 → 段階2 → 絞り込み → ひらがなにする処理」です。段階2 と絞り込みの基準の文は、romaji 段階の出力です（romaji 段階の直しは絞り込みで戻されません）。
+ひらがなにする処理は、ほかの段（採点で戻す処理を含む）がすべて終わった文に、最後に1回だけ通します（下の「Python にない処理」）。
 
 モデルは llama.cpp を埋め込んで動かします（`llama-cpp-2 =0.1.161`、Metal）。
 
@@ -50,11 +52,12 @@ assert!(result.stage2.is_none() && result.outcome.is_none());
 | `stage1` | 段階1 の出力（`text`）、置き換えた箇所（`edits`）、語ごとの判定（`candidates`、調査用）、2語か3語をまとめた判定（`merged_candidates`、Rust だけ。調査用） |
 | `stage2` | `Option`。段階2 の生の出力（`text`）、`finish_reason`（`stop` / `length`）、トークン数、直さなかった行（`skipped_lines`）。段階1 だけなら `None` |
 | `outcome` | `Option`。絞り込みの結果（`nogoji_core::Stage2Outcome`）。`outcome.text` は Python の filtered の出力と同じ（ただし、漢字を足す変更がないときに漢字の削除を戻す処理と、採点の上げ幅が小さい変更を戻す処理（どちらも Rust だけ。下の「Python にない処理」）の分は違う）。段階1 だけなら `None` |
-| `final_text` | アプリに見せる文。絞り込みが失敗（出力が空・前置きの付け足しあり）なら段階2 に渡した文（`stage2_input()`。romaji 段階の出力、止めているときは段階1 の出力） |
+| `final_text` | アプリに見せる文。絞り込みが失敗（出力が空・前置きの付け足しあり）なら段階2 に渡した文（`stage2_input()`。romaji 段階の出力、止めているときは段階1 の出力）。ひらがなにする処理を通したときは、その後の文（`outcome.text` はひらがなにする前のまま） |
 | `reverted()` | 絞り込みで元に戻した変更（位置は `stage2_input()` の文字の番号。差分のウィンドウの基準もこの文）。理由（`reason`）は絞り込みのもの（`kanji` など）と、Rust だけのもの（`romaji_fixed` / `kanji_deleted` / `low_score_gain`） |
+| `kana_style` | `Option`。ひらがなにする処理でひらがなにした箇所（`edits`。位置はこの処理に渡した文の文字の番号）と、解析できずに飛ばしたか（`failed`）。通さなかった（設定でオフ・旧経路の関数）なら `None`。`kana_style_edits()` は箇所だけ |
 | `score_gate` | `Option`。採点で戻す処理（`score_gate`）の数（上げ幅を測れた行・戻した行・測れずに残した行・想定外の採点の失敗・採点を呼んだ回数）。採点できない（段階2 がない・採点のコンテキストを作れなかった）なら `None` |
 | `unproofread_lines()` | 段階2 で直さなかった行（行番号は 1 から、理由は `too_long` / `empty_output`）。アプリは差分のウィンドウに出す |
-| `timings` | 段階ごとの時間（ミリ秒）。採点で戻す処理は `filter_ms` に含めず、`score_gate_ms` に分ける |
+| `timings` | 段階ごとの時間（ミリ秒）。採点で戻す処理は `filter_ms` に含めず、`score_gate_ms` に分ける。ひらがなにする処理は `kana_style_ms`（通さなかったときは `None`） |
 
 位置は、すべて文字（Unicode スカラー値）の番号です（`nogoji_core` と同じ）。
 
@@ -77,6 +80,7 @@ assert!(result.stage2.is_none() && result.outcome.is_none());
 | `q.context_size` | 4096 | 試作は 8192。KV キャッシュの大きさに比例する（読み込み後の footprint は 8192 で約 780MB、4096 で約 445MB、2048 で約 280MB）。1行のプロンプトと出力の上限（入力のトークン数 × 1.5 + 64）の合計がこれを超える行は、直さずに残す（`too_long`） |
 | `*.gpu` | `true` | `false` で CPU だけ（2〜4 倍遅く、対数確率も少し変わる） |
 | `romaji` | 通す | romaji 段階（ローマ字の打ち間違いを直す）を通すか。`RomajiSettings { enabled }` |
+| `kana_style` | 通す | 最後にひらがなにする処理を通すか。`KanaStyleSettings { enabled }`。読み込んだ後は `proofreader.set_kana_style_settings(...)` で変えられる（次の `proofread` から効く） |
 | `stage1` | 閾値 3.0 | 段階1 が置き換える余裕（語単位と文単位の小さいほう）の下限。下げるほど多く直し、正しい文を変えることも増える。`Stage1Settings::new(閾値)` で作る（下を参照） |
 
 ### 直す強さ（段階1 の閾値）を変える
@@ -184,7 +188,7 @@ let now = proofreader.stage1_settings().threshold();
   余裕は −（元の表記の対数確率）を超えないので、結果は変わりません。
 - 段階1 の置き換え（`stage1.edits`）は、位置の順に並べます（Python の出力の行は余裕の順）。語ごとの確認の分の文は同じです
   （下の、2語か3語をまとめて確かめる処理が直した文は、Python と違います）。
-- **Python にない処理（Rust だけ）が3つあります。** どれも、Python と同じ処理の後に足したものです。
+- **Python にない処理（Rust だけ）が4つあります。** どれも、Python と同じ処理の後に足したものです。
   - 段階1 の後半（`stage1_merge`）: 語ごとの確認の後で、隣り合う2つの漢字語（表記が漢字だけで、少なくとも片方は1字）を、読みをつないで1語として確かめ直します。
     漢字2字の語を同じ読みの別の2字で書くと（例: 「会議」→「回義」）、Sudachi は1字ずつに割り、語ごとの確認では直せないためです。
     隣り合う3つの漢字語（表記が漢字だけで、少なくとも2つは1字）も同じようにまとめます。3字の語を1字ずつ3つで書くと
@@ -231,6 +235,14 @@ let now = proofreader.stage1_settings().threshold();
       - 1つの行に正しい直しと誤った変更があると、行全体の上げ幅でまとめて決まります（誤った変更が残るか、正しい直しも戻ります）。
       - 段階2 の誤った変更でも、採点がそちらを自然と見る（上げ幅 +2 以上）なら残ります
         （dev では正しい文での誤った変更 6 個のうち 3 個。作った文では「解けた」→「解いた」が +2.66 で残った）。
+  - 最後（`kana_style`）: ふつうはひらがなで書く語を、ひらがなにします（アプリの設定「ひらがなで書くのがふつうの語を、ひらがなにする」。既定でオン）。
+    - 採点で戻す処理より後に通すので、ここでの変更は戻されません。修正の強さ（段階1 の閾値）には関わりません。
+    - 通すのは `Pipeline::proofread`（`Proofreader::proofread`。`run_dataset --mode app` も）だけです。関数の `proofread_full` などの旧経路は通しません（Python との突き合わせのため）。
+    - 形態素（Sudachi、分割単位 C）の品詞・活用の型・読み・前後の語で使い分けを見分けます。語と条件は `nogoji-core/src/kana_style/table.rs` の表です。
+      ひらがなは表に書いてあり、Sudachi の読みからは作りません（読みが発音に寄せてあるため。例: 或いは → アルイワ）。活用する語は漢字の部分だけを替え、活用語尾は残します（出来なかった → できなかった）。
+    - 守る範囲（コード・URL。`nogoji_core::protected_spans`）の中は変えません。
+    - 文を解析できなかったとき（長すぎる文など）は、何も変えずに飛ばします（`kana_style.failed`）。校閲そのものは失敗にしません。
+    - 表に入れなかった語と理由は `nogoji-core` の README にあります。
 
 ## 計測（2026-11-23、M2 Pro 16GB、負荷平均 約5。GPU を使うほかのアプリが動いていた）
 
@@ -276,5 +288,5 @@ cd eval && uv run python -m nogoji_eval.report ../data/rust-model/rust-c-q__typo
 
 - `--mode romaji` は romaji 段階だけを通し、Python の `romaji_fix` の候補ファイルと同じ中身（範囲ごとの窓・候補の数・上位3件・余裕）を書きます。
   `--no-romaji` を付けると、ほかのモードで romaji 段階を止めます。
-- `--mode stage1` は段階1 だけ、`full` は段階1 → 段階2 → 絞り込み、`q-on-py` は Python の段階1 の出力を段階2 に通します（段階2 だけを比べるため）。`app` はアプリの入口 `Proofreader::proofread()` をそのまま通し、`final_text` を `output` に書きます（`rust-app__<name>.jsonl`）。
+- `--mode stage1` は段階1 だけ、`full` は段階1 → 段階2 → 絞り込み、`q-on-py` は Python の段階1 の出力を段階2 に通します（段階2 だけを比べるため）。`app` はアプリの入口 `Proofreader::proofread()` をそのまま通し、`final_text` を `output` に書きます（`rust-app__<name>.jsonl`）。ひらがなにする処理も既定どおり通し、ひらがなにした箇所を `kana_style_edits` に書きます。
 - 出力は `data/rust-model/`（git の対象外）に書きます。非公開の評価用データの文を含むので、コミットしません。端末には件数と時間だけを出します。

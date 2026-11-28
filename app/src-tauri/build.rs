@@ -15,6 +15,7 @@ const APP_COMMANDS: &[&str] = &[
     "settings_set_hotkey",
     "settings_set_strength",
     "settings_set_select_all",
+    "settings_set_kana_style",
     "settings_login_item",
     "settings_set_login_item",
     "settings_user_words",

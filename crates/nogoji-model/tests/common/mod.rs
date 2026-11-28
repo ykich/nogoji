@@ -32,6 +32,13 @@ impl FakeAnalyzer {
         self
     }
 
+    /// 品詞を決めて語を足す（品詞は `,` 区切り。例: `"副詞,*,*,*,*,*"`）。
+    pub fn with_word(mut self, surface: &str, reading: &str, pos: &str) -> Self {
+        let pos = pos.split(',').map(str::to_string).collect();
+        self.words.push((surface.to_string(), reading.to_string(), pos));
+        self
+    }
+
     fn longest_match(&self, rest: &[char]) -> Option<&(String, String, Vec<String>)> {
         self.words
             .iter()

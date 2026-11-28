@@ -71,6 +71,15 @@ impl AppState {
         };
     }
 
+    /// Records the kana-style option once it is saved to config.toml.
+    pub fn set_kana_style(&self, enabled: bool) {
+        let mut inner = self.lock();
+        inner.config = Config {
+            kana_style: enabled,
+            ..inner.config.clone()
+        };
+    }
+
     /// Records the 「この修正を記録する」 state once it is saved to config.toml.
     pub fn set_record_edits(&self, enabled: bool) {
         let mut inner = self.lock();

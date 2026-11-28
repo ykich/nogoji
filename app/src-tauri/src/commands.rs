@@ -125,6 +125,7 @@ pub struct Settings {
     /// `conservative` or `strong`.
     strength: &'static str,
     select_all_when_empty: bool,
+    kana_style: bool,
 }
 
 #[tauri::command]
@@ -134,6 +135,7 @@ pub fn settings_get(state: State<'_, AppState>) -> Settings {
         hotkey: config.hotkey.into(),
         strength: config.strength.as_str(),
         select_all_when_empty: config.select_all_when_empty,
+        kana_style: config.kana_style,
     }
 }
 
@@ -145,6 +147,18 @@ pub fn settings_set_select_all(app: AppHandle, enabled: bool) -> Result<bool, St
         .map_err(|error| format!("設定を保存できませんでした。元の設定のままです。\n{error}"))?;
     state.set_select_all_when_empty(enabled);
     log::line(&format!("select_all_when_empty set to {enabled}"));
+    Ok(enabled)
+}
+
+/// 「ひらがなで書くのがふつうの語を、ひらがなにする」. Saved to config.toml
+/// first; the worker uses it from the next job (whatever the strength).
+#[tauri::command]
+pub fn settings_set_kana_style(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    let state = app.state::<AppState>();
+    config::save_kana_style(&state.paths, enabled)
+        .map_err(|error| format!("設定を保存できませんでした。元の設定のままです。\n{error}"))?;
+    state.set_kana_style(enabled);
+    app.state::<Engine>().set_kana_style(enabled);
     Ok(enabled)
 }
 
@@ -299,5 +313,22 @@ mod tests {
                 }
             );
         }
+    }
+
+    /// A command missing from build.rs or the window's capability fails only
+    /// in the real app (no other test sees it).
+    #[test]
+    fn the_settings_window_may_call_the_kana_style_command() {
+        let capability: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/settings.json"))
+                .expect("capabilities/settings.json");
+        let granted = capability["permissions"]
+            .as_array()
+            .expect("permissions")
+            .iter()
+            .any(|permission| permission == "allow-settings-set-kana-style");
+        assert!(granted);
+        assert!(include_str!("../build.rs").contains("\"settings_set_kana_style\""));
+        assert!(include_str!("lib.rs").contains("commands::settings_set_kana_style,"));
     }
 }

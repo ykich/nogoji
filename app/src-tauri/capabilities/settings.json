@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "settings",
-  "description": "The settings window: read and change the hotkey, the strength, the select-all option, the login item (through our own commands only; no autostart:* permission), the user word list (words.txt), show the 「ライセンス」 window, read the app version (core:app:allow-version), close itself, and listen for being reopened.",
+  "description": "The settings window: read and change the hotkey, the strength, the select-all option, the kana-style option, the login item (through our own commands only; no autostart:* permission), the user word list (words.txt), show the 「ライセンス」 window, read the app version (core:app:allow-version), close itself, and listen for being reopened.",
   "windows": ["settings"],
   "permissions": [
     "core:event:allow-listen",
@@ -11,6 +11,7 @@
     "allow-settings-close",
     "allow-settings-set-strength",
     "allow-settings-set-select-all",
+    "allow-settings-set-kana-style",
     "allow-settings-login-item",
     "allow-settings-set-login-item",
     "allow-settings-user-words",

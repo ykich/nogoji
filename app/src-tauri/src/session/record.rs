@@ -160,9 +160,12 @@ fn model_info(app: &AppHandle) -> ModelInfo {
             q_model: None,
             stage2_enabled: false,
             romaji_enabled: false,
+            // The demo transform has no kana-style step.
+            kana_style: false,
         };
     }
-    let models = app.state::<AppState>().config().models;
+    let config = app.state::<AppState>().config();
+    let models = config.models;
     ModelInfo {
         engine: ENGINE_MODEL,
         zenz_model: file_name(&models.zenz_model),
@@ -172,6 +175,7 @@ fn model_info(app: &AppHandle) -> ModelInfo {
             .flatten(),
         stage2_enabled: models.stage2_enabled,
         romaji_enabled: models.romaji_enabled,
+        kana_style: config.kana_style,
     }
 }
 
@@ -236,6 +240,7 @@ mod tests {
             q_model: None,
             stage2_enabled: false,
             romaji_enabled: false,
+            kana_style: false,
         }
     }
 

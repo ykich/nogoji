@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { clearAboutError, initAbout } from "./about-setting";
 import { START, afterBlur, afterKeyDown, afterKeyUp, heldSymbols, type Capture } from "./hotkey-capture";
 import { COMMAND, EVENT, errorMessage, requireElement, type HotkeySetting, type Settings } from "./ipc";
+import { initKanaStyle, showKanaStyle } from "./kana-style-setting";
 import { initLoginItem, loadLoginItem } from "./login-item-setting";
 import { initSelectAll, showSelectAll } from "./select-all-setting";
 import { initStrength, showStrength } from "./strength-setting";
@@ -122,6 +123,7 @@ async function load(): Promise<void> {
   current = settings.hotkey;
   showStrength(settings.strength);
   showSelectAll(settings.select_all_when_empty);
+  showKanaStyle(settings.kana_style);
   setRecording(false);
   // Both show their own errors in their sections; neither throws.
   await Promise.all([loadLoginItem(), loadUserWords()]);
@@ -131,6 +133,7 @@ async function start(): Promise<void> {
   window.addEventListener("keydown", onKeyDown);
   initStrength();
   initSelectAll();
+  initKanaStyle();
   initLoginItem();
   initUserWords();
   // Shows its own error in its line; never throws.

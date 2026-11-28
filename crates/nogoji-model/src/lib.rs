@@ -4,6 +4,7 @@
 //!   同じ読みの漢字語の取り違えを直す（設定 `both-m3-noproper`）
 //! - 段階2（方式Q）… [`stage2`]: 微調整した Sarashina2.2-1B に行ごとに通す（貪欲法、繰り返しの罰則なし）
 //! - 絞り込み … `nogoji_core::final_output`（1か所の変更は 2 文字まで）
+//! - ひらがなにする処理 … [`kana_style`]: 最後に、ひらがなで書くのがふつうの語をひらがなにする（Rust だけ）
 //!
 //! アプリからは [`Proofreader`]（`llama` フィーチャー）を使う。モデルと辞書を1回だけ読み込み、何度でも呼べる。
 //! 段取り（[`pipeline::proofread_with`]）はモデルを trait で受け取るので、偽物のモデルで試験できる。
@@ -12,6 +13,7 @@
 
 pub mod error;
 pub mod files;
+pub mod kana_style;
 pub(crate) mod kanji_deletion;
 pub mod logprob;
 pub mod pipeline;

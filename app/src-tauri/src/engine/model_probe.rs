@@ -14,7 +14,7 @@ use nogoji_model::romaji::RomajiSettings;
 use super::load::load_backend;
 use super::serve::run;
 use super::{Backend, LoadSpec};
-use crate::config::ModelSettings;
+use crate::config::{ModelSettings, DEFAULT_KANA_STYLE};
 use crate::diffview;
 use crate::strength::Strength;
 use crate::transform::char_count;
@@ -54,7 +54,13 @@ fn sentences(backend: &mut Backend, label: &str) {
     let extra = std::env::var("NOGOJI_TEST_EXTRA").unwrap_or_default();
     let extra: Vec<&str> = extra.split('|').filter(|text| !text.is_empty()).collect();
     for text in SENTENCES.iter().copied().chain(extra) {
-        let Ok(result) = run(backend, text, &never, Strength::default()) else {
+        let Ok(result) = run(
+            backend,
+            text,
+            &never,
+            Strength::default(),
+            DEFAULT_KANA_STYLE,
+        ) else {
             panic!("proofread failed");
         };
         let changed = diffview::prepare(text, &result.text, &result.unproofread).changed;
@@ -71,7 +77,14 @@ fn cancel_latency(backend: &mut Backend) {
             flag.store(true, Ordering::Relaxed);
             Instant::now()
         });
-        let finished = run(backend, LONG, &cancel, Strength::default()).is_ok();
+        let finished = run(
+            backend,
+            LONG,
+            &cancel,
+            Strength::default(),
+            DEFAULT_KANA_STYLE,
+        )
+        .is_ok();
         let returned = Instant::now();
         let Ok(set_at) = setter.join() else {
             panic!("setter thread panicked");
@@ -101,7 +114,7 @@ fn strength_probe() {
     for text in extra.split('|').filter(|text| !text.is_empty()) {
         let mut outputs = Vec::new();
         for strength in [Strength::Conservative, Strength::Strong] {
-            let Ok(result) = run(&mut backend, text, &never, strength) else {
+            let Ok(result) = run(&mut backend, text, &never, strength, DEFAULT_KANA_STYLE) else {
                 panic!("proofread failed");
             };
             outputs.push(result.text);
@@ -115,6 +128,38 @@ fn strength_probe() {
             "[{differs}] {text} | conservative: {} | strong: {}",
             outputs[0], outputs[1]
         );
+    }
+}
+
+/// 「ひらがなで書くのがふつうの語を、ひらがなにする」 with the real models:
+/// on by default, off and on again without reloading, and the same with
+/// both strengths.
+#[test]
+#[ignore = "needs the model files"]
+fn kana_style_probe() {
+    const TEXT: &str = "資料は殆ど読んだので、明日迄に送って下さい。";
+    const KANA: [&str; 3] = ["ほとんど", "まで", "ください"];
+    let Some(spec) = spec(true) else {
+        panic!("set NOGOJI_TEST_ZENZ, NOGOJI_TEST_Q and NOGOJI_TEST_DICT");
+    };
+    let Ok(mut backend) = load_backend(&spec) else {
+        panic!("load failed");
+    };
+    let never = AtomicBool::new(false);
+    for strength in [Strength::Conservative, Strength::Strong] {
+        for enabled in [true, false, true] {
+            let Ok(result) = run(&mut backend, TEXT, &never, strength, enabled) else {
+                panic!("proofread failed");
+            };
+            println!(
+                "[{} kana_style={enabled}] {}",
+                strength.as_str(),
+                result.text
+            );
+            for word in KANA {
+                assert_eq!(result.text.contains(word), enabled, "{word}");
+            }
+        }
     }
 }
 
@@ -157,7 +202,13 @@ fn romaji_on_and_off(spec: &LoadSpec, typos: &[&str], latin_heavy: &str, extra: 
             .chain(extra.iter().copied())
         {
             let started = Instant::now();
-            let Ok(result) = run(&mut backend, text, &never, Strength::default()) else {
+            let Ok(result) = run(
+                &mut backend,
+                text,
+                &never,
+                Strength::default(),
+                DEFAULT_KANA_STYLE,
+            ) else {
                 panic!("proofread failed");
             };
             println!(
@@ -184,7 +235,14 @@ fn model_probe() {
     let never = AtomicBool::new(false);
     for _ in 0..3 {
         let started = Instant::now();
-        assert!(run(&mut backend, LONG, &never, Strength::default()).is_ok());
+        assert!(run(
+            &mut backend,
+            LONG,
+            &never,
+            Strength::default(),
+            DEFAULT_KANA_STYLE
+        )
+        .is_ok());
         println!(
             "long ({} chars): {} ms",
             char_count(LONG),

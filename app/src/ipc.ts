@@ -12,6 +12,7 @@ export const COMMAND = {
   settingsSetHotkey: "settings_set_hotkey",
   settingsSetStrength: "settings_set_strength",
   settingsSetSelectAll: "settings_set_select_all",
+  settingsSetKanaStyle: "settings_set_kana_style",
   settingsLoginItem: "settings_login_item",
   settingsSetLoginItem: "settings_set_login_item",
   settingsUserWords: "settings_user_words",
@@ -83,6 +84,8 @@ export interface Settings {
   hotkey: HotkeySetting;
   strength: Strength;
   select_all_when_empty: boolean;
+  /** 「ひらがなで書くのがふつうの語を、ひらがなにする」. */
+  kana_style: boolean;
 }
 
 /** Mirrors `commands::HotkeySetting`. */

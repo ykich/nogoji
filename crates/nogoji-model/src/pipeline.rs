@@ -1,9 +1,12 @@
-//! 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（`score_gate`。Rust だけ）、の順に通す
+//! 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（`score_gate`。Rust だけ）
+//! → ひらがなにする処理（`kana_style`。Rust だけ）、の順に通す
 //! （2つのローマ字の段階は、どちらも `RomajiSettings.enabled` のときだけ通す。採点で戻す処理は、段階2 のモデルが採点できる
-//! ときだけ通す）。モデルは trait の向こうにあるので、偽物のモデルでも試せる。
+//! ときだけ通す。ひらがなにする処理は `Pipeline::proofread` だけが、`KanaStyleSettings.enabled` のときに通す）。
+//! モデルは trait の向こうにあるので、偽物のモデルでも試せる。
 //!
 //! 入口は2種類あり、romaji 段階の既定が違う:
-//! - `Pipeline::proofread` と `proofread_full`（`Proofreader::proofread` が使う）… romaji 段階を設定どおりに通す（既定は通す）
+//! - `Pipeline::proofread`（`Proofreader::proofread` が使う）と `proofread_full` … romaji 段階を設定どおりに通す（既定は通す）。
+//!   ひらがなにする処理を通すのは `Pipeline::proofread` だけ（`proofread_full` は Python との突き合わせ用に通さない）
 //! - 関数の `proofread` / `proofread_with` / `proofread_with_settings` / `proofread_stage1_only` … **romaji なしの旧経路**。
 //!   romaji 段階を足す前の流れ（段階1 → 段階2 → 絞り込み）のまま。突き合わせと試験のために残している
 
@@ -17,6 +20,7 @@ use nogoji_core::{
 use serde::Serialize;
 
 use crate::error::ProofreadError;
+use crate::kana_style::{run_kana_style, KanaStyleOutput, KanaStyleSettings};
 use crate::kanji_deletion::revert_kanji_deletions;
 pub use crate::pipeline_romaji::RomajiInputs;
 use crate::pipeline_romaji::{first_stages, protected_windows, FirstStages};
@@ -26,7 +30,7 @@ use crate::romaji_full::{
     UserWordTables,
 };
 use crate::score_gate::{revert_low_score_gains, ScoreGateStats};
-use crate::stage1::{run_stage1_with_settings, Analyzer, KanaKanjiModel, Stage1Output, Stage1Settings};
+use crate::stage1::{check_cancel, run_stage1_with_settings, Analyzer, KanaKanjiModel, Stage1Output, Stage1Settings};
 use crate::stage2::{run_stage2, SkippedLine, Stage2Output, TextGenerator};
 
 /// 段階2 に渡す単位（本番は行ごと。Python の `--split lines`）
@@ -49,6 +53,8 @@ pub struct Timings {
     /// 段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）。採点できない（段階2 がない・採点のコンテキストがない）
     /// ときは `None`
     pub score_gate_ms: Option<f64>,
+    /// ひらがなにする処理（`kana_style`。Rust だけ）。通さなかったときは `None`
+    pub kana_style_ms: Option<f64>,
     pub total_ms: f64,
 }
 
@@ -76,8 +82,12 @@ pub struct ProofreadResult {
     pub outcome: Option<Stage2Outcome>,
     /// 段階2 の変更を採点で戻す処理の数（`score_gate`）。採点できない（段階2 がない・採点のコンテキストがない）ときは `None`
     pub score_gate: Option<ScoreGateStats>,
+    /// ひらがなにする処理（`kana_style`。Rust だけ）でひらがなにした箇所（位置は、この処理に渡した文の文字の番号）。
+    /// 通さなかったとき（設定でオフ・`Pipeline::proofread` でない入口）は `None`
+    pub kana_style: Option<KanaStyleOutput>,
     /// アプリに見せる最終的な文。絞り込みが失敗（空・付け足しあり）なら、段階2 に渡した文（romaji 段階の出力。
-    /// romaji 段階を通さないときは段階1 の出力）。段階2 がないときは、段階2 に渡すはずだった文そのもの（絞り込みは通さない）
+    /// romaji 段階を通さないときは段階1 の出力）。段階2 がないときは、段階2 に渡すはずだった文そのもの（絞り込みは通さない）。
+    /// ひらがなにする処理を通したときは、そのあとの文
     pub final_text: String,
     pub timings: Timings,
 }
@@ -108,6 +118,11 @@ impl ProofreadResult {
         self.stage2
             .as_ref()
             .map_or(&[], |stage2| stage2.skipped_lines.as_slice())
+    }
+
+    /// ひらがなにする処理でひらがなにした箇所（通さなかったときは空）。
+    pub fn kana_style_edits(&self) -> &[nogoji_core::KanaEdit] {
+        self.kana_style.as_ref().map_or(&[], |kana| kana.edits.as_slice())
     }
 }
 
@@ -315,6 +330,7 @@ where
 
 /// `proofread_full` に、全文ローマ字の段階の利用者の語（`RomajiInputs::user_words`）を足したもの。
 /// 利用者の語で直した並び（くっついた語の表記を含む）は、ほかの直した並びと同じく段階2 から守る。
+/// ひらがなにする処理は通さない（通すのは `Pipeline::proofread`）。
 pub fn proofread_full_with<M, A, G>(
     zenz: &mut M,
     analyzer: &A,
@@ -329,8 +345,28 @@ where
     A: Analyzer,
     G: TextGenerator,
 {
+    let off = KanaStyleSettings { enabled: false };
+    proofread_stages(zenz, analyzer, generator, text, settings, romaji, off, cancel)
+}
+
+/// すべての段を通す本体。`kana_style.enabled` なら、最後にひらがなにする処理を通す（`Pipeline::proofread`）。
+#[allow(clippy::too_many_arguments)]
+fn proofread_stages<M, A, G>(
+    zenz: &mut M,
+    analyzer: &A,
+    mut generator: Option<&mut G>,
+    text: &str,
+    settings: &Stage1Settings,
+    romaji: RomajiInputs,
+    kana_style: KanaStyleSettings,
+    cancel: &AtomicBool,
+) -> Result<ProofreadResult, ProofreadError>
+where
+    M: KanaKanjiModel,
+    A: Analyzer,
+    G: TextGenerator,
+{
     let started = Instant::now();
-    let mut generator = generator;
     // 判定役は段階2 のモデルの採点を使う（段階2 がなければ通さない）。借りるのは段階1 までのあいだだけ
     // （段階2 の後の採点で戻す処理は、生成の後でもう一度借りる）
     let scorer = generator.as_deref_mut().and_then(TextGenerator::line_scorer);
@@ -346,22 +382,10 @@ where
         mut timings,
     } = first;
     let base = romaji.as_ref().map_or(stage1.text.clone(), |r| r.text.clone());
-    let later = match generator {
-        Some(generator) => Some(stage2_onward(generator, &base, &protected, cancel, &mut timings)?),
-        None => None,
-    };
+    let (stage2, outcome, score_gate, final_text) = stage2_or_base(generator, base, &protected, cancel, &mut timings)?;
+    let (final_text, kana_style) = kana_style_step(analyzer, final_text, kana_style, cancel, &mut timings)?;
     // 全体の時間は、各段の和ではなく、入口から出口までを測ったもの（段のあいだの処理も含む）
     timings.total_ms = elapsed_ms(started);
-    let (stage2, outcome, score_gate, final_text) = match later {
-        Some(later) => (
-            Some(later.stage2),
-            Some(later.outcome),
-            later.score_gate,
-            later.final_text,
-        ),
-        // 段階2 がなければ、段階2 に渡すはずだった文をそのまま見せる
-        None => (None, None, None, base),
-    };
     Ok(ProofreadResult {
         stage1,
         romaji_full,
@@ -371,9 +395,57 @@ where
         stage2,
         outcome,
         score_gate,
+        kana_style,
         final_text,
         timings,
     })
+}
+
+/// 段階2 から後の結果（段階2 の出力・絞り込みの結果・採点で戻す処理の数・見せる文）。
+type Later = (
+    Option<Stage2Output>,
+    Option<Stage2Outcome>,
+    Option<ScoreGateStats>,
+    String,
+);
+
+/// 段階2 → 絞り込み → 採点で戻す処理。段階2 がなければ、段階2 に渡すはずだった文 `base` をそのまま見せる。
+fn stage2_or_base<G: TextGenerator>(
+    generator: Option<&mut G>,
+    base: String,
+    protected: &[Span],
+    cancel: &AtomicBool,
+    timings: &mut Timings,
+) -> Result<Later, ProofreadError> {
+    let Some(generator) = generator else {
+        return Ok((None, None, None, base));
+    };
+    let later = stage2_onward(generator, &base, protected, cancel, timings)?;
+    Ok((
+        Some(later.stage2),
+        Some(later.outcome),
+        later.score_gate,
+        later.final_text,
+    ))
+}
+
+/// ここから Python に対応する処理はない（Rust だけ）: ほかの段がすべて終わった文 `final_text` を、最後にひらがなにする
+/// （`settings.enabled` のときだけ。時間は `timings.kana_style_ms` に入れる）。
+fn kana_style_step<A: Analyzer>(
+    analyzer: &A,
+    final_text: String,
+    settings: KanaStyleSettings,
+    cancel: &AtomicBool,
+    timings: &mut Timings,
+) -> Result<(String, Option<KanaStyleOutput>), ProofreadError> {
+    if !settings.enabled {
+        return Ok((final_text, None));
+    }
+    check_cancel(cancel)?;
+    let started = Instant::now();
+    let (text, output) = run_kana_style(analyzer, &final_text);
+    timings.kana_style_ms = Some(elapsed_ms(started));
+    Ok((text, Some(output)))
 }
 
 /// 段階2 から後（段階2 → 絞り込み → 採点で戻す処理）の結果。
@@ -455,6 +527,8 @@ pub struct Pipeline<M, A, G> {
     romaji: RomajiSettings,
     /// 全文ローマ字の段階の利用者の語（同梱の表から作ったもの）。既定は空
     user_words: UserWordTables,
+    /// 最後にひらがなにする処理を通すか。既定は通す
+    kana_style: KanaStyleSettings,
 }
 
 impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
@@ -467,7 +541,17 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
             settings,
             romaji: RomajiSettings::default(),
             user_words: UserWordTables::default(),
+            kana_style: KanaStyleSettings::default(),
         }
+    }
+
+    pub fn kana_style_settings(&self) -> KanaStyleSettings {
+        self.kana_style
+    }
+
+    /// 最後にひらがなにする処理を通すかを変える。次の呼び出しから効く。
+    pub fn set_kana_style_settings(&mut self, kana_style: KanaStyleSettings) {
+        self.kana_style = kana_style;
     }
 
     /// 全文ローマ字の段階の利用者の語を入れ替える。次の呼び出しから効く。表は必ず同梱の表から作る
@@ -502,20 +586,22 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
         self.generator.is_some()
     }
 
-    /// 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（段階2 がなければ段階2 から後を飛ばす）。
+    /// 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（段階2 がなければ段階2 から後を飛ばす）
+    /// → ひらがなにする処理（設定でオンのとき）。
     pub fn proofread(&mut self, text: &str, cancel: &AtomicBool) -> Result<ProofreadResult, ProofreadError> {
         let settings = self.settings;
         let romaji = RomajiInputs {
             settings: self.romaji,
             user_words: Some(&self.user_words),
         };
-        proofread_full_with(
+        proofread_stages(
             &mut self.zenz,
             &self.analyzer,
             self.generator.as_mut(),
             text,
             &settings,
             romaji,
+            self.kana_style,
             cancel,
         )
     }

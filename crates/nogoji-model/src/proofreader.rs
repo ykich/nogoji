@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::error::{LoadError, ProofreadError};
 use crate::files::{check_dictionary, check_gguf, FileKind};
+use crate::kana_style::KanaStyleSettings;
 use crate::llama::sarashina::{JudgeStatus, QModel};
 use crate::llama::zenz::ZenzModel;
 use crate::llama::{QModelOptions, ZenzOptions};
@@ -40,6 +41,8 @@ pub struct ProofreaderConfig {
     pub stage1: Stage1Settings,
     /// romaji 段階（ローマ字の打ち間違いを直す）を通すか。既定は通す
     pub romaji: RomajiSettings,
+    /// 最後にひらがなで書くのがふつうの語をひらがなにするか。既定はする
+    pub kana_style: KanaStyleSettings,
 }
 
 impl ProofreaderConfig {
@@ -53,6 +56,7 @@ impl ProofreaderConfig {
             q: QModelOptions::default(),
             stage1: Stage1Settings::default(),
             romaji: RomajiSettings::default(),
+            kana_style: KanaStyleSettings::default(),
         }
     }
 
@@ -66,6 +70,7 @@ impl ProofreaderConfig {
             q: QModelOptions::default(),
             stage1: Stage1Settings::default(),
             romaji: RomajiSettings::default(),
+            kana_style: KanaStyleSettings::default(),
         }
     }
 }
@@ -162,6 +167,7 @@ impl Proofreader {
             pipeline: {
                 let mut pipeline = Pipeline::new(zenz, SudachiAnalyzer(reading), q, config.stage1);
                 pipeline.set_romaji_settings(config.romaji);
+                pipeline.set_kana_style_settings(config.kana_style);
                 pipeline
             },
             load_timings: LoadTimings {
@@ -218,7 +224,7 @@ impl Proofreader {
         self.pipeline.set_stage1_settings(settings);
     }
 
-    /// 段階1 → 段階2（行ごと）→ 絞り込み → 採点で戻す処理。段階1 だけの設定なら、段階1 の出力をそのまま返す
+    /// 段階1 → 段階2（行ごと）→ 絞り込み → 採点で戻す処理 → ひらがなにする処理（設定でオンのとき）。段階1 だけの設定なら、段階1 の出力をそのまま返す
     /// （`stage2` と `outcome` は `None`、絞り込みは通さない）。
     pub fn proofread(&mut self, text: &str, cancel: &AtomicBool) -> Result<ProofreadResult, ProofreadError> {
         self.pipeline.proofread(text, cancel)
@@ -231,6 +237,15 @@ impl Proofreader {
     /// romaji 段階を通すかを、読み込み直さずに変える。次の `proofread` から効く。
     pub fn set_romaji_settings(&mut self, romaji: RomajiSettings) {
         self.pipeline.set_romaji_settings(romaji);
+    }
+
+    pub fn kana_style_settings(&self) -> KanaStyleSettings {
+        self.pipeline.kana_style_settings()
+    }
+
+    /// 最後にひらがなにする処理を通すかを、読み込み直さずに変える。次の `proofread` から効く。
+    pub fn set_kana_style_settings(&mut self, kana_style: KanaStyleSettings) {
+        self.pipeline.set_kana_style_settings(kana_style);
     }
 
     /// 全文ローマ字の段階の利用者の語を、読み込み直さずに入れ替える（同梱の表から表を作る）。次の `proofread` から効く。

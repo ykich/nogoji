@@ -4,6 +4,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use nogoji_model::kana_style::{KanaStyleOutput, KanaStyleSettings};
 use nogoji_model::score_gate::ScoreGateStats;
 use nogoji_model::{ProofreadError, ProofreadResult, Proofreader, SkipReason};
 
@@ -55,11 +56,14 @@ pub(super) fn serve(state: &Engine, backend: Option<&mut Backend>, job: Job) -> 
     reply(JobEvent::Started);
     state.set_busy(true);
     let strength = state.strength();
+    let kana_style = state.kana_style();
     let user_words = match backend {
         Backend::Model(proofreader) => Some(proofreader.user_word_count()),
         Backend::Demo(_) => None,
     };
-    let caught = panic::catch_unwind(AssertUnwindSafe(|| run(backend, &text, &cancel, strength)));
+    let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+        run(backend, &text, &cancel, strength, kana_style)
+    }));
     state.set_busy(false);
     let (result, served) = match caught {
         Ok(result) => (result, Served::Done),
@@ -106,15 +110,31 @@ fn apply_strength(backend: &mut Backend, strength: Strength) {
     }
 }
 
-/// Proofreads `text` with `strength` applied first; the result records
-/// that strength (so a feedback record names the one actually used).
+/// 「ひらがなで書くのがふつうの語を、ひらがなにする」, changed without
+/// reloading (from the next proofread). It does not depend on the strength.
+fn apply_kana_style(backend: &mut Backend, enabled: bool) {
+    let Backend::Model(proofreader) = backend else {
+        return;
+    };
+    let wanted = KanaStyleSettings { enabled };
+    if proofreader.kana_style_settings() != wanted {
+        proofreader.set_kana_style_settings(wanted);
+        log::line(&format!("kana_style applied: {enabled}"));
+    }
+}
+
+/// Proofreads `text` with `strength` and the kana-style option applied
+/// first; the result records that strength (so a feedback record names the
+/// one actually used).
 pub(super) fn run(
     backend: &mut Backend,
     text: &str,
     cancel: &AtomicBool,
     strength: Strength,
+    kana_style: bool,
 ) -> Result<Proofread, JobError> {
     apply_strength(backend, strength);
+    apply_kana_style(backend, kana_style);
     match backend {
         Backend::Demo(delay) => transform::proofread_cancellable(text, *delay, cancel)
             .map(|text| Proofread {
@@ -170,6 +190,15 @@ fn score_gate_fields(stats: Option<ScoreGateStats>, ms: Option<f64>) -> String {
     )
 }
 
+/// The last step (nogoji-model `kana_style`, Rust only): its time and the
+/// number of words rewritten, never the words. `kana_style_ms=-` when it did
+/// not run (turned off in the settings).
+fn kana_style_fields(output: Option<&KanaStyleOutput>, ms: Option<f64>) -> String {
+    let ms = ms.map_or_else(|| "-".to_owned(), |ms| format!("{ms:.0}"));
+    let (edits, failed) = output.map_or((0, false), |output| (output.edits.len(), output.failed));
+    format!("kana_style_ms={ms} kana_style_edits={edits} kana_style_failed={failed}")
+}
+
 /// Counts and timings only, never text. `total_ms` is measured from start to
 /// end of the proofread call, not summed from the parts.
 fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
@@ -182,7 +211,7 @@ fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
         .as_ref()
         .map_or((0, 0), |romaji| (romaji.edits.len(), romaji.skipped_spans));
     log::line(&format!(
-        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
+        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
         char_count(text),
         char_count(&result.final_text),
         result.stage2_ran(),
@@ -190,6 +219,7 @@ fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
         timings.stage2_ms,
         timings.filter_ms,
         score_gate_fields(result.score_gate, timings.score_gate_ms),
+        kana_style_fields(result.kana_style.as_ref(), timings.kana_style_ms),
         timings.total_ms,
         romaji_log::romaji_full_fields(result),
     ));
@@ -214,6 +244,9 @@ fn job_error(error: ProofreadError) -> JobError {
 mod tests {
     use std::time::Duration;
 
+    use nogoji_core::KanaEdit;
+    use nogoji_model::kana_style::KanaStyleOutput;
+
     use super::*;
 
     #[test]
@@ -236,6 +269,39 @@ mod tests {
     }
 
     #[test]
+    fn the_kana_style_step_logs_counts_and_time_only() {
+        let edit = KanaEdit {
+            start: 0,
+            end: 2,
+            before: "殆ど".to_owned(),
+            after: "ほとんど".to_owned(),
+        };
+        let output = KanaStyleOutput {
+            edits: vec![edit.clone(), edit],
+            failed: false,
+        };
+        let fields = kana_style_fields(Some(&output), Some(0.4));
+        assert_eq!(
+            fields,
+            "kana_style_ms=0 kana_style_edits=2 kana_style_failed=false"
+        );
+        assert!(!fields.contains("殆ど") && !fields.contains("ほとんど"));
+        let failed = KanaStyleOutput {
+            edits: Vec::new(),
+            failed: true,
+        };
+        assert_eq!(
+            kana_style_fields(Some(&failed), Some(1.6)),
+            "kana_style_ms=2 kana_style_edits=0 kana_style_failed=true"
+        );
+        // Turned off in the settings: not run at all.
+        assert_eq!(
+            kana_style_fields(None, None),
+            "kana_style_ms=- kana_style_edits=0 kana_style_failed=false"
+        );
+    }
+
+    #[test]
     fn a_panic_logs_the_number_of_user_words_only() {
         assert_eq!(
             panic_lines(Some(3)),
@@ -251,7 +317,7 @@ mod tests {
         let never = AtomicBool::new(false);
         let mut backend = Backend::Demo(Duration::ZERO);
         for strength in [Strength::Strong, Strength::Conservative] {
-            let Ok(result) = run(&mut backend, "いtも", &never, strength) else {
+            let Ok(result) = run(&mut backend, "いtも", &never, strength, true) else {
                 panic!("demo proofread failed");
             };
             assert_eq!(result.strength, strength);

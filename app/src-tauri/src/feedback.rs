@@ -132,6 +132,8 @@ pub struct ModelInfo {
     pub q_model: Option<String>,
     pub stage2_enabled: bool,
     pub romaji_enabled: bool,
+    /// 「ひらがなで書くのがふつうの語を、ひらがなにする」 (config.toml `kana_style`).
+    pub kana_style: bool,
 }
 
 /// One record. Not `Debug`: it holds the user's text.
@@ -205,6 +207,7 @@ mod tests {
             q_model: Some("q.gguf".to_owned()),
             stage2_enabled: true,
             romaji_enabled: true,
+            kana_style: true,
         }
     }
 
@@ -337,6 +340,28 @@ mod tests {
         assert_eq!(value["strength"], "strong");
         assert_eq!(value["romaji"], "一行目\n二行目\"引用\"");
         assert_eq!(value["romaji_enabled"], true);
+        assert_eq!(value["kana_style"], true);
+    }
+
+    #[test]
+    fn a_record_says_when_the_kana_style_step_was_off() {
+        let mut models = models();
+        models.kana_style = false;
+        let record = FeedbackRecord {
+            time: "t".to_owned(),
+            kind: FeedbackKind::Missed,
+            source: "a",
+            output: "a",
+            gold: "b",
+            stage1: "a",
+            romaji: None,
+            models: &models,
+            strength: Strength::Strong,
+            app_version: "0.1.0",
+        };
+        let line = to_line(&record).expect("serializes");
+        let value: serde_json::Value = serde_json::from_str(line.trim_end()).expect("valid JSON");
+        assert_eq!(value["kana_style"], false);
     }
 
     #[test]

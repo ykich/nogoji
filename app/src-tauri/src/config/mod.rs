@@ -35,6 +35,7 @@ const KEY_SUDACHI_DICT: &str = "sudachi_dict";
 const KEY_STAGE2_ENABLED: &str = "stage2_enabled";
 const KEY_ROMAJI_ENABLED: &str = "romaji_enabled";
 const KEY_SELECT_ALL_WHEN_EMPTY: &str = "select_all_when_empty";
+const KEY_KANA_STYLE: &str = "kana_style";
 const KEY_STRENGTH: &str = "strength";
 const KEY_RECORD_EDITS: &str = "record_edits";
 
@@ -53,6 +54,8 @@ pub const DEFAULT_RECORD_EDITS: bool = true;
 pub const DEFAULT_FEEDBACK_ENABLED: bool = false;
 /// The romaji stage is on by default (set in config.toml only).
 pub const DEFAULT_ROMAJI_ENABLED: bool = true;
+/// 「ひらがなで書くのがふつうの語を、ひらがなにする」 is on by default.
+pub const DEFAULT_KANA_STYLE: bool = true;
 /// 修正の強さ written to a new config.toml (= `Strength::default()`).
 pub const DEFAULT_STRENGTH: &str = "strong";
 const HOME: &str = "~";
@@ -79,6 +82,9 @@ pub struct Config {
     pub strength: Strength,
     /// With nothing selected, take the focused text field's whole text.
     pub select_all_when_empty: bool,
+    /// Rewrite words normally written in hiragana (殆ど → ほとんど) as the
+    /// last step of every proofread, whatever the strength.
+    pub kana_style: bool,
     /// The editor's 「この修正を記録する」 checkbox, as last left.
     pub record_edits: bool,
     /// Hand fixes may be recorded at all (the checkbox, feedback.jsonl and
@@ -113,6 +119,7 @@ struct RawConfig {
     romaji_enabled: Option<bool>,
     strength: Option<String>,
     select_all_when_empty: Option<bool>,
+    kana_style: Option<bool>,
     record_edits: Option<bool>,
     feedback_enabled: Option<bool>,
 }
@@ -267,6 +274,10 @@ pub fn default_text() -> String {
 # 何も選んでいないときに、カーソルのある入力欄の全文を修正するか（⌘A を送ってから読み取ります）。
 # 設定画面からも変えられます。やめた（Esc）ときは選択を解き、カーソルは文の末尾に移ります。
 {KEY_SELECT_ALL_WHEN_EMPTY} = {DEFAULT_SELECT_ALL_WHEN_EMPTY}
+
+# ひらがなで書くのがふつうの語を、最後にひらがなにするか（例: 殆ど → ほとんど、書いて下さい → 書いてください）。
+# 修正の強さには関わりません。設定画面からも変えられます。
+{KEY_KANA_STYLE} = {DEFAULT_KANA_STYLE}
 "
     )
 }
@@ -305,6 +316,7 @@ pub fn parse(text: &str, paths: &AppPaths) -> Result<Config, ConfigError> {
         select_all_when_empty: raw
             .select_all_when_empty
             .unwrap_or(DEFAULT_SELECT_ALL_WHEN_EMPTY),
+        kana_style: raw.kana_style.unwrap_or(DEFAULT_KANA_STYLE),
         record_edits: raw.record_edits.unwrap_or(DEFAULT_RECORD_EDITS),
         feedback_enabled: raw.feedback_enabled.unwrap_or(DEFAULT_FEEDBACK_ENABLED),
         models: resolve_models(&raw, &models_dir, paths)?,
@@ -528,6 +540,13 @@ fn read_existing(path: &Path) -> Result<Option<String>, ConfigError> {
 pub fn save_select_all_when_empty(paths: &AppPaths, enabled: bool) -> Result<(), ConfigError> {
     update_file(paths, WhenInvalid::BackUpAndReset, |text| {
         with_value(text, KEY_SELECT_ALL_WHEN_EMPTY, enabled)
+    })
+}
+
+/// Writes the kana-style option to config.toml (like [`save_hotkey`]).
+pub fn save_kana_style(paths: &AppPaths, enabled: bool) -> Result<(), ConfigError> {
+    update_file(paths, WhenInvalid::BackUpAndReset, |text| {
+        with_value(text, KEY_KANA_STYLE, enabled)
     })
 }
 

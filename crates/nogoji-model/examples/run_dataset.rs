@@ -188,6 +188,7 @@ struct Outputs {
 /// `outcome_text` は Python の filtered と同じ文（段階2 があるとき）。ただし、漢字の隣から漢字を消しただけの変更を
 /// 戻す処理（`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は Rust だけなので、その分は Python と違うことがある。
 /// `stage2_reverted` の `reason` で、どの処理が戻したかがわかる（`low_score_gain` が採点で戻したもの）。
+/// `output` は最後にひらがなにする処理（`kana_style`。Rust だけ。既定で通す）の後の文。ひらがなにした箇所は `kana_style_edits`。
 fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, latency_ms: u64) -> Value {
     let mut row = as_object(item);
     let fields = match result {
@@ -205,6 +206,9 @@ fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, laten
             "romaji_output": result.romaji.as_ref().map(|r| r.text.clone()),
             "romaji_edits": result.romaji_edits(),
             "romaji_ms": result.timings.romaji_ms,
+            "kana_style_edits": result.kana_style_edits(),
+            "kana_style_failed": result.kana_style.as_ref().map(|kana| kana.failed),
+            "kana_style_ms": result.timings.kana_style_ms,
         }),
         Err(error) => json!({
             "model": "rust-app", "prompt": "app", "output": "", "finish_reason": null,

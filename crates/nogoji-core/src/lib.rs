@@ -5,6 +5,7 @@
 //! - [`changes`] / [`apply_edits`] … 変更の取り出しと当てはめ
 //! - [`final_output`]（[`normalize_output`] → [`is_wrapped_output`] → [`filter_edits`]）… 段階2 の出力の絞り込み
 //! - [`side_by_side`] … 修正前と修正後を左右に並べる表示用のモデル
+//! - [`kana_style_edits`] / [`apply_kana_style`] … ひらがなで書くのがふつうの語を、ひらがなにする（Rust だけ）
 //!
 //! # 位置の単位
 //! 公開している位置（`Span` / `Edit` / `CharRange` など）は、すべて「文字（Unicode スカラー値）の番号」。
@@ -13,6 +14,7 @@
 pub mod difflib;
 mod edits;
 mod filter;
+mod kana_style;
 mod protected;
 pub mod pytext;
 mod reading;
@@ -27,6 +29,7 @@ pub use filter::{
     KeptEdit, RevertReason, RevertedChange, RevertedEdit, Stage2Outcome, Stage2Status, Strictness,
     DEFAULT_MAX_EDIT_CHARS,
 };
+pub use kana_style::{apply_kana_style, kana_style_edits, KanaEdit};
 pub use protected::protected_spans;
 #[cfg(feature = "sudachi")]
 pub use reading::SudachiReading;
