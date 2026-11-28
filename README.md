@@ -6,7 +6,7 @@ It needs an Apple Silicon Mac with macOS 14 or later.
 Proofreading runs entirely on your Mac with local models; the network is used only to download the models and the dictionary (about 1.6 GB) on first run.
 The rest of this README is in Japanese.
 
-## 何をするアプリか
+## できること
 
 nogoji は、選んだ日本語の文章の打ち間違いを直すアプリです。
 直すためのモデルは、Mac の中で動きます。
@@ -33,7 +33,7 @@ nogoji は、次の 4 種類の誤りを直します。
   正しい文を変えてしまうこともあります。
   置き換える前に、ウィンドウで変更を確かめてください。
 
-## 動く環境
+## 動作環境
 
 | 項目 | 条件 |
 | --- | --- |
@@ -43,13 +43,13 @@ nogoji は、次の 4 種類の誤りを直します。
 | ディスクの空き | ダウンロードの間は約 2.2 GB 必要です |
 | ダウンロード後に使う量 | 約 1.8 GB（モデルと辞書） |
 
-## 入れ方
+## インストール
 
 ### 1. ダウンロードと確認
 
 [Releases](https://github.com/ykich/nogoji/releases) から、次の 2 つを同じフォルダにダウンロードします。
 
-- `nogoji_0.1.0_aarch64.dmg`
+- `nogoji_0.1.1_aarch64.dmg`
 - `SHA256SUMS.txt`
 
 ダウンロードしたフォルダで、ターミナルから次のコマンドを実行します。
@@ -60,7 +60,7 @@ cd ~/Downloads
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-`nogoji_0.1.0_aarch64.dmg: OK` と出れば問題ありません。
+`nogoji_0.1.1_aarch64.dmg: OK` と出れば問題ありません。
 `FAILED` と出たときは、その dmg を開かずに削除してください。
 
 ### 2. アプリケーションフォルダへの移動
@@ -141,11 +141,6 @@ Enter か Esc で閉じます。
 | ⌘Enter | 手で修正した文章で置き換えます（手で修正しているとき） |
 | Esc（手で修正しているとき） | 手で修正するのをやめ、結果の表示に戻ります |
 
-手で修正するときは、「この修正を記録する」を選べます（既定でオン）。
-オンのときは、置き換える前に、元の文章、nogoji の修正後の文章、手で修正した文章の 3 つを `feedback.jsonl` に保存します。
-保存するのは、手で修正した文章が nogoji の修正後の文章と違うときだけです。
-このファイルは Mac の中だけに置かれます。
-
 ### 何も選んでいないとき
 
 既定では、何も選ばずにショートカットを押しても、何も起きません。
@@ -165,7 +160,6 @@ Enter か Esc で閉じます。
 | 1 行目（押せません） | モデルの状態です。例: 「準備できました」「モデルがまだありません」 |
 | モデルをダウンロード… | 「nogoji の準備」ウィンドウを開きます。ファイルがそろうまで出ます |
 | 設定… | 設定ウィンドウを開きます |
-| 記録を Finder で表示 | `feedback.jsonl` を Finder で表示します |
 | 終了 | nogoji を終了します |
 
 ### 設定ウィンドウ
@@ -182,7 +176,7 @@ Enter か Esc で閉じます。
 設定ファイル `~/Library/Application Support/nogoji/config.toml` でも設定を変えられます。
 書き換えたあとは、nogoji を起動し直してください。
 
-## 通信について
+## 通信とプライバシー
 
 nogoji がネットワークを使うのは、最初にモデルと辞書をダウンロードするときだけです。
 「ダウンロードする」を押すまで、通信しません。
@@ -199,9 +193,8 @@ nogoji がネットワークを使うのは、最初にモデルと辞書をダ�
 - 修正する文章を、Mac の外へ送ることはありません。
 - 利用状況の送信（テレメトリー）はしません。
 - 更新の自動確認もしません。
-- 手で修正したときの記録 `feedback.jsonl` は Mac の中だけに保存し、送りません。
 
-## 公証していない理由
+## 公証と署名
 
 nogoji の作者は、有料の Apple Developer Program に登録していません。
 そのため、nogoji は Apple の公証を受けていません。
@@ -216,6 +209,8 @@ nogoji の作者は、有料の Apple Developer Program に登録していませ
 2. メニューバーのアイコンから「終了」を選びます。
 3. `/Applications/nogoji.app` をゴミ箱に入れます。
 4. データのフォルダ `~/Library/Application Support/nogoji` を削除します（下の注意を読んでください）。
+   バージョン 0.1.0 は、手で修正した記録を、このフォルダの `feedback.jsonl` に保存していることがあります。
+   このフォルダを削除すると、その記録も消えます。
 5. アクセシビリティの一覧から nogoji を消します。
    一覧で nogoji を選んで「-」を押すか、次のコマンドを実行します。
 
@@ -230,7 +225,7 @@ tccutil reset Accessibility dev.nogoji.desktop
 | `config.toml` | 設定（`config.toml.bak` があることもあります） |
 | `models/` | ダウンロードしたモデルと辞書（約 1.8 GB） |
 | `words.txt` | 「英語のまま残す語」 |
-| `feedback.jsonl` | 手で修正したときの記録（あなたの文章を含みます） |
+| `feedback.jsonl` | バージョン 0.1.0 が保存した、手で修正した記録です（あなたの文章を含みます）。いらなければ、このファイルを削除してください |
 | `window-state.json` | ウィンドウの大きさ |
 
 次のコマンドは、このフォルダをまるごと削除します。
@@ -241,7 +236,7 @@ rm -rf ~/Library/Application\ Support/nogoji
 
 注意: ダウンロードしたモデルと辞書（約 1.8 GB）も消えます。
 nogoji を入れ直すと、もう一度ダウンロード（約 1.6 GB）が必要です。
-設定、「英語のまま残す語」、記録も元に戻せません。
+設定と「英語のまま残す語」も元に戻せません。
 
 `config.toml` の `models_dir` でモデルを別の場所に置いたときは、その場所も自分で削除してください。
 

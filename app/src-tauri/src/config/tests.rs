@@ -487,9 +487,58 @@ fn record_edits_is_on_when_the_key_is_absent_and_can_be_turned_off() {
 }
 
 #[test]
-fn a_new_file_documents_record_edits_as_on() {
+fn feedback_is_off_when_the_key_is_absent_and_can_be_turned_on() {
+    assert!(!parse("", &paths()).expect("defaults").feedback_enabled);
+    let on = parse("feedback_enabled = true", &paths()).expect("valid");
+    assert!(on.feedback_enabled);
+    let off = parse("feedback_enabled = false", &paths()).expect("valid");
+    assert!(!off.feedback_enabled);
+}
+
+#[test]
+fn feedback_enabled_must_be_a_boolean() {
+    for text in [r#"feedback_enabled = "yes""#, "feedback_enabled = 1"] {
+        assert!(
+            matches!(parse(text, &paths()), Err(ConfigError::Syntax(_))),
+            "{text}"
+        );
+    }
+}
+
+/// A new file says nothing about recording: feedback is a developer option.
+#[test]
+fn a_new_file_does_not_mention_feedback_or_recording() {
     let text = default_text();
-    assert!(text.contains("record_edits = true"), "{text}");
+    for word in ["feedback", "record_edits", "記録"] {
+        assert!(!text.contains(word), "{word} in:\n{text}");
+    }
+    let loaded = parse(&text, &paths()).expect("template");
+    assert!(!loaded.feedback_enabled);
+}
+
+#[test]
+fn an_unparsable_file_falls_back_to_feedback_off() {
+    let paths = temp_paths("feedback-broken");
+    std::fs::create_dir_all(&paths.data_dir).expect("dir");
+    std::fs::write(&paths.config_file, "feedback_enabled = true\nhotkey = \n").expect("write");
+    let loaded = load_or_create(&paths).expect("load");
+    assert!(matches!(loaded.problem, Some(ConfigError::Syntax(_))));
+    assert!(!loaded.config.feedback_enabled);
+    cleanup(&paths);
+}
+
+#[test]
+fn saving_another_setting_keeps_feedback_enabled() {
+    let paths = temp_paths("feedback-keep");
+    std::fs::create_dir_all(&paths.data_dir).expect("dir");
+    std::fs::write(&paths.config_file, "feedback_enabled = true\n").expect("write");
+    save_record_edits(&paths, false).expect("save");
+    save_strength(&paths, Strength::Conservative).expect("save");
+    let text = std::fs::read_to_string(&paths.config_file).expect("read");
+    let config = parse(&text, &paths).expect("valid");
+    assert!(config.feedback_enabled);
+    assert!(!config.record_edits);
+    cleanup(&paths);
 }
 
 #[test]
@@ -510,7 +559,7 @@ fn save_record_edits_round_trips_and_keeps_the_rest_of_the_file() {
 }
 
 #[test]
-fn a_new_file_starts_with_recording_on() {
+fn a_new_file_leaves_record_edits_to_its_default_of_checked() {
     let paths = temp_paths("record-new");
     let loaded = load_or_create(&paths).expect("load");
     assert!(loaded.created);

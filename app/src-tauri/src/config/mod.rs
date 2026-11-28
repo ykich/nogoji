@@ -46,8 +46,11 @@ pub const DEFAULT_SUDACHI_DICT: &str = "system.dic";
 pub const DEFAULT_STAGE2_ENABLED: bool = true;
 /// Off by default: Cmd+A changes the user's selection.
 pub const DEFAULT_SELECT_ALL_WHEN_EMPTY: bool = false;
-/// 「この修正を記録する」 starts checked (recording is what the editor is for).
+/// 「この修正を記録する」 starts checked once feedback is enabled.
 pub const DEFAULT_RECORD_EDITS: bool = true;
+/// Recording hand fixes to feedback.jsonl is a developer option: off unless
+/// config.toml says `feedback_enabled = true`. Not written to a new file.
+pub const DEFAULT_FEEDBACK_ENABLED: bool = false;
 /// The romaji stage is on by default (set in config.toml only).
 pub const DEFAULT_ROMAJI_ENABLED: bool = true;
 /// 修正の強さ written to a new config.toml (= `Strength::default()`).
@@ -78,6 +81,9 @@ pub struct Config {
     pub select_all_when_empty: bool,
     /// The editor's 「この修正を記録する」 checkbox, as last left.
     pub record_edits: bool,
+    /// Hand fixes may be recorded at all (the checkbox, feedback.jsonl and
+    /// 「記録を Finder で表示」). When false, nothing is ever recorded.
+    pub feedback_enabled: bool,
 }
 
 /// The model files (resolved to full paths) and which stages run.
@@ -108,6 +114,7 @@ struct RawConfig {
     strength: Option<String>,
     select_all_when_empty: Option<bool>,
     record_edits: Option<bool>,
+    feedback_enabled: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -218,7 +225,9 @@ impl Config {
     }
 }
 
-/// The file created on first launch.
+/// The file created on first launch. `feedback_enabled` and `record_edits`
+/// are left out on purpose: recording is a developer option (TESTING.md),
+/// and both keys fall back to their defaults when absent.
 pub fn default_text() -> String {
     format!(
         "\
@@ -258,10 +267,6 @@ pub fn default_text() -> String {
 # 何も選んでいないときに、カーソルのある入力欄の全文を修正するか（⌘A を送ってから読み取ります）。
 # 設定画面からも変えられます。やめた（Esc）ときは選択を解き、カーソルは文の末尾に移ります。
 {KEY_SELECT_ALL_WHEN_EMPTY} = {DEFAULT_SELECT_ALL_WHEN_EMPTY}
-
-# 手で修正したとき（⌘E）、修正した文を feedback.jsonl に記録するか。
-# 差分のウィンドウの「この修正を記録する」で切り替えると、ここに保存されます。
-{KEY_RECORD_EDITS} = {DEFAULT_RECORD_EDITS}
 "
     )
 }
@@ -301,6 +306,7 @@ pub fn parse(text: &str, paths: &AppPaths) -> Result<Config, ConfigError> {
             .select_all_when_empty
             .unwrap_or(DEFAULT_SELECT_ALL_WHEN_EMPTY),
         record_edits: raw.record_edits.unwrap_or(DEFAULT_RECORD_EDITS),
+        feedback_enabled: raw.feedback_enabled.unwrap_or(DEFAULT_FEEDBACK_ENABLED),
         models: resolve_models(&raw, &models_dir, paths)?,
         models_dir,
     })

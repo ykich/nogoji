@@ -40,6 +40,8 @@ export interface Call {
   cmd: string;
   /** `Date.now()` in the page (the fake clock's time when it is installed). */
   at: number;
+  /** The arguments the page passed (plain data). */
+  args: unknown;
 }
 
 /** The page-side handle; also read by `FakeBackend`. */
@@ -110,8 +112,8 @@ function installFake(input: { initial: FakeState; mocksGlobal: string }): void {
     }
   }
 
-  function handle(cmd: string): unknown {
-    fake.calls.push({ cmd, at: Date.now() });
+  function handle(cmd: string, args: unknown): unknown {
+    fake.calls.push({ cmd, at: Date.now(), args });
     if (Object.hasOwn(fake.state.refusals, cmd)) {
       throw fake.state.refusals[cmd];
     }
@@ -127,7 +129,7 @@ function installFake(input: { initial: FakeState; mocksGlobal: string }): void {
   }
 
   // Events (`listen`) are handled inside mockIPC; `emit` reaches listeners.
-  mocks.mockIPC((cmd) => handle(cmd), { shouldMockEvents: true });
+  mocks.mockIPC((cmd, args) => handle(cmd, args), { shouldMockEvents: true });
 }
 
 /** The test's side of the fake. */

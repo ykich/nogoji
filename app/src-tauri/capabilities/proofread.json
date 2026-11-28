@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "proofread",
-  "description": "The proofread window: read the view, apply, cancel, record or apply a hand correction, read and save the 「この修正を記録する」 checkbox, and listen for view updates.",
+  "description": "The proofread window: read the view, apply, cancel, record or apply a hand correction, read whether recording is enabled (feedback_enabled) and read and save the 「この修正を記録する」 checkbox, and listen for view updates.",
   "windows": [
     "proofread"
   ],

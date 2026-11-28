@@ -139,6 +139,7 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | `engine: result dropped` | 取り消した後に、モデルの結果が届いた（捨てた） |
 | `feedback recorded kind=` | 「手で修正する」で 1 件記録した（種類だけ） |
 | `feedback: recording turned off, not recorded` | 「この修正を記録する」を外して ⌘Enter した（記録しない） |
+| `feedback: disabled in config.toml, not recorded` | `feedback_enabled` がオフ（既定）のまま「手で修正する」で ⌘Enter した（記録しない。4.10） |
 | `record_edits set to <true/false>` | 「この修正を記録する」を切り替えて config.toml に保存した |
 | `strength set to ...` | 設定画面で修正の強さを変えた（次の文章から効く） |
 | `user_words created` | ユーザー辞書 `words.txt` がなかったので、モデルを読み込めたあとに、書き方の説明（注釈の行だけ）を入れて作った（4.12.2） |
@@ -170,7 +171,7 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 |---|---|---|---|
 | S1 | 起動する（0. でモデルと辞書を置いてある） | Dock にアイコンが出ない。ウィンドウも出ない。メニューバーにチェック印のアイコンが出る（置いていないときは「nogoji の準備」ウィンドウが出る。4.16） | |
 | S2 | 初回起動後に `~/Library/Application Support/nogoji/` を見る | `config.toml` と `models` フォルダがある | |
-| S3 | メニューバーのアイコンをクリック | 一番上にモデルの状態（灰色の文字）、その下に「設定…」「記録を Finder で表示」「終了」が出る。状態は「モデルを読み込んでいます…」から「準備できました」に変わる（仮の処理では「仮の処理で動いています（モデルなし）」） | |
+| S3 | メニューバーのアイコンをクリック | 一番上にモデルの状態（灰色の文字）、その下に「設定…」「終了」が出る（`feedback_enabled = true` のときは、その間に「記録を Finder で表示」も出る。4.10）。状態は「モデルを読み込んでいます…」から「準備できました」に変わる（仮の処理では「仮の処理で動いています（モデルなし）」） | |
 | S4 | 「設定…」を選ぶ | 設定ウィンドウが前面に出る。現在のショートカット `⌃⌥X` が表示される（表示されず赤字のエラーが出たら、ウィンドウごとの権限設定の誤り。エラー文を記録する） | |
 | S5 | 「終了」を選ぶ | アプリが終了する。メニューバーのアイコンが消える | |
 
@@ -337,6 +338,30 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 
 ### 4.10 見逃し・直しすぎの記録（手で直す）
 
+記録は開発用の機能で、既定ではオフです。`config.toml` に次の 1 行を書いて起動し直すとオンになります（新しく作る `config.toml` には、この行は入りません。README にも書きません）。
+
+```toml
+feedback_enabled = true   # 書かないか false なら、記録しない
+```
+
+| `feedback_enabled` | 編集欄（⌘E） | `feedback.jsonl` | メニュー |
+|---|---|---|---|
+| なし・`false`（既定） | 「この修正を記録する」は出ない。案内に「記録」の語は出ない | 書かない（ページが記録を頼んでも、Rust 側で断る） | 「記録を Finder で表示」は出ない |
+| `true` | 「この修正を記録する」が出る（前の状態を覚えている） | チェックが入っていれば書く | 「記録を Finder で表示」が出る |
+
+読むのは起動したときだけです。書き換えたら起動し直します。下の F・NR の確認は、`feedback_enabled = true` にしてから行います（FD だけは既定のオフで行います）。
+
+#### 記録がオフのとき（既定）
+
+| # | 手順 | 期待結果 | 結果 |
+|---|---|---|---|
+| FD1 | `config.toml` に `feedback_enabled` の行がない状態で起動 → メニューバーのアイコンをクリック | 「設定…」「終了」だけ（「記録を Finder で表示」がない）。起動のログの `ready ... feedback_enabled=false` | |
+| FD2 | 4.9 の M3 で結果を出して ⌘E | 編集欄に「この修正を記録する」がない。上の案内は「右側（修正後）の文を、正しい文に修正してください。この文で置き換えます。」、下の案内は「⌘Enter: 置き換える　Esc: 戻る」 | |
+| FD3 | FD2 の編集欄で文を直して ⌘Enter | 置き換わる。ログに `feedback: disabled in config.toml, not recorded`。`feedback.jsonl` は作られない（前からあれば、行数は変わらない） | |
+| FD4 | `config.toml` に `record_edits = true` だけを書いて（0.1.0 で作った設定と同じ）FD2・FD3 | FD2・FD3 と同じ（`record_edits` だけでは記録しない） | |
+
+#### 記録がオンのとき（`feedback_enabled = true`）
+
 記録は `~/Library/Application Support/nogoji/feedback.jsonl` に 1 行 1 件で残ります。中身を見るには `tail -n 3 ~/Library/Application\ Support/nogoji/feedback.jsonl` を使います。
 
 記録について知っておくこと:
@@ -376,12 +401,10 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | NR7 | チェックボックスにフォーカスがある状態で Esc / Enter | Esc は差分の表示に戻る。Enter は何もしない（置き換えも記録もしない） | |
 | NR8 | チェックを外して、F8 の長い文章や F12 の空の文で ⌘Enter | F8・F12 と同じ赤字が出て、ウィンドウは閉じない（記録しないときも同じ確認をする） | |
 | NR9 | NR2 のあと、アプリのログを見る | 置き換えた文の中身は出ない | |
-| NR10 | config.toml が壊れているとき: 終了 → `cp config.toml config.toml.keep` で控える → `config.toml` の `copy_timeout_ms` を 1 にして起動（設定の誤りのダイアログが出る）→ 結果を出して ⌘E | 「この修正を記録する」は外れている（読み込めない設定のときは、記録しない側にする）。この状態で ⌘Enter すると、置き換わるが `feedback.jsonl` は増えない | |
-| NR11 | NR10 のままチェックを入れる | 編集欄の下に赤字「config.toml に誤りがあるため、この設定は保存できません。」。チェックは入ったまま。`config.toml` は書き換わらず（`copy_timeout_ms = 1` が残る）、`config.toml.bak` も作られない。このまま文を直して ⌘Enter すると、表示どおり記録される（`feedback.jsonl` が 1 行増える） | |
-| NR12 | NR11 のあと: 終了 → `mv config.toml.keep config.toml` で戻して起動 → ⌘E | チェックの状態は NR10 より前に保存した値に戻っている（NR11 の選択は保存されていない） | |
-| NR13 | 新しいデータフォルダで起動（`NOGOJI_DATA_DIR` を空のフォルダにする）→ 結果を出して ⌘E | 「この修正を記録する」にチェックが入っている（新しく作った config.toml は `record_edits = true`） | |
+| NR10 | config.toml が壊れているとき: 終了 → `cp config.toml config.toml.keep` で控える → `config.toml` に `feedback_enabled = true` を残したまま `copy_timeout_ms` を 1 にして起動（設定の誤りのダイアログが出る）→ 結果を出して ⌘E | 「この修正を記録する」は出ない（読み込めない設定のときは既定の設定で動くので、`feedback_enabled` もオフ）。⌘Enter すると、置き換わるが `feedback.jsonl` は増えない。最後に `mv config.toml.keep config.toml` で戻す | |
+| NR13 | 新しいデータフォルダで起動（`NOGOJI_DATA_DIR` を空のフォルダにする）→ 終了 → できた `config.toml` に `feedback_enabled = true` を足して起動 → 結果を出して ⌘E | 「この修正を記録する」にチェックが入っている（新しく作った config.toml には `record_edits` の行がなく、行がなければ記録する側） | |
 
-保存した状態を読み込めなかったときは、チェックを外したまま使えるようにして、編集欄の下に赤字「「この修正を記録する」の設定を読み込めませんでした。チェックを外しています。」と理由を出します。また、読み込みが終わるまでチェックボックスは外れた状態で押せず、その間の ⌘Enter は記録しません。どちらも手で起こすのは難しいため、`src/record-choice.test.ts` の単体テストで確かめています。
+保存した状態を読み込めなかったときは、チェックボックスを出さず、記録もしません（記録がオンかどうかも分からないため）。編集欄の下に赤字「編集欄の設定を読み込めませんでした。この文で置き換えることはできます。」と理由を出します。また、読み込みが終わるまでチェックボックスは出ず、その間の ⌘Enter は記録しません。どちらも手で起こすのは難しいため、`src/record-choice.test.ts` の単体テストと `e2e/proofread-editor.spec.ts` で確かめています。
 
 ### 4.11 修正の強さ
 
@@ -390,9 +413,9 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | T1 | 「設定…」を開く | 「修正の強さ」の欄に「控えめ」と「強め」があり、「強め」が選ばれている（初めてのとき。既定は強め） | |
 | T2 | 「控えめ」を選ぶ | ログに `strength set to conservative`。`config.toml` の `strength = "conservative"` に変わる（コメントやほかの行はそのまま） | |
 | T3 | 「控えめ」のまま `商品の保障期間は一年です。` を選んでショートカット → Esc。続けて「強め」に戻して、同じ文でもう一度 | 控えめでは「修正なし」。強めでは `保障` → `保証` に直る（同じ読みの漢字の取り違えを、強めのほうが多く直す例）。切り替えたあとの最初の文章のとき、ログに `strength ... applied: stage-1 threshold 3`（控えめ）と `... threshold 2`（強め）（読み込み直さずに切り替わった） | |
-| T4 | 強めのまま「手で修正する」で 1 件記録する（4.10 の F3） | `feedback.jsonl` の最後の行に `"strength":"strong"` が入る。控えめにして記録すると `"conservative"` | |
+| T4 | `feedback_enabled = true` にして（4.10）、強めのまま「手で修正する」で 1 件記録する（4.10 の F3） | `feedback.jsonl` の最後の行に `"strength":"strong"` が入る。控えめにして記録すると `"conservative"` | |
 | T5 | 「控えめ」にしてから、終了して起動し直し、「設定…」を開く | 「控えめ」が選ばれたまま。起動のログの `ready ... strength=conservative` と、`engine: models ready ... strength=conservative stage1_threshold=3`（最初からその強さで読み込む） | |
-| T6 | 処理中（「修正しています…」の間）に設定を変える | 処理中の文章は変える前の強さのまま。次の文章から新しい強さ（記録の `strength` で確かめる） | |
+| T6 | 処理中（「修正しています…」の間）に設定を変える | 処理中の文章は変える前の強さのまま。次の文章から新しい強さ（`feedback_enabled = true` なら記録の `strength` で確かめる） | |
 | T7 | 終了 → `config.toml` に `strength = "medium"` と書いて起動 | ダイアログ「設定ファイルを読み込めなかったため…」に「strength の値 "medium" が正しくありません。"conservative" か "strong" のどちらかにしてください。」。既定の設定（強め）で動く。最後に行を直す | |
 | T8 | `config.toml` から `strength` の行を消して起動 → 「設定…」 | 「強め」が選ばれている（行がなければ強め。前のビルドで作った config.toml も同じ）。最後に好みの強さを選び直す | |
 
@@ -410,7 +433,7 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | RO6 | RO5 のまま RO1〜RO3 | 直る（この 3 文は段階2 も直すため。romaji 段階を止めても直ることがある、の例として記録する） | |
 | RO7 | `stage2_enabled = false` と `romaji_enabled = true` で起動 → RO1〜RO3。続けて `romaji_enabled = false` にして起動し直し → RO1〜RO3 | 1 回目は直る（段階2 がなくても romaji 段階は通る）。2 回目は直らない。最後に両方の行を消す | |
 | RO8 | 英字の多い行（例: 下の「英字の多い行」）を選んでショートカット | 押してから結果が出るまでの時間が、romaji 段階を止めたとき（RO5）とほとんど変わらない。ログの `romaji_ms=` を記録する（開発中の確認では 0ms）。URL やコードの中身は変わらない | |
-| RO9 | RO1 の結果で「手で修正する」→ 編集欄の文を少し変えて（例: 末尾の「。」を「！」に）⌘Enter | `feedback.jsonl` の最後の行に `"romaji":"詳細はメールで送ります。"` と `"romaji_enabled":true`。RO5 の設定で記録すると `"romaji":null` と `"romaji_enabled":false` | |
+| RO9 | `feedback_enabled = true` にして（4.10）、RO1 の結果で「手で修正する」→ 編集欄の文を少し変えて（例: 末尾の「。」を「！」に）⌘Enter | `feedback.jsonl` の最後の行に `"romaji":"詳細はメールで送ります。"` と `"romaji_enabled":true`。RO5 の設定で記録すると `"romaji":null` と `"romaji_enabled":false` | |
 
 英字の多い行:
 
@@ -572,7 +595,7 @@ open /Applications/nogoji.app
 
 | # | 手順 | 期待結果 | 結果 |
 |---|---|---|---|
-| AB1 | `pnpm tauri dev` で起動し、「設定…」を開いて下までスクロールする | 「このアプリについて」に「nogoji」と版（`tauri.conf.json` の `version`、今は 0.1.0）、「MIT ライセンス（Copyright (c) 2026 ykich）」、zenz・SudachiDict・Sarashina2.2 の 1 文、「ライセンスの全文を開く」が出る | |
+| AB1 | `pnpm tauri dev` で起動し、「設定…」を開いて下までスクロールする | 「このアプリについて」に「nogoji」と版（`tauri.conf.json` の `version`、今は 0.1.1）、「MIT ライセンス（Copyright (c) 2026 ykich）」、zenz・SudachiDict・Sarashina2.2 の 1 文、「ライセンスの全文を開く」が出る | |
 | AB2 | 「ライセンスの全文を開く」を押す | nogoji の「nogoji ライセンス」ウィンドウが前に出て、全文が出る。先頭が「nogoji: third-party notices」。長い行は折り返し、スクロールで最後まで読める。Cmd+A → Cmd+C でコピーでき（先にクリックしなくてよい。AB9）、テキストエディットなどに貼ると全文が入る。文字を打っても変わらない（書き換えられない） | |
 | AB3 | ボタンをすばやく 2 回押す | 出るウィンドウは 1 つだけ | |
 | AB4 | `pnpm tauri build` の `.app` を開き、AB1・AB2 をする | 同じように出る。テキストエディットなど、ほかのアプリは開かない | |

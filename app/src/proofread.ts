@@ -5,7 +5,7 @@ import { COMMAND, EVENT, errorMessage, requireElement, type ProofreadView } from
 import { editorTexts } from "./editor-texts";
 import { keyAction, type KeyAction } from "./proofread-keys";
 import { recordRequest } from "./record-choice";
-import { initRecordToggle, recordEdits, toggleProblem } from "./record-toggle";
+import { initRecordToggle, recordToggle, toggleProblem } from "./record-toggle";
 
 const HINT_PROCESSING = "Esc: キャンセル";
 const HINT_RESULT = "Enter: 置き換える　Esc: キャンセル";
@@ -58,7 +58,7 @@ function render(next: ProofreadView): void {
   noticeText.textContent = next.kind === "notice" ? next.message : "";
   problemText.textContent = next.kind === "problem" ? next.message : "";
   recordButton.hidden = editing || recordableOutput(next) === null;
-  const texts = editorTexts(recordEdits());
+  const texts = editorTexts(recordToggle());
   editorGuide.textContent = texts.guide;
   hint.textContent = editing ? texts.hint : hintFor(next);
 }
@@ -111,7 +111,7 @@ function leaveEditor(): void {
 }
 
 /**
- * ⌘Enter: paste, recording first if 「この修正を記録する」 is checked.
+ * ⌘Enter: paste, recording first if 「この修正を記録する」 is shown and checked.
  * Errors (e.g. too long) keep the editor open.
  */
 function record(): void {
@@ -119,7 +119,7 @@ function record(): void {
     return;
   }
   recording = true;
-  invoke(COMMAND.proofreadRecord, { ...recordRequest(editorText.value, recordEdits()) })
+  invoke(COMMAND.proofreadRecord, { ...recordRequest(editorText.value, recordToggle()) })
     .catch((error: unknown) => showEditorError(errorMessage(error)))
     .finally(() => {
       recording = false;
@@ -168,8 +168,8 @@ async function start(): Promise<void> {
     recordButton.blur();
     enterEditor();
   });
-  // Not awaited: the window works while the checkbox loads (unchecked and
-  // disabled until then). A failed load is handled inside.
+  // Not awaited: the window works while the checkbox loads (hidden,
+  // unchecked and disabled until then). A failed load is handled inside.
   void initRecordToggle(() => render(view), showEditorError);
   await listen<ProofreadView>(EVENT.proofreadView, (event) => render(event.payload));
   // The window may have been shown before this script finished loading.

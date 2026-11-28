@@ -7,6 +7,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, Wry};
 
+use crate::app_state::AppState;
 use crate::log;
 use crate::notices;
 use crate::onboarding;
@@ -68,16 +69,38 @@ const DOWNLOAD_POSITION: usize = 2;
 /// Template image (black + alpha); macOS tints it for light and dark menu bars.
 const TRAY_ICON_PNG: &[u8] = include_bytes!("../icons/tray-template.png");
 
+/// One clickable item of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActionItem {
+    id: &'static str,
+    text: &'static str,
+}
+
+/// The clickable items under the status line, in order.
+/// 「記録を Finder で表示」 only with `feedback_enabled = true`.
+fn action_items(with_feedback: bool) -> Vec<ActionItem> {
+    let settings = ActionItem {
+        id: MENU_SETTINGS_ID,
+        text: MENU_SETTINGS_TEXT,
+    };
+    let feedback = ActionItem {
+        id: MENU_FEEDBACK_ID,
+        text: MENU_FEEDBACK_TEXT,
+    };
+    let quit = ActionItem {
+        id: MENU_QUIT_ID,
+        text: MENU_QUIT_TEXT,
+    };
+    if with_feedback {
+        vec![settings, feedback, quit]
+    } else {
+        vec![settings, quit]
+    }
+}
+
 /// `with_download`: add 「モデルをダウンロード…」 (files are missing).
-pub fn create(app: &AppHandle, with_download: bool) -> tauri::Result<()> {
-    let settings = MenuItem::with_id(
-        app,
-        MENU_SETTINGS_ID,
-        MENU_SETTINGS_TEXT,
-        true,
-        None::<&str>,
-    )?;
-    let quit = MenuItem::with_id(app, MENU_QUIT_ID, MENU_QUIT_TEXT, true, None::<&str>)?;
+/// `with_feedback`: add 「記録を Finder で表示」 (`feedback_enabled`).
+pub fn create(app: &AppHandle, with_download: bool, with_feedback: bool) -> tauri::Result<()> {
     let status = MenuItem::with_id(
         app,
         MENU_STATUS_ID,
@@ -86,14 +109,16 @@ pub fn create(app: &AppHandle, with_download: bool) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let feedback = MenuItem::with_id(
-        app,
-        MENU_FEEDBACK_ID,
-        MENU_FEEDBACK_TEXT,
-        true,
-        None::<&str>,
-    )?;
-    let menu = Menu::with_items(app, &[&status, &separator, &settings, &feedback, &quit])?;
+    let menu = Menu::with_items(app, &[&status, &separator])?;
+    for item in action_items(with_feedback) {
+        menu.append(&MenuItem::with_id(
+            app,
+            item.id,
+            item.text,
+            true,
+            None::<&str>,
+        )?)?;
+    }
     if with_download {
         add_download_item(app, &menu)?;
     }
@@ -123,15 +148,49 @@ fn add_download_item(app: &AppHandle, menu: &Menu<Wry>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// 「記録を Finder で表示」. The item exists only with `feedback_enabled`;
+/// checked again here so a stray event cannot open the folder without it.
+fn reveal_feedback(app: &AppHandle) {
+    if !app.state::<AppState>().config().feedback_enabled {
+        log::line("tray: feedback is disabled; not revealing the record");
+        return;
+    }
+    notices::reveal_in_finder(&session::feedback_path(app));
+}
+
 fn on_menu_item(app: &AppHandle, id: &str) {
     match id {
         MENU_SETTINGS_ID => windows::show_settings(app),
         MENU_DOWNLOAD_ID => onboarding::window::open(app),
-        MENU_FEEDBACK_ID => notices::reveal_in_finder(&session::feedback_path(app)),
+        MENU_FEEDBACK_ID => reveal_feedback(app),
         MENU_QUIT_ID => {
             log::line("quit requested from the menu");
             app.exit(EXIT_CODE_OK);
         }
         other => log::line(&format!("unknown menu item '{other}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(with_feedback: bool) -> Vec<&'static str> {
+        action_items(with_feedback)
+            .iter()
+            .map(|item| item.text)
+            .collect()
+    }
+
+    #[test]
+    fn without_feedback_the_menu_has_no_record_item() {
+        assert_eq!(texts(false), ["設定…", "終了"]);
+    }
+
+    #[test]
+    fn with_feedback_the_record_item_sits_between_settings_and_quit() {
+        assert_eq!(texts(true), ["設定…", "記録を Finder で表示", "終了"]);
+        let ids: Vec<&str> = action_items(true).iter().map(|item| item.id).collect();
+        assert_eq!(ids, [MENU_SETTINGS_ID, MENU_FEEDBACK_ID, MENU_QUIT_ID]);
     }
 }

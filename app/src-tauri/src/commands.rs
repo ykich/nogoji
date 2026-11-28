@@ -23,6 +23,8 @@ use crate::user_words::edit::{EditError, WordList};
 use crate::user_words::store;
 use crate::windows;
 
+const MESSAGE_FEEDBACK_DISABLED: &str = "この設定は使えません。";
+
 /// Mirrors `HotkeySetting` in ipc.ts.
 #[derive(Debug, Serialize)]
 pub struct HotkeySetting {
@@ -59,22 +61,53 @@ pub fn proofread_cancel(app: AppHandle) {
 /// 「手で修正する」: `gold` is the user's corrected text from the editor. It is
 /// checked (length limit, a result must be showing) before it is used.
 /// `record` is the 「この修正を記録する」 checkbox as shown at ⌘Enter; when
-/// false, nothing is written to feedback.jsonl.
+/// false, nothing is written to feedback.jsonl. With `feedback_enabled`
+/// off in config.toml, nothing is written either way (session::record).
 #[tauri::command]
 pub fn proofread_record(app: AppHandle, gold: String, record: bool) -> Result<(), String> {
     session::request_record(&app, gold, Recording::from(record))
 }
 
-/// The 「この修正を記録する」 state config.toml holds, for the editor.
-#[tauri::command]
-pub fn proofread_record_edits(state: State<'_, AppState>) -> bool {
-    state.config().record_edits
+/// Mirrors `RecordSetting` in ipc.ts.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RecordSetting {
+    /// `feedback_enabled` in config.toml: the editor shows the
+    /// 「この修正を記録する」 checkbox only when true.
+    enabled: bool,
+    /// The checkbox as last left; always false when not `enabled`.
+    checked: bool,
 }
 
-/// Saved to config.toml first; returns the value now held.
+impl From<&config::Config> for RecordSetting {
+    fn from(config: &config::Config) -> Self {
+        Self {
+            enabled: config.feedback_enabled,
+            checked: config.feedback_enabled && config.record_edits,
+        }
+    }
+}
+
+/// Whether the editor offers recording, and the checkbox state config.toml holds.
+#[tauri::command]
+pub fn proofread_record_edits(state: State<'_, AppState>) -> RecordSetting {
+    RecordSetting::from(&state.config())
+}
+
+/// `Err` (the message for the editor) while `feedback_enabled` is off.
+fn check_feedback_enabled(config: &config::Config) -> Result<(), String> {
+    if config.feedback_enabled {
+        Ok(())
+    } else {
+        Err(MESSAGE_FEEDBACK_DISABLED.to_owned())
+    }
+}
+
+/// Saved to config.toml first; returns the value now held. Refused (and
+/// nothing written) when `feedback_enabled` is off: there is no checkbox.
 #[tauri::command]
 pub fn proofread_set_record_edits(app: AppHandle, enabled: bool) -> Result<bool, String> {
     let state = app.state::<AppState>();
+    check_feedback_enabled(&state.config())?;
     config::save_record_edits(&state.paths, enabled).map_err(|error| match error {
         // Already the whole message for the window.
         config::ConfigError::InvalidForSave => error.to_string(),
@@ -214,4 +247,57 @@ pub fn licenses_close(app: AppHandle) {
 #[tauri::command]
 pub fn settings_close(app: AppHandle) {
     windows::hide_settings(&app);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::paths::AppPaths;
+
+    fn config(feedback_enabled: bool, record_edits: bool) -> Config {
+        let paths = AppPaths::in_data_dir(Path::new("/tmp/n"), Path::new("/Users/u"));
+        Config {
+            feedback_enabled,
+            record_edits,
+            ..Config::defaults(&paths).expect("defaults")
+        }
+    }
+
+    #[test]
+    fn with_feedback_disabled_the_editor_gets_no_checkbox_and_no_recording() {
+        assert_eq!(
+            RecordSetting::from(&config(false, true)),
+            RecordSetting {
+                enabled: false,
+                checked: false
+            }
+        );
+    }
+
+    #[test]
+    fn saving_the_checkbox_is_refused_while_feedback_is_disabled() {
+        for saved in [true, false] {
+            assert_eq!(
+                check_feedback_enabled(&config(false, saved)),
+                Err("この設定は使えません。".to_owned())
+            );
+            assert_eq!(check_feedback_enabled(&config(true, saved)), Ok(()));
+        }
+    }
+
+    #[test]
+    fn with_feedback_enabled_the_checkbox_shows_the_saved_state() {
+        for saved in [true, false] {
+            assert_eq!(
+                RecordSetting::from(&config(true, saved)),
+                RecordSetting {
+                    enabled: true,
+                    checked: saved
+                }
+            );
+        }
+    }
 }

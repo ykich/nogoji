@@ -1,6 +1,7 @@
 //! 「手で修正する」: append the user's correction to `feedback.jsonl` (only
-//! while 「この修正を記録する」 is checked), then paste it through the usual
-//! paste flow (same clipboard restore).
+//! with `feedback_enabled = true` in config.toml and while 「この修正を記録する」
+//! is checked), then paste it through the usual paste flow (same clipboard
+//! restore).
 //!
 //! The record holds text (that is its purpose); the app log gets only the
 //! kind and the number of records. With recording off nothing about the
@@ -43,8 +44,8 @@ pub fn feedback_path(app: &AppHandle) -> PathBuf {
         .join(FEEDBACK_FILE_NAME)
 }
 
-/// Records (if `recording` is on and `gold` differs from the output), then
-/// pastes `gold`.
+/// Records (if `config.feedback_enabled`, `recording` is on and `gold`
+/// differs from the output), then pastes `gold`.
 /// `copied` is the clipboard guard of the flow and the changeCount after
 /// the copy; `None` after 「修正なし」, whose guard was already restored:
 /// then the clipboard is snapshotted again right here.
@@ -59,9 +60,14 @@ pub(super) fn record_and_paste(
 ) -> Outcome {
     // The editor gives `\n`; record and paste with the copied text's breaks.
     let gold = feedback::match_newlines(gold, context.source);
-    let saved = save_to(&feedback_path(app), recording, context, &gold, || {
-        model_info(app)
-    });
+    let saved = save_to(
+        &feedback_path(app),
+        config.feedback_enabled,
+        recording,
+        context,
+        &gold,
+        || model_info(app),
+    );
     let (count, guard) = match copied {
         Some(copied) => copied,
         None => match fresh_guard(app) {
@@ -94,15 +100,21 @@ fn fresh_guard(app: &AppHandle) -> Result<(isize, RestoreGuard), PasteAbort> {
     }
 }
 
-/// Appends the record to `path`; with `Recording::Off`, touches nothing.
+/// Appends the record to `path`. With `feedback_enabled` false (whatever
+/// the page sent) or `Recording::Off`, touches nothing.
 /// `Err` holds the Japanese message for the window.
 fn save_to(
     path: &Path,
+    feedback_enabled: bool,
     recording: Recording,
     context: &RecordContext<'_>,
     gold: &str,
     models: impl FnOnce() -> ModelInfo,
 ) -> Result<(), String> {
+    if !feedback_enabled {
+        log::line("feedback: disabled in config.toml, not recorded");
+        return Ok(());
+    }
     if recording == Recording::Off {
         log::line("feedback: recording turned off, not recorded");
         return Ok(());
@@ -236,7 +248,15 @@ mod tests {
             source: "明日はやすみでsう。",
             proofread: &proofread,
         };
-        save_to(&path, Recording::Off, &context, "明日は休みです。", models).expect("ok");
+        save_to(
+            &path,
+            true,
+            Recording::Off,
+            &context,
+            "明日は休みです。",
+            models,
+        )
+        .expect("ok");
         assert!(!path.exists());
         assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 0);
         std::fs::remove_dir_all(&dir).expect("cleanup");
@@ -251,10 +271,47 @@ mod tests {
             source: "明日はやすみでsう。",
             proofread: &proofread,
         };
-        save_to(&path, Recording::On, &context, "明日は休みです。", models).expect("ok");
+        save_to(
+            &path,
+            true,
+            Recording::On,
+            &context,
+            "明日は休みです。",
+            models,
+        )
+        .expect("ok");
         let text = std::fs::read_to_string(&path).expect("written");
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("明日は休みです。"), "{text}");
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
+    /// `feedback_enabled = false` wins over a checked box (or a page that
+    /// sends `record: true` anyway): nothing is written, not even the file.
+    #[test]
+    fn with_feedback_disabled_nothing_is_written_even_when_asked() {
+        let dir = temp_dir("disabled");
+        let path = dir.join(FEEDBACK_FILE_NAME);
+        let proofread = proofread();
+        let context = RecordContext {
+            source: "明日はやすみでsう。",
+            proofread: &proofread,
+        };
+        let mut asked_for_models = false;
+        let saved = save_to(
+            &path,
+            false,
+            Recording::On,
+            &context,
+            "明日は休みです。",
+            || {
+                asked_for_models = true;
+                models()
+            },
+        );
+        assert_eq!(saved, Ok(()));
+        assert!(!asked_for_models);
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 0);
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 }

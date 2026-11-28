@@ -190,7 +190,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // Before the hotkey is registered: the hotkey handler reads it.
     let start_now = onboarding::manage(handle, targets, spec, startup);
 
-    tray::create(handle, startup != onboarding::Startup::StartEngine)?;
+    create_tray(handle, startup)?;
     windows::prepare_proofread(handle);
     if let Some(problem) = &loaded.problem {
         log::line(&format!("config problem: {problem}"));
@@ -202,6 +202,18 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // With files missing, the worker starts after the first-run download.
     onboarding::finish_setup(handle, startup, start_now);
     Ok(())
+}
+
+/// The menu-bar icon. 「モデルをダウンロード…」 while files are missing;
+/// 「記録を Finder で表示」 with `feedback_enabled` (read once at startup:
+/// config.toml changes take effect at the next launch).
+fn create_tray(app: &tauri::AppHandle, startup: onboarding::Startup) -> tauri::Result<()> {
+    let feedback_enabled = app.state::<AppState>().config().feedback_enabled;
+    tray::create(
+        app,
+        startup != onboarding::Startup::StartEngine,
+        feedback_enabled,
+    )
 }
 
 /// `NOGOJI_DUMMY_TRANSFORM` replaces the models, in debug builds only.
@@ -239,7 +251,7 @@ fn log_ready(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let config = state.config();
     log::line(&format!(
-        "ready hotkey={} registered={} copy_timeout_ms={} restore_delay_ms={} paste_delay_ms={} models_dir={} strength={} romaji={} select_all_when_empty={} accessibility={}",
+        "ready hotkey={} registered={} copy_timeout_ms={} restore_delay_ms={} paste_delay_ms={} models_dir={} strength={} romaji={} select_all_when_empty={} feedback_enabled={} accessibility={}",
         config.hotkey.canonical(),
         state.registered_hotkey().is_some(),
         config.copy_timeout.as_millis(),
@@ -249,6 +261,7 @@ fn log_ready(app: &tauri::AppHandle) {
         config.strength.as_str(),
         config.models.romaji_enabled,
         config.select_all_when_empty,
+        config.feedback_enabled,
         textio::apps::accessibility_trusted()
     ));
 }
