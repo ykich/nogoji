@@ -16,6 +16,7 @@ use nogoji_core::{
 use serde::Serialize;
 
 use crate::error::ProofreadError;
+use crate::kanji_deletion::revert_kanji_deletions;
 pub use crate::pipeline_romaji::RomajiInputs;
 use crate::pipeline_romaji::{first_stages, protected_windows, FirstStages};
 use crate::romaji::{run_romaji, RomajiEdit, RomajiOutput, RomajiSettings};
@@ -62,6 +63,7 @@ pub struct ProofreadResult {
     /// 段階2（方式Q）の生の出力（絞り込みの前）。段階1 だけで動かしたときは `None`
     pub stage2: Option<Stage2Output>,
     /// 絞り込みの結果。`outcome.text` は Python の filtered の出力と同じ（空・付け足しありのときは生の出力のまま）。
+    /// ただし、漢字の隣から漢字を消しただけの変更は、漢字を足す変更がほかになければ戻してある（`kanji_deletion`。Rust だけ。理由は `KanjiDeleted`）。
     /// 段階1 だけで動かしたときは `None`
     pub outcome: Option<Stage2Outcome>,
     /// アプリに見せる最終的な文。絞り込みが失敗（空・付け足しあり）なら、段階2 に渡した文（romaji 段階の出力。
@@ -114,6 +116,7 @@ fn touches(start: usize, end: usize, spans: &[Span]) -> bool {
 }
 
 /// `finish` に加えて、`protected`（romaji 段階が直した窓。位置は `base` の文字の番号）に重なる・接する段階2 の変更を戻す。
+/// その後、漢字の隣から漢字を消しただけの変更を戻す（`kanji_deletion`。Rust だけ。`finish` も通る）。
 ///
 /// romaji 段階が直した所は romaji 段階を信じる。段階2 は、直した後の文を誤りと見て書き換えることがある
 /// （例: 「おくりました」→「おきました」）。窓の外で離れた所の段階2 の直しは残す。
@@ -144,6 +147,8 @@ pub fn finish_protecting(
         }
         outcome.kept = kept;
     }
+    // ここから Python に対応する処理はない（Rust だけ）: 漢字の隣から漢字を消しただけの変更を戻す
+    let outcome = revert_kanji_deletions(base, outcome)?;
     let final_text = outcome.accepted_text().unwrap_or(base).to_string();
     Ok((outcome, final_text))
 }

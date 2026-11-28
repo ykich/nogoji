@@ -12,6 +12,7 @@
 
 pub mod error;
 pub mod files;
+pub(crate) mod kanji_deletion;
 pub mod logprob;
 pub mod pipeline;
 mod pipeline_romaji;
@@ -20,6 +21,7 @@ pub mod romaji;
 pub mod romaji_full;
 pub mod span_map;
 pub mod stage1;
+pub(crate) mod stage1_merge;
 pub mod stage2;
 pub mod zenz_text;
 

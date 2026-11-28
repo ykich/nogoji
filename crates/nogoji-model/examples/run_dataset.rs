@@ -7,6 +7,7 @@
 //!
 //! --mode
 //!   stage1   段階1 だけ。rust-zenz-recheck-<name>__both-m3-noproper__nothink.jsonl（と候補の記録）
+//!            2語をまとめて確かめる処理（Rust だけ）が文を変えることがあるので、その分は Python の出力と違う
 //!   full     段階1 → 段階2 → 絞り込み。上に加えて rust-c-q__<name>__{raw,filtered}.jsonl
 //!   q-on-py  Python の段階1 の出力（--python-stage1）を段階2 に通す。rust-q-on-py-c__<name>__{raw,filtered}.jsonl
 //!   app      アプリの入口 Proofreader::proofread() をそのまま通す。rust-app__<name>.jsonl（output は final_text）
@@ -154,6 +155,7 @@ fn raw_row(
 }
 
 /// Python の q_infer の絞り込んだ行と同じ形（`output` は Python の final_output の文）。`final_text` はアプリに見せる文。
+/// `finish()` は漢字の削除を戻す（`kanji_deletion`。Rust だけ）ので、`output` はその分だけ Python と違うことがある。
 fn filtered_row(raw: &Value, stage1_text: &str) -> Result<Value, BoxError> {
     let mut row = as_object(raw);
     if row.contains_key("error") {
@@ -180,7 +182,8 @@ struct Outputs {
 }
 
 /// `proofread()` の結果の行。`output` はアプリに見せる文（`final_text`）。
-/// `outcome_text` は Python の filtered と同じ文（段階2 があるとき）。
+/// `outcome_text` は Python の filtered と同じ文（段階2 があるとき）。ただし `finish()` / `finish_protecting()` は、
+/// 漢字の隣から漢字を消しただけの変更を戻す（`kanji_deletion`。Rust だけ）ので、その分は Python と違うことがある。
 fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, latency_ms: u64) -> Value {
     let mut row = as_object(item);
     let fields = match result {

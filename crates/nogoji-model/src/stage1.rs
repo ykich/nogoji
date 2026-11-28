@@ -1,4 +1,5 @@
-//! 段階1（方式C）: zenz で、同じ読みの漢字語の取り違えだけを直す。Python の `zenz_recheck` と同じ判定。
+//! 段階1（方式C）: zenz で、同じ読みの漢字語の取り違えだけを直す。語ごとの確認は Python の `zenz_recheck` と同じ判定。
+//! その後の、隣り合う2語をまとめて確かめる処理（`stage1_merge`）は Rust だけにあり、Python に対応するものはない。
 //!
 //! 本番の設定 `both-m3-noproper` に固定している（語単位と文単位の余裕の小さいほうが 3 以上、固有名詞は直さない）。
 //!
@@ -6,6 +7,7 @@
 //! 1. 形態素解析で、漢字語とその読みを取り出す（コード・URL の中は除く）
 //! 2. 語ごとに「左文脈・右文脈・読み」を zenz に渡し、ビーム探索で同じ読みの別の表記を探す
 //! 3. 余裕（候補と元の表記の対数確率の差）が閾値以上で、文全体の読みが変わらないものだけを置き換える
+//! 4. （Rust だけ）1字の漢字語とその隣の漢字語を、読みをつないで1語として 2・3 と同じように確かめる（`stage1_merge`）
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -13,6 +15,7 @@ use nogoji_core::{apply_edits, overlaps_any, protected_spans, Edit, Morpheme, Re
 use serde::Serialize;
 
 use crate::error::{ModelError, ProofreadError};
+use crate::stage1_merge::add_merged_edits;
 use crate::zenz_text::{
     accepts, best_swap, build_prompt, is_kanji_word, is_katakana_reading, round4, sentence_span, stray_latin_spans,
     to_katakana, touches_any,
@@ -124,7 +127,10 @@ pub struct Candidate {
 pub struct Stage1Output {
     pub text: String,
     pub edits: Vec<Stage1Edit>,
+    /// 語ごとの確認の記録（Python の候補ファイルと同じ中身）
     pub candidates: Vec<Candidate>,
+    /// 隣り合う2語をまとめて確かめた記録（Rust だけ。`stage1_merge`）。`original` は2語をつないだ表記
+    pub merged_candidates: Vec<Candidate>,
 }
 
 /// 再変換で確かめる語。漢字語で、読みが片仮名で取れていて、コードや URL の外にあるもの。
@@ -235,15 +241,15 @@ fn search_swap<M: KanaKanjiModel>(
     Ok(best_swap(&target.surface, original_logprob, &hypotheses))
 }
 
-struct TextContext<'a> {
-    text: &'a str,
-    chars: &'a [char],
-    morphemes: &'a [Morpheme],
-    original_reading: &'a str,
+pub(crate) struct TextContext<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) chars: &'a [char],
+    pub(crate) morphemes: &'a [Morpheme],
+    pub(crate) original_reading: &'a str,
 }
 
 /// 1語を再変換し、置き換えの候補と余裕を記録する。モデルに入らない語は skipped にして先へ進む。
-fn check_target<M: KanaKanjiModel, A: Analyzer>(
+pub(crate) fn check_target<M: KanaKanjiModel, A: Analyzer>(
     model: &mut M,
     analyzer: &A,
     context: &TextContext,
@@ -322,7 +328,7 @@ pub fn keep_reading_preserving<A: Analyzer>(
     Ok(kept)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), ProofreadError> {
+pub(crate) fn check_cancel(cancel: &AtomicBool) -> Result<(), ProofreadError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(ProofreadError::Cancelled);
     }
@@ -403,6 +409,8 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
     }
     let selected = select_edits(&candidates, settings.threshold);
     let kept = keep_reading_preserving(analyzer, text, &original_reading, selected)?;
+    // ここから Python に対応する処理はない（Rust だけ）: 隣り合う2語をまとめて確かめる
+    let (kept, merged_candidates) = add_merged_edits(model, analyzer, &context, settings.threshold, cancel, kept)?;
     let edits: Vec<Edit> = kept.iter().map(|(edit, _)| edit.clone()).collect();
     let output = apply_edits(text, &edits)?;
     let mut applied: Vec<Stage1Edit> = kept
@@ -420,5 +428,6 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
         text: output,
         edits: applied,
         candidates,
+        merged_candidates,
     })
 }

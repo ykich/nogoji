@@ -126,6 +126,17 @@ fn a_line_that_does_not_fit_the_context_is_kept_and_listed() {
 
 /// 段階1 だけで比べる例文の数（dev の一部）
 const STAGE1_ONLY_ROWS: usize = 60;
+/// そのうち、Python と比べる例文の下限（まとめた処理が直した例文は比べない）
+const MIN_COMPARED_ROWS: usize = 50;
+
+/// 段階1 の置き換えに、2語をまとめて確かめる処理（Rust だけ）が採ったものがあるか。
+fn changed_by_merged_pass(stage1: &nogoji_model::Stage1Output) -> bool {
+    stage1.edits.iter().any(|edit| {
+        stage1.merged_candidates.iter().any(|c| {
+            (c.start, c.end) == (edit.start, edit.end) && c.alternative.as_deref() == Some(edit.after.as_str())
+        })
+    })
+}
 
 fn jsonl(relative: &str) -> Vec<serde_json::Value> {
     let path = PathBuf::from(REPO_ROOT).join(relative);
@@ -172,19 +183,30 @@ fn stage1_only_loads_without_the_q_model_and_matches_python_c_only() {
             })
             .collect();
     let items = jsonl("eval/datasets/ime_typical_dev.jsonl");
-    let (mut same, mut changed) = (0, 0);
+    let (mut same, mut changed, mut skipped) = (0, 0, 0);
     for item in items.iter().take(STAGE1_ONLY_ROWS) {
         let source = item["source"].as_str().expect("source");
         let result = proofreader.proofread(source, &never).expect("校閲");
         assert!(!result.stage2_ran() && result.outcome.is_none() && result.unproofread_lines().is_empty());
         assert_eq!(result.final_text, result.stage1.text);
+        // 2語をまとめて確かめる処理（Rust だけ）が直した例文は、Python と比べられないので数えるだけ
+        if changed_by_merged_pass(&result.stage1) {
+            skipped += 1;
+            continue;
+        }
         let expected = &python[item["id"].as_str().expect("id")];
         same += usize::from(&result.final_text == expected);
         changed += usize::from(result.final_text != source);
     }
+    let compared = STAGE1_ONLY_ROWS - skipped;
     // 文は表示しない。件数だけ
-    println!("stage1-only: {same}/{STAGE1_ONLY_ROWS} identical to Python C-only（段階1 が変えた例文 {changed}）");
-    assert_eq!(same, STAGE1_ONLY_ROWS);
+    println!(
+        "stage1-only: {same}/{compared} identical to Python C-only（段階1 が変えた例文 {changed}、\
+         まとめた処理が直したので比べなかった例文 {skipped}）"
+    );
+    assert_eq!(same, compared);
+    // まとめて比べないで済ませる（ほとんどを飛ばす）と、比べた意味がない
+    assert!(compared >= MIN_COMPARED_ROWS, "比べた例文が {compared} しかない");
     assert!(changed > 0, "段階1 が何も変えない例文だけでは、比べた意味がない");
 }
 
@@ -289,4 +311,29 @@ fn the_romaji_stage_follows_neighbouring_katakana() {
         let output = proofreader.romaji(typed, ROMAJI_THRESHOLD, &never).expect("romaji");
         assert_eq!(output.text, expected);
     }
+}
+
+#[test]
+#[ignore = "zenz の重みと Sudachi の辞書が要る"]
+fn stage1_reconverts_two_single_kanji_words_together() {
+    // 文はこの試験のために作ったもの。「会議」を同じ読みの「回義」と書くと、辞書にない並びなので Sudachi は
+    // 「回」（カイ）と「義」（ギ）に割る。語ごとの確認では直らず、2語をまとめて確かめる処理（Rust だけ）で直る
+    let mut proofreader = load_with(|config| config.q_model = None);
+    let never = AtomicBool::new(false);
+    let typed = proofreader.stage1("来週の回義に出ます。", &never).expect("段階1");
+    assert_eq!(typed.text, "来週の会議に出ます。");
+    assert_eq!(typed.edits.len(), 1);
+    assert_eq!(
+        (typed.edits[0].before.as_str(), typed.edits[0].after.as_str()),
+        ("回義", "会議")
+    );
+    assert!(typed.edits[0].margin >= Stage1Settings::default().threshold());
+    // 直したのは2語をまとめて確かめる処理（語ごとの確認ではない）
+    assert_eq!(typed.merged_candidates.len(), 1);
+    assert_eq!(typed.merged_candidates[0].original, "回義");
+    assert_eq!(typed.merged_candidates[0].alternative.as_deref(), Some("会議"));
+    // 正しい文は変えない
+    let correct = proofreader.stage1("来週の会議に出ます。", &never).expect("段階1");
+    assert_eq!(correct.text, "来週の会議に出ます。");
+    assert!(correct.edits.is_empty());
 }

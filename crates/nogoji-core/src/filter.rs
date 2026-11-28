@@ -43,6 +43,9 @@ pub enum RevertReason {
     /// romaji 段階（nogoji-model）が直した所、またはそれに接する所を、段階2 が書き換えた。
     /// この crate の絞り込み（`filter_edits` / `final_output`）は使わない。nogoji-model が後から戻すときの理由
     RomajiFixed,
+    /// 段階2 が、漢字の隣から漢字を消しただけの変更（nogoji-model の `kanji_deletion`）。Python に対応するものはない。
+    /// この crate の絞り込み（`filter_edits` / `final_output`）は使わない。nogoji-model が後から戻すときの理由
+    KanjiDeleted,
 }
 
 impl RevertReason {
@@ -56,6 +59,7 @@ impl RevertReason {
             RevertReason::Symbol => "symbol",
             RevertReason::ReadingError => "reading_error",
             RevertReason::RomajiFixed => "romaji_fixed",
+            RevertReason::KanjiDeleted => "kanji_deleted",
         }
     }
 }

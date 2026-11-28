@@ -83,6 +83,8 @@ pub struct FakeZenz {
     /// この読みのプロンプトは「長すぎる」ことにする
     pub overflow_readings: Vec<String>,
     pub prompts: RefCell<Vec<String>>,
+    /// この読みのプロンプトを受けたら、取り消しの旗を立てる（取り消しの試験用）
+    pub cancel_on_reading: Option<(String, &'static AtomicBool)>,
 }
 
 const DEFAULT_LOGPROB: f64 = -0.1;
@@ -99,6 +101,11 @@ fn prompt_reading(prompt: &str) -> String {
 impl FakeZenz {
     fn check_overflow(&self, prompt: &str) -> Result<(), ModelError> {
         self.prompts.borrow_mut().push(prompt.to_string());
+        if let Some((reading, flag)) = &self.cancel_on_reading {
+            if *reading == prompt_reading(prompt) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
         if self.overflow_readings.contains(&prompt_reading(prompt)) {
             return Err(ModelError::ContextOverflow {
                 tokens: 2000,
