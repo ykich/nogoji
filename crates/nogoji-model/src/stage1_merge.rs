@@ -17,6 +17,7 @@ use nogoji_core::{apply_edits, is_kanji, overlaps_any, Edit, Morpheme, Span};
 use crate::error::ProofreadError;
 use crate::stage1::{
     check_cancel, check_target, find_targets, select_edits, Analyzer, Candidate, KanaKanjiModel, TextContext,
+    KANJI_SWAP_RULES,
 };
 
 /// 2語の組で、1字の語がいくつ要るか（少なくとも片方）
@@ -74,7 +75,7 @@ fn merged(words: &[&Morpheme]) -> Morpheme {
 }
 
 /// 置き換えと、採用に使った余裕（`select_edits` が返す形）。
-type ScoredEdits = Vec<(Edit, f64)>;
+pub(crate) type ScoredEdits = Vec<(Edit, f64)>;
 
 fn span_of(edit: &Edit) -> Span {
     Span::new(edit.start, edit.end)
@@ -84,13 +85,15 @@ fn span_of(edit: &Edit) -> Span {
 /// すでに残したものに重ならず、足しても文全体の読みが変わらないものだけを残す。
 ///
 /// 重なりは読みを確かめながら見る（3語が続くと、2つの組と3語の並びが語を取り合う。余裕の大きいものが読みで外れたら、
-/// 重なっていたほかのものを確かめる）。
-fn add_preserving_reading<A: Analyzer>(
+/// 重なっていたほかのものを確かめる）。読みは、両方を `normalize` でそろえてから比べる。
+pub(crate) fn add_preserving_reading<A: Analyzer>(
     analyzer: &A,
     context: &TextContext,
     kept: ScoredEdits,
     merged: ScoredEdits,
+    normalize: fn(&str) -> String,
 ) -> Result<ScoredEdits, ProofreadError> {
+    let original_reading = normalize(context.original_reading);
     let mut chosen = kept;
     for candidate in merged {
         let spans: Vec<Span> = chosen.iter().map(|(edit, _)| span_of(edit)).collect();
@@ -102,7 +105,7 @@ fn add_preserving_reading<A: Analyzer>(
             .chain(std::iter::once(&candidate))
             .map(|(e, _)| e.clone())
             .collect();
-        if analyzer.reading(&apply_edits(context.text, &trial)?)? == context.original_reading {
+        if normalize(&analyzer.reading(&apply_edits(context.text, &trial)?)?) == original_reading {
             chosen.push(candidate);
         }
     }
@@ -130,7 +133,7 @@ pub(crate) fn add_merged_edits<M: KanaKanjiModel, A: Analyzer>(
         candidates.push(record);
     }
     let merged = select_edits(&candidates, threshold);
-    let all = add_preserving_reading(analyzer, context, kept, merged)?;
+    let all = add_preserving_reading(analyzer, context, kept, merged, KANJI_SWAP_RULES.normalize)?;
     Ok((all, candidates))
 }
 

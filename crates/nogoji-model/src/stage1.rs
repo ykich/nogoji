@@ -9,6 +9,8 @@
 //! 3. 余裕（候補と元の表記の対数確率の差）が閾値以上で、文全体の読みが変わらないものだけを置き換える
 //! 4. （Rust だけ）1字の漢字語とその隣の漢字語（2語、または1字の語を2つ以上含む3語）を、読みをつないで1語として
 //!    2・3 と同じように確かめる（`stage1_merge`）
+//! 5. （Rust だけ）入力の途中で平仮名から片仮名に切り替わったまま残った並び（例: 「せつメイ」）を、読みから
+//!    変換し直す（`stage1_mixed_kana`）
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,6 +19,7 @@ use serde::Serialize;
 
 use crate::error::{ModelError, ProofreadError};
 use crate::stage1_merge::add_merged_edits;
+use crate::stage1_mixed_kana::add_mixed_kana_edits;
 use crate::zenz_text::{
     accepts, best_swap, build_prompt, is_kanji_word, is_katakana_reading, round4, sentence_span, stray_latin_spans,
     to_katakana, touches_any,
@@ -133,6 +136,10 @@ pub struct Stage1Output {
     /// 隣り合う2語か3語をまとめて確かめた記録（Rust だけ。`stage1_merge`）。`original` は語をつないだ表記。
     /// 2語の組（位置の順）の後に3語の並び（位置の順）が並ぶ
     pub merged_candidates: Vec<Candidate>,
+    /// 平仮名から片仮名に切り替わったまま残った並びを確かめた記録（Rust だけ。`stage1_mixed_kana`）。
+    /// `original` は前に付けた平仮名と片仮名の並び。切り替わりの位置の順に、前に付けた平仮名の短い順で並ぶ。
+    /// `proper_noun` は、置き換えた後の語が固有名詞を含むか（元の並びの品詞ではない）
+    pub mixed_kana_candidates: Vec<Candidate>,
 }
 
 /// 再変換で確かめる語。漢字語で、読みが片仮名で取れていて、コードや URL の外にあるもの。
@@ -224,14 +231,43 @@ fn empty_candidate(target: &Morpheme) -> Candidate {
     }
 }
 
-/// 語の候補を探す。余裕が `min_margin` に届きえない語（元の表記の確率が十分高い語）は探さない。
+/// モデルが挙げた候補 (出力, 対数確率) から置き換えを1つ選ぶ関数。引数は (元の表記, 元の表記の対数確率, 候補)。
+/// 返すのは (候補, 余裕)。
+pub(crate) type PickSwap = fn(&str, f64, &[(String, f64)]) -> Option<(String, f64)>;
+
+/// 語を再変換するときの決まり。どの候補を選ぶか（`pick`）と、文全体の読みを比べる前にそろえる関数（`normalize`）。
+#[derive(Clone, Copy)]
+pub(crate) struct SwapRules {
+    pub(crate) pick: PickSwap,
+    pub(crate) normalize: fn(&str) -> String,
+}
+
+/// 語ごとの確認と、2語か3語をまとめた確認の決まり（漢字語どうしの入れ替えだけ・読みはそのまま比べる）。
+pub(crate) const KANJI_SWAP_RULES: SwapRules = SwapRules {
+    pick: best_swap,
+    normalize: str::to_string,
+};
+
+/// 出力を候補として残すかを決める関数（`check_target_with` の `keep`）。偽なら、その出力は選ぶ前に外す。
+pub(crate) type KeepOutput<'a> = &'a dyn Fn(&str) -> Result<bool, ProofreadError>;
+
+/// どの出力も外さない（語ごとの確認と、2語か3語をまとめた確認）。
+fn keep_every_output(_output: &str) -> Result<bool, ProofreadError> {
+    Ok(true)
+}
+
+/// 元の表記の対数確率と、ビーム探索の出力 (出力, 対数確率) の並び。
+type Searched = (f64, Vec<(String, f64)>);
+
+/// 語の候補（元の表記の対数確率と、ビーム探索の出力）を探す。
+/// 余裕が `min_margin` に届きえない語（元の表記の確率が十分高い語）は探さない（`None`）。
 fn search_swap<M: KanaKanjiModel>(
     model: &mut M,
     prompt: &str,
     target: &Morpheme,
     record: &mut Candidate,
     min_margin: f64,
-) -> Result<Option<(String, f64)>, ModelError> {
+) -> Result<Option<Searched>, ModelError> {
     let original_logprob = model.score_outputs(prompt, &[&target.surface])?[0];
     record.original_logprob = Some(round4(original_logprob));
     // どんな候補も対数確率は 0 以下なので、余裕は −original_logprob を超えない
@@ -240,7 +276,24 @@ fn search_swap<M: KanaKanjiModel>(
     }
     let max_new_tokens = target.reading.chars().count() + MAX_NEW_TOKENS_MARGIN;
     let hypotheses = model.beam(prompt, BEAM_WIDTH, max_new_tokens)?;
-    Ok(best_swap(&target.surface, original_logprob, &hypotheses))
+    Ok(Some((original_logprob, hypotheses)))
+}
+
+/// `keep` で外した残りの出力から、`pick` で置き換えを1つ選ぶ。
+fn pick_kept(
+    surface: &str,
+    original_logprob: f64,
+    hypotheses: Vec<(String, f64)>,
+    pick: PickSwap,
+    keep: KeepOutput,
+) -> Result<Option<(String, f64)>, ProofreadError> {
+    let mut kept = Vec::new();
+    for hypothesis in hypotheses {
+        if keep(&hypothesis.0)? {
+            kept.push(hypothesis);
+        }
+    }
+    Ok(pick(surface, original_logprob, &kept))
 }
 
 pub(crate) struct TextContext<'a> {
@@ -258,6 +311,28 @@ pub(crate) fn check_target<M: KanaKanjiModel, A: Analyzer>(
     target: &Morpheme,
     min_margin: f64,
 ) -> Result<Candidate, ProofreadError> {
+    check_target_with(
+        model,
+        analyzer,
+        context,
+        target,
+        min_margin,
+        KANJI_SWAP_RULES,
+        &keep_every_output,
+    )
+}
+
+/// `check_target` を、候補の選び方と読みのそろえ方（`rules`）を変えて行う。
+/// ビーム探索の出力のうち `keep` が偽のものは、選ぶ前に外す。
+pub(crate) fn check_target_with<M: KanaKanjiModel, A: Analyzer>(
+    model: &mut M,
+    analyzer: &A,
+    context: &TextContext,
+    target: &Morpheme,
+    min_margin: f64,
+    rules: SwapRules,
+    keep: KeepOutput,
+) -> Result<Candidate, ProofreadError> {
     let chars = context.chars;
     let mut record = empty_candidate(target);
     let left = slice(chars, 0, target.start);
@@ -265,8 +340,8 @@ pub(crate) fn check_target<M: KanaKanjiModel, A: Analyzer>(
     let Some(prompt) = build_prompt(&left, &right, &target.reading) else {
         return Ok(record);
     };
-    let swap = match search_swap(model, &prompt, target, &mut record, min_margin) {
-        Ok(swap) => swap,
+    let searched = match search_swap(model, &prompt, target, &mut record, min_margin) {
+        Ok(searched) => searched,
         Err(ModelError::ContextOverflow { .. }) => {
             return Ok(Candidate {
                 skipped: true,
@@ -275,14 +350,19 @@ pub(crate) fn check_target<M: KanaKanjiModel, A: Analyzer>(
         }
         Err(error) => return Err(error.into()),
     };
-    let Some((alternative, margin)) = swap else {
+    let Some((original_logprob, hypotheses)) = searched else {
+        return Ok(record);
+    };
+    let Some((alternative, margin)) = pick_kept(&target.surface, original_logprob, hypotheses, rules.pick, keep)?
+    else {
         return Ok(record);
     };
     let replaced = apply_edits(
         context.text,
         &[Edit::new(target.start, target.end, alternative.as_str())],
     )?;
-    record.same_reading = Some(analyzer.reading(&replaced)? == context.original_reading);
+    let normalize = rules.normalize;
+    record.same_reading = Some(normalize(&analyzer.reading(&replaced)?) == normalize(context.original_reading));
     if margin >= SENTENCE_SCORE_FLOOR {
         let sentence = sentence_margin(model, chars, context.morphemes, target, &alternative)?;
         record.sentence_margin = sentence.map(round4);
@@ -413,6 +493,9 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
     let kept = keep_reading_preserving(analyzer, text, &original_reading, selected)?;
     // ここから Python に対応する処理はない（Rust だけ）: 隣り合う2語か3語をまとめて確かめる
     let (kept, merged_candidates) = add_merged_edits(model, analyzer, &context, settings.threshold, cancel, kept)?;
+    // （Rust だけ）平仮名から片仮名に切り替わったまま残った並びを確かめる
+    let (kept, mixed_kana_candidates) =
+        add_mixed_kana_edits(model, analyzer, &context, settings.threshold, cancel, kept)?;
     let edits: Vec<Edit> = kept.iter().map(|(edit, _)| edit.clone()).collect();
     let output = apply_edits(text, &edits)?;
     let mut applied: Vec<Stage1Edit> = kept
@@ -431,5 +514,6 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
         edits: applied,
         candidates,
         merged_candidates,
+        mixed_kana_candidates,
     })
 }

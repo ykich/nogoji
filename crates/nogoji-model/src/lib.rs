@@ -25,6 +25,7 @@ pub mod score_gate;
 pub mod span_map;
 pub mod stage1;
 pub(crate) mod stage1_merge;
+pub(crate) mod stage1_mixed_kana;
 pub mod stage2;
 pub mod zenz_text;
 

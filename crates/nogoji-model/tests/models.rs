@@ -378,6 +378,98 @@ fn stage1_reconverts_three_single_kanji_words_together() {
 }
 
 #[test]
+#[ignore = "zenz の重みと Sudachi の辞書が要る"]
+fn stage1_converts_a_word_left_half_in_katakana_after_an_input_mode_switch() {
+    // 文はこの試験のために作ったもの。語を打つ途中で入力が平仮名から片仮名に切り替わり、変換されずに残った文。
+    // 混ざった並びを読みに戻して変換し直す処理（Rust だけ）で直る
+    let mut proofreader = load_with(|config| config.q_model = None);
+    let never = AtomicBool::new(false);
+    for (typed, expected, mixed, converted) in [
+        (
+            "来月のよやクを取りました。",
+            "来月の予約を取りました。",
+            "よやク",
+            "予約",
+        ),
+        (
+            "午後に会社でせつメイする予定です。",
+            "午後に会社で説明する予定です。",
+            "せつメイ",
+            "説明",
+        ),
+    ] {
+        let output = proofreader.stage1(typed, &never).expect("段階1");
+        assert_eq!(output.text, expected, "{typed}");
+        assert_eq!(output.edits.len(), 1, "{typed}");
+        // 前に付ける平仮名の長さは、余裕のいちばん大きいものを選ぶ（前の助詞を含めた「のよやク」→「の予約」でもよい）
+        let edit = &output.edits[0];
+        assert!(
+            edit.before.ends_with(mixed) && edit.after.ends_with(converted),
+            "{edit:?}"
+        );
+        let checked = output.mixed_kana_candidates.iter().any(|c| c.original == edit.before);
+        assert!(checked, "混ざった並びを確かめる処理が直した");
+        // 直した文は、もう変えない
+        let again = proofreader.stage1(expected, &never).expect("段階1");
+        assert_eq!(again.text, expected);
+    }
+}
+
+#[test]
+#[ignore = "zenz の重みと Sudachi の辞書が要る"]
+fn stage1_keeps_katakana_written_on_purpose_after_hiragana() {
+    // 文はこの試験のために作ったもの。平仮名の後に片仮名が続くが、片仮名で書くのが正しい文（外来語・人名・
+    // 擬態語・わざと片仮名にする書き方・文末の片仮名の助詞）と、平仮名だけ・片仮名だけの文
+    // 強め（閾値 2）でも変えない
+    let mut proofreader = load_with(|config| {
+        config.q_model = None;
+        config.stage1 = Stage1Settings::new(2.0).expect("閾値");
+    });
+    let never = AtomicBool::new(false);
+    let texts = [
+        "あとでちょっとメモしておきます。",
+        "さっきスマホで地図を見た。",
+        "きのうはタナカさんと話した。",
+        "発表の前は胸がドキドキする。",
+        "今月のおススメはこの本です。",
+        "それはかわいいネ。",
+        "きょうはいいてんきだね。",
+        "コーヒーをテイクアウトする。",
+        // 漢字でも書ける和語を、わざと片仮名で書いた語（片仮名だけの語は変えない）
+        "このクルマは新しい。",
+        "あのヒトは先生だ。",
+        "かわいいネコがいる。",
+        "いえのカギをなくした。",
+        "あたらしいメガネを買った。",
+        "きのうケガをした。",
+        // 「お」＋わざと片仮名にした語、強調や話し言葉の片仮名、文末の片仮名、外来語・人名
+        "おカネの話。",
+        "おトク情報です。",
+        "おナカが痛い。",
+        "おフロに入る。",
+        "それはかっこイイ。",
+        "きもちイイ。",
+        "そうかナ。",
+        "だよネ。",
+        "かわいいネ。",
+        "あのビルの前。",
+        "きのうはタケさんと話した。",
+        "めっちゃウマい。",
+        "ほんとにムリ。",
+        "それはダメだよ。",
+        "すごくイイ感じ。",
+        "まさかのドタキャンだ。",
+        "いまはヒマです。",
+    ];
+    let changed: Vec<(&str, String)> = texts
+        .into_iter()
+        .map(|text| (text, proofreader.stage1(text, &never).expect("段階1").text))
+        .filter(|(text, output)| text != output)
+        .collect();
+    assert!(changed.is_empty(), "{changed:?}");
+}
+
+#[test]
 #[ignore = "モデルの重みと Sudachi の辞書が要る"]
 fn the_score_gate_keeps_correct_stage2_fixes() {
     // 文はこの試験のために作ったもの（打ち間違いの直しの例）。段階2 の直しは行の対数確率を大きく上げるので、

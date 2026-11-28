@@ -14,6 +14,8 @@ use nogoji_model::{Analyzer, FinishReason, Generation, KanaKanjiModel, ModelErro
 /// 辞書の語を最長一致で拾う形態素解析。辞書にない字は1字ずつ、読みなしの語にする。
 pub struct FakeAnalyzer {
     words: Vec<(String, String, Vec<String>)>,
+    /// 真なら `dictionary_entries` で語を引ける（既定は引かない。ほかの試験の動きを変えないため）
+    lookup: bool,
 }
 
 impl FakeAnalyzer {
@@ -23,7 +25,14 @@ impl FakeAnalyzer {
                 .iter()
                 .map(|(surface, reading)| (surface.to_string(), reading.to_string(), vec!["名詞".to_string()]))
                 .collect(),
+            lookup: false,
         }
+    }
+
+    /// `dictionary_entries` で、表記がちょうど同じ語を (表記, 読み) で返すようにする。
+    pub fn with_dictionary_lookup(mut self) -> Self {
+        self.lookup = true;
+        self
     }
 
     pub fn with_proper_noun(mut self, surface: &str, reading: &str) -> Self {
@@ -78,6 +87,18 @@ impl Analyzer for FakeAnalyzer {
             .tokenize(text)?
             .into_iter()
             .map(|m| if m.reading.is_empty() { m.surface } else { m.reading })
+            .collect())
+    }
+
+    fn dictionary_entries(&self, surface: &str) -> Result<Vec<(String, String)>, ReadingError> {
+        if !self.lookup {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .words
+            .iter()
+            .filter(|(word, _, _)| word == surface)
+            .map(|(word, reading, _)| (word.clone(), reading.clone()))
             .collect())
     }
 }
