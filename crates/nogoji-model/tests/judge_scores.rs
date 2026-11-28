@@ -135,14 +135,17 @@ fn the_judge_runs_in_the_app_pipeline_only_with_stage2() {
 
 #[test]
 #[ignore = "モデルの重みと Sudachi の辞書が要る"]
-fn with_romaji_off_no_scoring_context_is_made_and_no_judge_runs() {
+fn with_romaji_off_the_scoring_context_is_still_made_for_stage2_but_no_judge_runs() {
+    // 採点のコンテキストは、段階2 の変更を採点で戻す処理（score_gate）のために、romaji 段階がオフでも作る
     let mut proofreader = load_with(|config| config.romaji = RomajiSettings { enabled: false });
     assert!(proofreader.has_stage2());
-    assert_eq!(proofreader.romaji_judge(), JudgeStatus::NotLoaded);
-    assert!(proofreader.score_line("haha same").is_none());
+    assert_eq!(proofreader.romaji_judge(), JudgeStatus::Ready);
+    assert!(proofreader.score_line("haha same").is_some());
     let never = std::sync::atomic::AtomicBool::new(false);
     let result = proofreader.proofread("haha same", &never).expect("校閲");
     assert!(result.romaji_full.is_none());
     assert_eq!(result.timings.romaji_judge_ms, None);
     assert!(result.stage2_ran());
+    assert!(result.score_gate.is_some());
+    assert!(result.timings.score_gate_ms.is_some());
 }

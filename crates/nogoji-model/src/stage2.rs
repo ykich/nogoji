@@ -57,8 +57,8 @@ pub trait TextGenerator {
         max_tokens: usize,
         cancel: &AtomicBool,
     ) -> Result<Generation, ModelError>;
-    /// 全文ローマ字の段階の判定役に使う、行の採点（同じモデルの別のコンテキスト）。採点できないモデルは `None`
-    /// （判定役を通さない。既定）。
+    /// 行の採点（同じモデルの別のコンテキスト）。全文ローマ字の段階の判定役と、段階2 の変更を採点で戻す処理
+    /// （`score_gate`）が使う。採点できないモデルは `None`（どちらも通さない。既定）。
     fn line_scorer(&mut self) -> Option<&mut dyn LineScorer> {
         None
     }

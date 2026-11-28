@@ -8,8 +8,9 @@
 //! --mode
 //!   stage1   段階1 だけ。rust-zenz-recheck-<name>__both-m3-noproper__nothink.jsonl（と候補の記録）
 //!            2語をまとめて確かめる処理（Rust だけ）が文を変えることがあるので、その分は Python の出力と違う
-//!   full     段階1 → 段階2 → 絞り込み。上に加えて rust-c-q__<name>__{raw,filtered}.jsonl
+//!   full     段階1 → 段階2 → 絞り込み → 採点で戻す処理。上に加えて rust-c-q__<name>__{raw,filtered}.jsonl
 //!   q-on-py  Python の段階1 の出力（--python-stage1）を段階2 に通す。rust-q-on-py-c__<name>__{raw,filtered}.jsonl
+//!   （full と q-on-py の filtered の行は、アプリと同じく、段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）も通す）
 //!   app      アプリの入口 Proofreader::proofread() をそのまま通す。rust-app__<name>.jsonl（output は final_text）
 //!   romaji   romaji 段階だけ（閾値 6）。rust-romaji__<name>.jsonl（Python の romaji_fix の候補ファイルと同じ中身）
 //!
@@ -27,7 +28,6 @@ use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
-use nogoji_model::pipeline::finish;
 use nogoji_model::q_format::Q_PROMPT_NAME;
 use nogoji_model::{ProofreadError, ProofreadResult, Proofreader, Stage1Output, Stage2Output};
 use support::{load_proofreader, read_jsonl, write_jsonl, Args, BoxError};
@@ -155,19 +155,22 @@ fn raw_row(
 }
 
 /// Python の q_infer の絞り込んだ行と同じ形（`output` は Python の final_output の文）。`final_text` はアプリに見せる文。
-/// `finish()` は漢字の削除を戻す（`kanji_deletion`。Rust だけ）ので、`output` はその分だけ Python と違うことがある。
-fn filtered_row(raw: &Value, stage1_text: &str) -> Result<Value, BoxError> {
+/// アプリと同じ `finish_stage2()`（`pipeline::finish_scored`）を通す。漢字の削除を戻す処理（`kanji_deletion`）と、
+/// 段階2 の変更を採点で戻す処理（`score_gate`）は Rust だけなので、`output` はその分だけ Python と違うことがある。
+fn filtered_row(proofreader: &mut Proofreader, raw: &Value, stage1_text: &str) -> Result<Value, BoxError> {
     let mut row = as_object(raw);
     if row.contains_key("error") {
         row.insert("prompt".into(), json!(format!("{Q_PROMPT_NAME}-filtered")));
         return Ok(Value::Object(row));
     }
     let stage2_text = text_of(raw, "output")?.to_string();
-    let (outcome, final_text) = finish(stage1_text, &stage2_text)?;
+    let finished = proofreader.finish_stage2(stage1_text, &stage2_text, &AtomicBool::new(false))?;
+    let outcome = finished.outcome;
     let fields = json!({
         "output": outcome.text, "prompt": format!("{Q_PROMPT_NAME}-filtered"), "stage2_output": stage2_text,
         "stage2_wrapped": outcome.is_wrapped(), "stage2_status": outcome.status,
-        "stage2_kept": outcome.kept, "stage2_reverted": outcome.reverted, "final_text": final_text,
+        "stage2_kept": outcome.kept, "stage2_reverted": outcome.reverted, "final_text": finished.final_text,
+        "score_gate": finished.score_gate,
     });
     row.extend(as_object(&fields));
     Ok(Value::Object(row))
@@ -182,8 +185,9 @@ struct Outputs {
 }
 
 /// `proofread()` の結果の行。`output` はアプリに見せる文（`final_text`）。
-/// `outcome_text` は Python の filtered と同じ文（段階2 があるとき）。ただし `finish()` / `finish_protecting()` は、
-/// 漢字の隣から漢字を消しただけの変更を戻す（`kanji_deletion`。Rust だけ）ので、その分は Python と違うことがある。
+/// `outcome_text` は Python の filtered と同じ文（段階2 があるとき）。ただし、漢字の隣から漢字を消しただけの変更を
+/// 戻す処理（`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は Rust だけなので、その分は Python と違うことがある。
+/// `stage2_reverted` の `reason` で、どの処理が戻したかがわかる（`low_score_gain` が採点で戻したもの）。
 fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, latency_ms: u64) -> Value {
     let mut row = as_object(item);
     let fields = match result {
@@ -194,6 +198,9 @@ fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, laten
             "stage2_output": result.stage2.as_ref().map(|s| s.text.clone()),
             "outcome_text": result.outcome.as_ref().map(|o| o.text.clone()),
             "stage2_status": result.outcome.as_ref().map(|o| o.status),
+            "stage2_kept": result.outcome.as_ref().map(|o| &o.kept),
+            "stage2_reverted": result.reverted(),
+            "score_gate": result.score_gate, "score_gate_ms": result.timings.score_gate_ms,
             "unproofread_lines": result.unproofread_lines(),
             "romaji_output": result.romaji.as_ref().map(|r| r.text.clone()),
             "romaji_edits": result.romaji_edits(),
@@ -258,7 +265,7 @@ fn run_stage2(
         eprintln!("  エラー: {}: {error}", text_of(item, "id")?);
     }
     let raw = raw_row(item, stage1, &stage2, stage2_ms);
-    out.filtered.push(filtered_row(&raw, &stage1.text)?);
+    out.filtered.push(filtered_row(proofreader, &raw, &stage1.text)?);
     out.raw.push(raw);
     Ok(())
 }

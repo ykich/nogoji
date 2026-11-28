@@ -13,7 +13,7 @@ use crate::files::{check_dictionary, check_gguf, FileKind};
 use crate::llama::sarashina::{JudgeStatus, QModel};
 use crate::llama::zenz::ZenzModel;
 use crate::llama::{QModelOptions, ZenzOptions};
-use crate::pipeline::{Pipeline, ProofreadResult};
+use crate::pipeline::{Finished, Pipeline, ProofreadResult};
 use crate::romaji::{RomajiOutput, RomajiSettings, ROMAJI_THRESHOLD};
 use crate::romaji_full::table::bundled_table;
 use crate::romaji_full::{JudgedOutput, LineScore, RomajiFullError, RomajiFullOutput, UserWordTables, UserWords};
@@ -118,7 +118,7 @@ pub struct Proofreader {
     /// 段階2 は、段階1 だけの設定なら `None`
     pipeline: Pipeline<ZenzModel, SudachiAnalyzer, QModel>,
     load_timings: LoadTimings,
-    /// 判定役の、読み込んだときの状態（段階2 がなければ `NotLoaded`）
+    /// 採点（判定役と、段階2 の変更を採点で戻す処理が使う）の、読み込んだときの状態（段階2 がなければ `NotLoaded`）
     judge: JudgeStatus,
 }
 
@@ -146,11 +146,11 @@ impl Proofreader {
             .map_err(|source| LoadError::Model { what: "zenz", source })?;
         let zenz_ms = elapsed_ms(started);
         let started = Instant::now();
-        // 判定役の採点のコンテキストは、全文ローマ字の段階を通す設定のときだけ作る（アプリは読み込みのときだけ設定を変える）
-        let scoring = config.romaji.enabled;
+        // 採点のコンテキストは、段階2 のモデルを読み込むときはいつも作る。段階2 の変更を採点で戻す処理（`score_gate`）が
+        // 段階2 を通すたびに使い、全文ローマ字の段階の判定役も使う（判定役を通すのは romaji 段階がオンのときだけ）
         let q = match &config.q_model {
             Some(path) => Some(
-                QModel::load(path, &config.q, scoring).map_err(|source| LoadError::Model {
+                QModel::load(path, &config.q, true).map_err(|source| LoadError::Model {
                     what: "方式Q", source
                 })?,
             ),
@@ -196,7 +196,8 @@ impl Proofreader {
         self.load_timings
     }
 
-    /// 判定役の、読み込んだときの状態。`Disabled` なら判定役は通さない（段階2 は動く）。
+    /// 採点の、読み込んだときの状態（名前は判定役のものだが、段階2 の変更を採点で戻す処理も同じ採点を使う）。
+    /// `Disabled` なら判定役も採点で戻す処理も通さない（段階2 は動く）。
     pub fn romaji_judge(&self) -> JudgeStatus {
         self.judge
     }
@@ -217,7 +218,7 @@ impl Proofreader {
         self.pipeline.set_stage1_settings(settings);
     }
 
-    /// 段階1 → 段階2（行ごと）→ 絞り込み。段階1 だけの設定なら、段階1 の出力をそのまま返す
+    /// 段階1 → 段階2（行ごと）→ 絞り込み → 採点で戻す処理。段階1 だけの設定なら、段階1 の出力をそのまま返す
     /// （`stage2` と `outcome` は `None`、絞り込みは通さない）。
     pub fn proofread(&mut self, text: &str, cancel: &AtomicBool) -> Result<ProofreadResult, ProofreadError> {
         self.pipeline.proofread(text, cancel)
@@ -270,7 +271,7 @@ impl Proofreader {
     }
 
     /// 全文ローマ字の段階の出力に、判定役を通す（Python の `romaji_full_eval.judge_row`。突き合わせ・調査用）。
-    /// 採点できない（段階1 だけの設定・読み込みのときに romaji 段階がオフ・判定役を切って読み込んだ）なら `Ok(None)`。
+    /// 採点できない（段階1 だけの設定・採点のコンテキストを作れずに判定役を切って読み込んだ）なら `Ok(None)`。
     pub fn judge_romaji_full(
         &mut self,
         source: &str,
@@ -284,6 +285,17 @@ impl Proofreader {
     /// 採点できない（`judge_romaji_full` と同じ）なら `None`。
     pub fn score_line(&mut self, line: &str) -> Option<Result<LineScore, crate::error::ModelError>> {
         self.pipeline.score_line(line)
+    }
+
+    /// 段階2 の生の出力を、アプリと同じく絞り込み、採点で戻す（`pipeline::finish_scored`。romaji の窓はない。
+    /// `run_dataset` の filtered の行用）。採点できないときは採点で戻さない。
+    pub fn finish_stage2(
+        &mut self,
+        base: &str,
+        stage2_text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Finished, ProofreadError> {
+        self.pipeline.finish_stage2(base, stage2_text, cancel)
     }
 
     /// 段階1 だけ（突き合わせ・調査用）。

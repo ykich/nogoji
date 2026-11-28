@@ -5,7 +5,10 @@
 use nogoji_model::romaji_full::VerdictCounts;
 use nogoji_model::{JudgeStatus, ProofreadResult};
 
-/// The judge's state after loading, for the `models ready` line.
+/// The scoring context's state after loading, for the `models ready` line
+/// (`romaji_judge=`). The context is made whenever stage 2 is loaded (also
+/// with romaji off), because the stage-2 score gate uses it as well as the
+/// judge, so `not-loaded` now means "no stage 2" only.
 pub fn judge_status_name(status: JudgeStatus) -> &'static str {
     match status {
         JudgeStatus::NotLoaded => "not-loaded",
@@ -14,13 +17,14 @@ pub fn judge_status_name(status: JudgeStatus) -> &'static str {
     }
 }
 
-/// One line when the judge was wanted but turned off while loading (its
-/// scoring context could not be made, or the warm-up scoring failed).
-/// Stage 2 still works; only the kind is logged.
+/// One line when the scoring context was turned off while loading (it could
+/// not be made, or the warm-up scoring failed). This disables both the romaji
+/// judge and the stage-2 score gate; stage 2 itself still works. Only the
+/// kind is logged.
 pub fn judge_disabled_line(status: JudgeStatus) -> Option<String> {
     match status {
         JudgeStatus::Disabled(kind) => Some(format!(
-            "engine: romaji judge disabled kind={}",
+            "engine: romaji judge disabled kind={} score_gate=off",
             kind.as_str()
         )),
         JudgeStatus::NotLoaded | JudgeStatus::Ready => None,
@@ -28,7 +32,7 @@ pub fn judge_disabled_line(status: JudgeStatus) -> Option<String> {
 }
 
 /// The full-romaji stage and its judge. The judge runs only with stage 2
-/// loaded and romaji on at load time, and only counts when it scored or
+/// loaded and romaji on, and only counts when it scored or
 /// judged a run (`judge_ms=-` otherwise).
 /// `romaji_full_failed` is the stage itself; `judge_failed` is the judge
 /// alone (the fixer's output was used unjudged).
@@ -64,11 +68,11 @@ mod tests {
         assert_eq!(judge_disabled_line(JudgeStatus::NotLoaded), None);
         assert_eq!(
             judge_disabled_line(JudgeStatus::Disabled(JudgeDisabled::WarmUp)).as_deref(),
-            Some("engine: romaji judge disabled kind=warm-up")
+            Some("engine: romaji judge disabled kind=warm-up score_gate=off")
         );
         assert_eq!(
             judge_disabled_line(JudgeStatus::Disabled(JudgeDisabled::Context)).as_deref(),
-            Some("engine: romaji judge disabled kind=context")
+            Some("engine: romaji judge disabled kind=context score_gate=off")
         );
         assert_eq!(
             judge_status_name(JudgeStatus::Disabled(JudgeDisabled::Context)),

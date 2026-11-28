@@ -4,6 +4,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use nogoji_model::score_gate::ScoreGateStats;
 use nogoji_model::{ProofreadError, ProofreadResult, Proofreader, SkipReason};
 
 use super::{Backend, Engine, Job, JobError, JobEvent, Proofread, MESSAGE_FAILED};
@@ -157,7 +158,20 @@ fn run_model(
     })
 }
 
-/// Counts and timings only, never text.
+/// The stage-2 score gate (nogoji-model `score_gate`, Rust only): its time
+/// and line counts, never text. `score_gate_ms=-` and zero counts when it did
+/// not run (no stage 2, or no scoring context: see `romaji judge disabled`).
+fn score_gate_fields(stats: Option<ScoreGateStats>, ms: Option<f64>) -> String {
+    let ms = ms.map_or_else(|| "-".to_owned(), |ms| format!("{ms:.0}"));
+    let stats = stats.unwrap_or_default();
+    format!(
+        "score_gate_ms={ms} gate_lines_scored={} gate_lines_unscored={} gate_failed={} gate_lines_reverted={}",
+        stats.scored_lines, stats.unscored_lines, stats.failed_scores, stats.reverted_lines,
+    )
+}
+
+/// Counts and timings only, never text. `total_ms` is measured from start to
+/// end of the proofread call, not summed from the parts.
 fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
     let timings = result.timings;
     let romaji_ms = timings
@@ -168,13 +182,14 @@ fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
         .as_ref()
         .map_or((0, 0), |romaji| (romaji.edits.len(), romaji.skipped_spans));
     log::line(&format!(
-        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
+        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
         char_count(text),
         char_count(&result.final_text),
         result.stage2_ran(),
         timings.stage1_ms,
         timings.stage2_ms,
         timings.filter_ms,
+        score_gate_fields(result.score_gate, timings.score_gate_ms),
         timings.total_ms,
         romaji_log::romaji_full_fields(result),
     ));
@@ -200,6 +215,25 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn the_score_gate_logs_counts_and_time_only() {
+        let stats = ScoreGateStats {
+            scored_lines: 3,
+            reverted_lines: 1,
+            unscored_lines: 2,
+            failed_scores: 1,
+            score_calls: 6,
+        };
+        assert_eq!(
+            score_gate_fields(Some(stats), Some(12.4)),
+            "score_gate_ms=12 gate_lines_scored=3 gate_lines_unscored=2 gate_failed=1 gate_lines_reverted=1"
+        );
+        assert_eq!(
+            score_gate_fields(None, None),
+            "score_gate_ms=- gate_lines_scored=0 gate_lines_unscored=0 gate_failed=0 gate_lines_reverted=0"
+        );
+    }
 
     #[test]
     fn a_panic_logs_the_number_of_user_words_only() {

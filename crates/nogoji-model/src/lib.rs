@@ -19,6 +19,7 @@ mod pipeline_romaji;
 pub mod q_format;
 pub mod romaji;
 pub mod romaji_full;
+pub mod score_gate;
 pub mod span_map;
 pub mod stage1;
 pub(crate) mod stage1_merge;

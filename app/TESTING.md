@@ -129,11 +129,11 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | `keys-released ms=` | キーが離されるまで待った時間 |
 | `snapshot ... items=1 [型名:バイト数, ...]` | 退避したクリップボードの中身（型名とサイズのみ） |
 | `copy ms= chars=` | コピーからテキスト取得までの時間と文字数 |
-| `engine: models ready load_ms= ... stage2_enabled= romaji= romaji_judge=` | モデルの読み込みが終わった（読み込みにかかった時間の内訳つき）。`romaji_judge` は判定役（4.12.3）の状態で、`ready`（使える）/ `not-loaded`（段階2 なし、または romaji 段階オフで作らなかった）/ `disabled`（作れなかった。次の行が出る） |
-| `engine: romaji judge disabled kind=` | 判定役を読み込めなかったので、判定役なしで動く（段階2 は動く）。`kind` は `context`（採点の場所を作れなかった）/ `warm-up`（読み込み直後の 1 回目の採点に失敗した） |
+| `engine: models ready load_ms= ... stage2_enabled= romaji= romaji_judge=` | モデルの読み込みが終わった（読み込みにかかった時間の内訳つき）。`romaji_judge` は採点の場所（判定役（4.12.3）と、段階2 の書き換えを採点で戻す処理が使う）の状態で、`ready`（使える。romaji 段階オフでも段階2 があれば作る）/ `not-loaded`（段階2 なし）/ `disabled`（作れなかった。次の行が出る） |
+| `engine: romaji judge disabled kind= score_gate=off` | 採点の場所を読み込めなかったので、判定役なし・段階2 の書き換えを採点で戻す処理なしで動く（段階2 は動く）。`kind` は `context`（採点の場所を作れなかった）/ `warm-up`（読み込み直後の 1 回目の採点に失敗した） |
 | `engine: load failed: ...` | モデルの読み込みに失敗した（理由と、見つからなかったファイル） |
 | `engine: demo transform` | `NOGOJI_DUMMY_TRANSFORM=1` で、仮の処理で動いている |
-| `model in_chars= out_chars= stage2_ran= stage1_ms= romaji_ms= romaji_edits= romaji_skipped_spans= stage2_ms= filter_ms= total_ms= unproofread_lines= romaji_full_runs= romaji_full_failed= judge_failed= judge_ms= judge_keep= judge_veto= judge_unscored= judge_released=` | モデルで直した文字数と、段階ごとの時間（ミリ秒）。`romaji_ms=-` は romaji 段階を通していない。`romaji_edits` は romaji 段階で直した箇所の数、`romaji_skipped_spans` は英字の範囲が多すぎて見送った数（1 つの文章で 64 個まで調べる）。`romaji_full_runs` は全文ローマ字の段階で直した並びの数（判定役が戻した並びは数えない）、`romaji_full_failed=true` はその段階が途中で失敗して飛ばした（文章はそのまま次の段階へ）。`judge_failed=true` は判定役だけが失敗して、全文ローマ字の段階の結果を判定せずに使った。`judge_ms` は判定役（4.12.3）の時間で、`-` は判定役を通していない（段階2 なし・全文ローマ字の段階なし・判定役なしで読み込んだ、または判定する並びがなかった・5,000 字を超えた・記録が文と合わなかった）。`judge_keep` などは判定の数（残した・戻した・採点できずに残した・戻した並びのせいで外した守り） |
+| `model in_chars= out_chars= stage2_ran= stage1_ms= romaji_ms= romaji_edits= romaji_skipped_spans= stage2_ms= filter_ms= score_gate_ms= gate_lines_scored= gate_lines_unscored= gate_failed= gate_lines_reverted= total_ms= unproofread_lines= romaji_full_runs= romaji_full_failed= judge_failed= judge_ms= judge_keep= judge_veto= judge_unscored= judge_released=` | モデルで直した文字数と、段階ごとの時間（ミリ秒）。`romaji_ms=-` は romaji 段階を通していない。`romaji_edits` は romaji 段階で直した箇所の数、`romaji_skipped_spans` は英字の範囲が多すぎて見送った数（1 つの文章で 64 個まで調べる）。`score_gate_ms` は段階2 の書き換えを採点で戻す処理の時間で、`-` は通していない（段階2 なし・採点の場所なし）。`gate_lines_scored` は採点した行、`gate_lines_reverted` はそのうち採点の上げ幅が小さくて元に戻した行、`gate_lines_unscored` は採点できずに段階2 の書き換えを残した行（長すぎる行など）、`gate_failed` は採点の想定外の失敗の数（ふだんは 0）。`total_ms` は各段の和ではなく、校閲の呼び出しの始めから終わりまでを測ったもの。`romaji_full_runs` は全文ローマ字の段階で直した並びの数（判定役が戻した並びは数えない）、`romaji_full_failed=true` はその段階が途中で失敗して飛ばした（文章はそのまま次の段階へ）。`judge_failed=true` は判定役だけが失敗して、全文ローマ字の段階の結果を判定せずに使った。`judge_ms` は判定役（4.12.3）の時間で、`-` は判定役を通していない（段階2 なし・全文ローマ字の段階なし・判定役なしで読み込んだ、または判定する並びがなかった・5,000 字を超えた・記録が文と合わなかった）。`judge_keep` などは判定の数（残した・戻した・採点できずに残した・戻した並びのせいで外した守り） |
 | `model failed: kind=` | モデルが途中で失敗した（種類だけ。文章の中身は出ない） |
 | `diff rows= changed= notes=` | 差分のウィンドウに出す行の数、直す箇所があるか、注記の数 |
 | `engine: result dropped` | 取り消した後に、モデルの結果が届いた（捨てた） |
@@ -506,7 +506,7 @@ feedback_enabled = true   # 書かないか false なら、記録しない
 
 ### 4.12.3 全文ローマ字の判定役（段階2 のモデルで見直す）
 
-全文ローマ字の段階（4.12.1）が直した並びを、段階2 のモデル（方式Q）で見直す仕組みです。直した行が直す前の行より不自然なら（モデルの対数確率が 2 以上下がるなら）、その並びを打ったままに戻します。英語の文を日本語に変えてしまう誤りを減らすためです。段階2 のモデルを読み込んでいて（`stage2_enabled = true`、既定）、起動のときに romaji 段階がオン（`romaji_enabled = true`、既定）のときだけ通ります。段階2 を切ると判定役も通らず、全文ローマ字の段階の結果をそのまま使います。判定役を読み込めなくても、アプリは判定役なしで動きます（ログに `engine: romaji judge disabled kind=...`）。5,000 字を超える文章は判定しません。1 つの文章で採点は 32 回までで、それを超えた並びは採点せずに残します（`judge_unscored` に数える）。下の文は確認用に作った文です。
+全文ローマ字の段階（4.12.1）が直した並びを、段階2 のモデル（方式Q）で見直す仕組みです。直した行が直す前の行より不自然なら（モデルの対数確率が 2 以上下がるなら）、その並びを打ったままに戻します。英語の文を日本語に変えてしまう誤りを減らすためです。段階2 のモデルを読み込んでいて（`stage2_enabled = true`、既定）、起動のときに romaji 段階がオン（`romaji_enabled = true`、既定）のときだけ通ります。段階2 を切ると判定役も通らず、全文ローマ字の段階の結果をそのまま使います。判定役を読み込めなくても、アプリは判定役なしで動きます（ログに `engine: romaji judge disabled kind=... score_gate=off`。段階2 の書き換えを採点で戻す処理も止まる）。5,000 字を超える文章は判定しません。1 つの文章で採点は 32 回までで、それを超えた並びは採点せずに残します（`judge_unscored` に数える）。下の文は確認用に作った文です。
 
 | # | 手順 | 期待結果 | 結果 |
 |---|---|---|---|
@@ -518,7 +518,7 @@ feedback_enabled = true   # 書かないか false なら、記録しない
 | RJ5 | RF1〜RF5（4.12.1）を、段階2 ありの既定の設定でもう一度 | どれも 4.12.1 の期待どおりに直る（判定役が正しい変換を戻さない）。ログの `judge_veto=0` | |
 | RJ6 | RF1 を選んでから、結果が出るまでの時間を見る | RF8 とほとんど変わらない。ログの `judge_ms=` を記録する（1 つの文で数十ミリ秒程度の見込み） | |
 | RJ7 | RJ1〜RJ6 のログの `model ...` 行を見直す | どの行も `judge_unscored=0` と `judge_failed=false`（ふだんの文で採点できない並びはない。0 でない行があれば、その文の長さと並びの数をメモする） | |
-| RJ8 | 終了 → `config.toml` に `romaji_enabled = false` と書いて起動 → RJ1 の文 | 起動のログに `models ready ... romaji=false romaji_judge=not-loaded`（判定役の採点の場所を作らない）。ログの `model ...` 行は `judge_ms=-` で、`judge_` の数はどれも 0。最後にその行を消す | |
+| RJ8 | 終了 → `config.toml` に `romaji_enabled = false` と書いて起動 → RJ1 の文 | 起動のログに `models ready ... romaji=false romaji_judge=ready`（採点の場所は、段階2 の書き換えを採点で戻す処理のために作る。判定役は通らない）。ログの `model ...` 行は `judge_ms=-` で、`judge_` の数はどれも 0（`score_gate_ms=` は数字）。最後にその行を消す | |
 
 開発中の確認（2026-11-26、release ビルド、画面なしで `Proofreader` の流れを通した。`cargo test --release -p nogoji-model --test judge_scores -- --ignored --nocapture`）では、RJ1〜RJ4 の文は上の期待どおりでした（段階2 の後の最終の文は見ていない。アプリで違いが出たら NG としてメモしてください）。dev の全 1674 行で、判定役を通した出力と判定は Python の試作（`romaji_full_eval run --judge`）と同じでした。
 

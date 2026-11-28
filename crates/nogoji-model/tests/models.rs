@@ -337,3 +337,29 @@ fn stage1_reconverts_two_single_kanji_words_together() {
     assert_eq!(correct.text, "来週の会議に出ます。");
     assert!(correct.edits.is_empty());
 }
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn the_score_gate_keeps_correct_stage2_fixes() {
+    // 文はこの試験のために作ったもの（打ち間違いの直しの例）。段階2 の直しは行の対数確率を大きく上げるので、
+    // 採点で戻す処理（score_gate。Rust だけ）は戻さない（2026-11-28 の測りで、上げ幅はどちらも +10 以上）。
+    // 正しい文の仮名を段階2 が書き換え、上げ幅が +2 未満になる文は、作った文 84 個では見つからなかった
+    let mut proofreader = load();
+    let never = AtomicBool::new(false);
+    for (typed, expected) in [
+        (
+            "お忙しいところありがとうごさいます。",
+            "お忙しいところありがとうございます。",
+        ),
+        ("今日わ朝から雨が降っています。", "今日は朝から雨が降っています。"),
+    ] {
+        let result = proofreader.proofread(typed, &never).expect("校閲");
+        assert_eq!(result.final_text, expected);
+        let gate = result.score_gate.expect("段階2 を通すときは、採点で戻す処理も通す");
+        assert_eq!((gate.scored_lines, gate.reverted_lines, gate.unscored_lines), (1, 0, 0));
+        assert!(result
+            .reverted()
+            .iter()
+            .all(|r| r.reason != nogoji_core::RevertReason::LowScoreGain));
+    }
+}

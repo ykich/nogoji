@@ -1,5 +1,6 @@
-//! 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み、の順に通す（2つのローマ字の段階は、どちらも
-//! `RomajiSettings.enabled` のときだけ通す）。モデルは trait の向こうにあるので、偽物のモデルでも試せる。
+//! 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（`score_gate`。Rust だけ）、の順に通す
+//! （2つのローマ字の段階は、どちらも `RomajiSettings.enabled` のときだけ通す。採点で戻す処理は、段階2 のモデルが採点できる
+//! ときだけ通す）。モデルは trait の向こうにあるので、偽物のモデルでも試せる。
 //!
 //! 入口は2種類あり、romaji 段階の既定が違う:
 //! - `Pipeline::proofread` と `proofread_full`（`Proofreader::proofread` が使う）… romaji 段階を設定どおりに通す（既定は通す）
@@ -21,8 +22,10 @@ pub use crate::pipeline_romaji::RomajiInputs;
 use crate::pipeline_romaji::{first_stages, protected_windows, FirstStages};
 use crate::romaji::{run_romaji, RomajiEdit, RomajiOutput, RomajiSettings};
 use crate::romaji_full::{
-    judge_output, run_romaji_full_with, JudgedOutput, LineScore, RomajiFullError, RomajiFullOutput, UserWordTables,
+    judge_output, run_romaji_full_with, JudgedOutput, LineScore, LineScorer, RomajiFullError, RomajiFullOutput,
+    UserWordTables,
 };
+use crate::score_gate::{revert_low_score_gains, ScoreGateStats};
 use crate::stage1::{run_stage1_with_settings, Analyzer, KanaKanjiModel, Stage1Output, Stage1Settings};
 use crate::stage2::{run_stage2, SkippedLine, Stage2Output, TextGenerator};
 
@@ -35,13 +38,17 @@ pub struct Timings {
     pub stage1_ms: f64,
     /// 全文ローマ字の段階（通さなかったときは `None`）。判定役は含めない
     pub romaji_full_ms: Option<f64>,
-    /// 全文ローマ字の段階の判定役（通さなかったとき・採点できないとき（段階2 なし・読み込みのときに romaji 段階がオフ・
+    /// 全文ローマ字の段階の判定役（通さなかったとき・採点できないとき（段階2 なし・採点のコンテキストを作れずに
     /// 判定役を切って読み込んだ）と、通したが判定しなかったとき（当てた並びがない・長すぎる文・記録が文と合わない）は `None`）
     pub romaji_judge_ms: Option<f64>,
     /// romaji 段階（通さなかったときは `None`）
     pub romaji_ms: Option<f64>,
     pub stage2_ms: f64,
+    /// 絞り込み（romaji の窓と漢字の削除を戻すところまで。採点で戻す処理は含めない）
     pub filter_ms: f64,
+    /// 段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）。採点できない（段階2 がない・採点のコンテキストがない）
+    /// ときは `None`
+    pub score_gate_ms: Option<f64>,
     pub total_ms: f64,
 }
 
@@ -64,8 +71,11 @@ pub struct ProofreadResult {
     pub stage2: Option<Stage2Output>,
     /// 絞り込みの結果。`outcome.text` は Python の filtered の出力と同じ（空・付け足しありのときは生の出力のまま）。
     /// ただし、漢字の隣から漢字を消しただけの変更は、漢字を足す変更がほかになければ戻してある（`kanji_deletion`。Rust だけ。理由は `KanjiDeleted`）。
+    /// さらに、段階2 のモデルの採点で上げ幅が小さい行の変更も戻してある（`score_gate`。Rust だけ。理由は `LowScoreGain`）。
     /// 段階1 だけで動かしたときは `None`
     pub outcome: Option<Stage2Outcome>,
+    /// 段階2 の変更を採点で戻す処理の数（`score_gate`）。採点できない（段階2 がない・採点のコンテキストがない）ときは `None`
+    pub score_gate: Option<ScoreGateStats>,
     /// アプリに見せる最終的な文。絞り込みが失敗（空・付け足しあり）なら、段階2 に渡した文（romaji 段階の出力。
     /// romaji 段階を通さないときは段階1 の出力）。段階2 がないときは、段階2 に渡すはずだった文そのもの（絞り込みは通さない）
     pub final_text: String,
@@ -105,7 +115,7 @@ fn elapsed_ms(started: Instant) -> f64 {
     started.elapsed().as_secs_f64() * 1000.0
 }
 
-/// 段階2 の生の出力を絞り込み、アプリに見せる文を決める。
+/// 段階2 の生の出力を絞り込み、アプリに見せる文を決める。採点で戻す処理（`score_gate`）は通さない（`finish_scored`）。
 pub fn finish(stage1_text: &str, stage2_text: &str) -> Result<(Stage2Outcome, String), ProofreadError> {
     finish_protecting(stage1_text, stage2_text, &[])
 }
@@ -117,6 +127,7 @@ fn touches(start: usize, end: usize, spans: &[Span]) -> bool {
 
 /// `finish` に加えて、`protected`（romaji 段階が直した窓。位置は `base` の文字の番号）に重なる・接する段階2 の変更を戻す。
 /// その後、漢字の隣から漢字を消しただけの変更を戻す（`kanji_deletion`。Rust だけ。`finish` も通る）。
+/// 採点で戻す処理（`score_gate`）は通さない（モデルが要らない。通すのは `finish_scored`）。
 ///
 /// romaji 段階が直した所は romaji 段階を信じる。段階2 は、直した後の文を誤りと見て書き換えることがある
 /// （例: 「おくりました」→「おきました」）。窓の外で離れた所の段階2 の直しは残す。
@@ -125,6 +136,11 @@ pub fn finish_protecting(
     stage2_text: &str,
     protected: &[Span],
 ) -> Result<(Stage2Outcome, String), ProofreadError> {
+    Ok(accept(base, filter_protecting(base, stage2_text, protected)?))
+}
+
+/// `finish_protecting` の絞り込みの部分（アプリに見せる文は決めない）。
+fn filter_protecting(base: &str, stage2_text: &str, protected: &[Span]) -> Result<Stage2Outcome, ProofreadError> {
     let mut outcome = final_output(base, stage2_text, &FilterOptions::default())?;
     if outcome.status == Stage2Status::Filtered && !protected.is_empty() {
         let (reverted, kept): (Vec<KeptEdit>, Vec<KeptEdit>) = std::mem::take(&mut outcome.kept)
@@ -148,9 +164,68 @@ pub fn finish_protecting(
         outcome.kept = kept;
     }
     // ここから Python に対応する処理はない（Rust だけ）: 漢字の隣から漢字を消しただけの変更を戻す
-    let outcome = revert_kanji_deletions(base, outcome)?;
+    revert_kanji_deletions(base, outcome)
+}
+
+/// アプリに見せる文（段階2 が失敗（空・付け足しあり）なら `base`）。
+fn accept(base: &str, outcome: Stage2Outcome) -> (Stage2Outcome, String) {
     let final_text = outcome.accepted_text().unwrap_or(base).to_string();
-    Ok((outcome, final_text))
+    (outcome, final_text)
+}
+
+/// 採点で戻す処理（`scorer` があるときだけ）と、その時間（ミリ秒）。採点で何か戻したら、漢字の削除を戻す処理を
+/// もう一度通す（ほかの行の「漢字を足す変更」が削除を守っていて、その行を戻したときに、削除だけが残らないように）。
+/// そのとき戻るのは、漢字を足す変更がどこにも残っていない文の、孤立した漢字の削除だけ（移動の半分ではない）。
+fn score_gate_step(
+    base: &str,
+    outcome: Stage2Outcome,
+    scorer: Option<&mut dyn LineScorer>,
+    cancel: &AtomicBool,
+) -> Result<(Stage2Outcome, Option<ScoreGateStats>, Option<f64>), ProofreadError> {
+    let Some(scorer) = scorer else {
+        return Ok((outcome, None, None));
+    };
+    let started = Instant::now();
+    let reverted_before = outcome.reverted.len();
+    let (outcome, stats) = revert_low_score_gains(base, outcome, scorer, cancel)?;
+    let outcome = if outcome.reverted.len() > reverted_before {
+        revert_kanji_deletions(base, outcome)?
+    } else {
+        outcome
+    };
+    Ok((outcome, Some(stats), Some(elapsed_ms(started))))
+}
+
+/// `finish_scored` の結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    pub outcome: Stage2Outcome,
+    pub final_text: String,
+    /// 採点で戻す処理の数。`scorer` を渡さなかったときは `None`
+    pub score_gate: Option<ScoreGateStats>,
+}
+
+/// `finish_protecting` の後に、`scorer`（段階2 のモデルの採点）があれば、上げ幅が小さい行の段階2 の変更をすべて戻す
+/// （`score_gate`。**Python に対応する処理はない（Rust だけ）**。理由は `RevertReason::LowScoreGain`）。
+/// 当てるのは、絞り込み・romaji の窓・漢字の削除で戻されずに残った変更だけ。`Proofreader::finish_stage2`
+/// （`run_dataset` の filtered の行）が使う。アプリの経路（`stage2_onward`）は、時間を段ごとに測るために同じ部品
+/// （`filter_protecting` → `score_gate_step` → `accept`）を自分で順に呼ぶ。結果が同じことは tests/score_gate.rs で確かめる。
+/// 取り消しは採点の前ごとに確かめる（立っていたら `ProofreadError::Cancelled`）。
+pub fn finish_scored(
+    base: &str,
+    stage2_text: &str,
+    protected: &[Span],
+    scorer: Option<&mut dyn LineScorer>,
+    cancel: &AtomicBool,
+) -> Result<Finished, ProofreadError> {
+    let outcome = filter_protecting(base, stage2_text, protected)?;
+    let (outcome, score_gate, _) = score_gate_step(base, outcome, scorer, cancel)?;
+    let (outcome, final_text) = accept(base, outcome);
+    Ok(Finished {
+        outcome,
+        final_text,
+        score_gate,
+    })
 }
 
 /// **romaji なしの旧経路**。段階1 → 段階2 → 絞り込みを通す（段階1 は本番の設定）。
@@ -210,12 +285,13 @@ where
     proofread_full(zenz, analyzer, generator, text, settings, &off, cancel)
 }
 
-/// 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み（`Proofreader::proofread` の中身）。
+/// 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（`Proofreader::proofread` の中身）。
 ///
 /// - 2つのローマ字の段階は `romaji.enabled` のときだけ通す。段階2 と絞り込みの基準の文は、romaji 段階の出力
 ///   （ローマ字の段階の直しは、絞り込みで戻されない。段階2 がそこに重なる・接する変更をしたら戻す）
 /// - 全文ローマ字の段階が失敗したら（取り消しのほか）、段階を飛ばして先へ進む（`romaji_full_error` に残す）
 /// - 段階2 のモデルがなければ、段階2 と絞り込みは通さない（romaji 段階は通す。`final_text` は romaji 段階の出力）
+/// - 段階2 のモデルが採点できれば（`TextGenerator::line_scorer`）、絞り込みの後に採点で戻す処理を通す（`score_gate`）
 pub fn proofread_full<M, A, G>(
     zenz: &mut M,
     analyzer: &A,
@@ -256,6 +332,7 @@ where
     let started = Instant::now();
     let mut generator = generator;
     // 判定役は段階2 のモデルの採点を使う（段階2 がなければ通さない）。借りるのは段階1 までのあいだだけ
+    // （段階2 の後の採点で戻す処理は、生成の後でもう一度借りる）
     let scorer = generator.as_deref_mut().and_then(TextGenerator::line_scorer);
     let first = first_stages(zenz, analyzer, text, settings, romaji, scorer, cancel)?;
     let protected = protected_windows(&first);
@@ -269,37 +346,68 @@ where
         mut timings,
     } = first;
     let base = romaji.as_ref().map_or(stage1.text.clone(), |r| r.text.clone());
-    let Some(generator) = generator else {
-        timings.total_ms = elapsed_ms(started);
-        return Ok(ProofreadResult {
-            stage1,
-            romaji_full,
-            romaji_full_error,
-            romaji_judge_failed,
-            romaji,
-            stage2: None,
-            outcome: None,
-            final_text: base,
-            timings,
-        });
+    let later = match generator {
+        Some(generator) => Some(stage2_onward(generator, &base, &protected, cancel, &mut timings)?),
+        None => None,
     };
-    let stage2_started = Instant::now();
-    let stage2 = run_stage2(generator, &base, STAGE2_SPLIT, cancel)?;
-    timings.stage2_ms = elapsed_ms(stage2_started);
-    let filter_started = Instant::now();
-    let (outcome, final_text) = finish_protecting(&base, &stage2.text, &protected)?;
-    timings.filter_ms = elapsed_ms(filter_started);
+    // 全体の時間は、各段の和ではなく、入口から出口までを測ったもの（段のあいだの処理も含む）
     timings.total_ms = elapsed_ms(started);
+    let (stage2, outcome, score_gate, final_text) = match later {
+        Some(later) => (
+            Some(later.stage2),
+            Some(later.outcome),
+            later.score_gate,
+            later.final_text,
+        ),
+        // 段階2 がなければ、段階2 に渡すはずだった文をそのまま見せる
+        None => (None, None, None, base),
+    };
     Ok(ProofreadResult {
         stage1,
         romaji_full,
         romaji_full_error,
         romaji_judge_failed,
         romaji,
-        stage2: Some(stage2),
-        outcome: Some(outcome),
+        stage2,
+        outcome,
+        score_gate,
         final_text,
         timings,
+    })
+}
+
+/// 段階2 から後（段階2 → 絞り込み → 採点で戻す処理）の結果。
+struct Stage2Onward {
+    stage2: Stage2Output,
+    outcome: Stage2Outcome,
+    score_gate: Option<ScoreGateStats>,
+    final_text: String,
+}
+
+/// 段階2 → 絞り込み → 採点で戻す処理を通し、それぞれの時間を `timings` に入れる。
+fn stage2_onward<G: TextGenerator>(
+    generator: &mut G,
+    base: &str,
+    protected: &[Span],
+    cancel: &AtomicBool,
+    timings: &mut Timings,
+) -> Result<Stage2Onward, ProofreadError> {
+    let started = Instant::now();
+    let stage2 = run_stage2(generator, base, STAGE2_SPLIT, cancel)?;
+    timings.stage2_ms = elapsed_ms(started);
+    let started = Instant::now();
+    let outcome = filter_protecting(base, &stage2.text, protected)?;
+    timings.filter_ms = elapsed_ms(started);
+    // ここから Python に対応する処理はない（Rust だけ）: 段階2 が書き換えた行のうち、採点の上げ幅が小さい行を戻す。
+    // 段階2 を通すときはいつも通す（採点のコンテキストは段階2 のモデルを読み込めば作る。作れなければ通さない）
+    let (outcome, score_gate, gate_ms) = score_gate_step(base, outcome, generator.line_scorer(), cancel)?;
+    timings.score_gate_ms = gate_ms;
+    let (outcome, final_text) = accept(base, outcome);
+    Ok(Stage2Onward {
+        stage2,
+        outcome,
+        score_gate,
+        final_text,
     })
 }
 
@@ -394,7 +502,7 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
         self.generator.is_some()
     }
 
-    /// 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み（段階2 がなければ段階2 と絞り込みを飛ばす）。
+    /// 全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2 → 絞り込み → 採点で戻す処理（段階2 がなければ段階2 から後を飛ばす）。
     pub fn proofread(&mut self, text: &str, cancel: &AtomicBool) -> Result<ProofreadResult, ProofreadError> {
         let settings = self.settings;
         let romaji = RomajiInputs {
@@ -463,6 +571,19 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
     pub fn stage1(&mut self, text: &str, cancel: &AtomicBool) -> Result<Stage1Output, ProofreadError> {
         let settings = self.settings;
         run_stage1_with_settings(&mut self.zenz, &self.analyzer, text, &settings, cancel)
+    }
+
+    /// 段階2 の生の出力 `stage2_text`（`base` を段階2 に渡したもの）を、アプリと同じく絞り込み、採点で戻す
+    /// （`finish_scored`。romaji の窓はない）。採点できないときは採点で戻さない（`score_gate` が `None`）。
+    /// `run_dataset` の filtered の行が、アプリと同じ処理を通るように使う。
+    pub fn finish_stage2(
+        &mut self,
+        base: &str,
+        stage2_text: &str,
+        cancel: &AtomicBool,
+    ) -> Result<Finished, ProofreadError> {
+        let scorer = self.generator.as_mut().and_then(TextGenerator::line_scorer);
+        finish_scored(base, stage2_text, &[], scorer, cancel)
     }
 
     /// 段階2 だけ（行ごと）。段階2 がなければ `ProofreadError::Stage2Disabled`。
