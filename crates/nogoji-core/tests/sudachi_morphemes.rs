@@ -136,3 +136,48 @@ fn dictionary_lookups_match_sudachipy() {
     println!("lookups: {}/{} identical", rows.len(), rows.len());
     assert!(sudachi.lookup("").expect("空文字").is_empty());
 }
+
+#[test]
+#[ignore = "Sudachi の辞書（system.dic）が要る"]
+fn unknown_words_are_flagged_by_sudachi_and_not_by_their_reading() {
+    // sudachi.rs は辞書にない語の読みを表記と同じにする（空にしない）ので、辞書にないかは is_oov() で見る
+    let sudachi = SudachiReading::open(&dictionary_path()).expect("辞書を開ける");
+    let unknown = sudachi.tokenize_with_oov("Xqzvw").expect("解析");
+    assert_eq!(unknown.len(), 1);
+    assert!(unknown[0].1, "{unknown:?}");
+    assert!(
+        !unknown[0].0.reading.is_empty(),
+        "辞書にない語にも読み（表記と同じ）が付く"
+    );
+    let known = sudachi.tokenize_with_oov("東京へ行く。").expect("解析");
+    assert!(known.iter().all(|(_, oov)| !oov), "{known:?}");
+    // tokenize と同じ形態素
+    let plain = sudachi.tokenize("東京へ行く。").expect("解析");
+    assert_eq!(plain, known.into_iter().map(|(m, _)| m).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "Sudachi の辞書（system.dic）が要る"]
+fn every_dictionary_entry_is_visited_including_unindexed_ones() {
+    let sudachi = SudachiReading::open(&dictionary_path()).expect("辞書を開ける");
+    let mut count = 0;
+    let mut found_word = false;
+    let mut single_up = 0;
+    sudachi
+        .for_each_entry(|surface, reading| {
+            count += 1;
+            found_word |= surface == "十分" && reading == "ジュウブン";
+            single_up += usize::from(surface == "上");
+        })
+        .expect("辞書の語を読める");
+    assert!(count > 1_000_000, "{count}");
+    assert!(found_word);
+    // 「上」の語は、索引で引ける数（lookup）より多い（分割にだけ使う語も含むため）
+    let indexed = sudachi
+        .lookup("上")
+        .expect("引ける")
+        .iter()
+        .filter(|(s, _)| s == "上")
+        .count();
+    assert!(single_up > indexed, "{single_up} > {indexed}");
+}

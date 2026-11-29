@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod split;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,22 +63,33 @@ impl FakeAnalyzer {
 
 impl Analyzer for FakeAnalyzer {
     fn tokenize(&self, text: &str) -> Result<Vec<Morpheme>, ReadingError> {
+        Ok(self.tokenize_with_oov(text)?.into_iter().map(|(m, _)| m).collect())
+    }
+
+    /// 辞書の語に当たらない字は、1字ずつの辞書にない語（読みなし）にする。
+    fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
         let chars: Vec<char> = text.chars().collect();
         let mut morphemes = Vec::new();
         let mut position = 0;
         while position < chars.len() {
-            let (surface, reading, pos) = match self.longest_match(&chars[position..]) {
-                Some((surface, reading, pos)) => (surface.clone(), reading.clone(), pos.clone()),
-                None => (chars[position].to_string(), String::new(), vec!["記号".to_string()]),
+            let (surface, reading, pos, unknown) = match self.longest_match(&chars[position..]) {
+                Some((surface, reading, pos)) => (surface.clone(), reading.clone(), pos.clone(), false),
+                None => (
+                    chars[position].to_string(),
+                    String::new(),
+                    vec!["記号".to_string()],
+                    true,
+                ),
             };
             let length = surface.chars().count();
-            morphemes.push(Morpheme {
+            let morpheme = Morpheme {
                 surface,
                 reading,
                 start: position,
                 end: position + length,
                 pos,
-            });
+            };
+            morphemes.push((morpheme, unknown));
             position += length;
         }
         Ok(morphemes)

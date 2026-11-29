@@ -23,7 +23,7 @@ use crate::error::ProofreadError;
 use crate::stage1::{
     check_cancel, check_target_with, select_edits, Analyzer, Candidate, KanaKanjiModel, SwapRules, TextContext,
 };
-use crate::stage1_merge::{add_preserving_reading, ScoredEdits};
+use crate::stage1_merge::{add_preserving_reading, changed_spans, ScoredEdits};
 use crate::zenz_text::{
     is_hiragana, is_kanji_word, is_katakana, sentence_span, stray_latin_spans, to_katakana, touches_any,
 };
@@ -226,6 +226,7 @@ fn check_mixed_run<M: KanaKanjiModel, A: Analyzer>(
 /// 採用の決まりは語ごとの確認と同じ（語単位と文単位の余裕の小さいほうが `threshold` 以上・文全体の読みが変わらない・
 /// 固有名詞を足さない）。ただし、候補は漢字語どうしの入れ替えでなく、漢字を含む語への変換で、読みは平仮名を片仮名に
 /// そろえて比べる。1つの切り替わりの、前に付ける平仮名の長さの違う並びは重なるので、余裕のいちばん大きいものだけが残る。
+/// `locked`（先に決めた置き換え）に重なる並びも確かめない。
 pub(crate) fn add_mixed_kana_edits<M: KanaKanjiModel, A: Analyzer>(
     model: &mut M,
     analyzer: &A,
@@ -233,8 +234,9 @@ pub(crate) fn add_mixed_kana_edits<M: KanaKanjiModel, A: Analyzer>(
     threshold: f64,
     cancel: &AtomicBool,
     kept: ScoredEdits,
+    locked: &[Span],
 ) -> Result<(ScoredEdits, Vec<Candidate>), ProofreadError> {
-    let changed: Vec<Span> = kept.iter().map(|(edit, _)| Span::new(edit.start, edit.end)).collect();
+    let changed = changed_spans(&kept, locked);
     let mut candidates: Vec<Candidate> = Vec::new();
     // 並びは切り替わりごとに、前に付ける平仮名の短い順。打ったままの表記が自然（余裕が閾値に届きえない）と分かった
     // 切り替わりの、残りの長い並びは確かめない（外来語など。zenz を呼ぶ回数を減らす）
@@ -251,7 +253,7 @@ pub(crate) fn add_mixed_kana_edits<M: KanaKanjiModel, A: Analyzer>(
         candidates.push(record);
     }
     let chosen = select_edits(&candidates, threshold);
-    let all = add_preserving_reading(analyzer, context, kept, chosen, MIXED_KANA_RULES.normalize)?;
+    let all = add_preserving_reading(analyzer, context, kept, chosen, MIXED_KANA_RULES.normalize, locked)?;
     Ok((all, candidates))
 }
 
@@ -337,6 +339,11 @@ mod tests {
     struct Dictionary(Vec<&'static str>);
 
     impl Analyzer for Dictionary {
+        /// この偽の解析器に、辞書にない語はない。
+        fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
+            Ok(self.tokenize(text)?.into_iter().map(|m| (m, false)).collect())
+        }
+
         fn tokenize(&self, _text: &str) -> Result<Vec<Morpheme>, ReadingError> {
             Ok(Vec::new())
         }

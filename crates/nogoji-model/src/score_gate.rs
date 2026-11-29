@@ -97,13 +97,14 @@ pub fn revert_low_score_gains(
 }
 
 /// 段階2 に送る行（`split_pieces` の送る断片）。位置は `base` の文字の番号。
-struct Line {
-    start: usize,
-    end: usize,
-    text: String,
+/// 1字ずつに割れた漢字を直す処理（`split_kanji`）も、同じ行で採点する。
+pub(crate) struct Line {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
+    pub(crate) text: String,
 }
 
-fn sent_lines(base: &str) -> Vec<Line> {
+pub(crate) fn sent_lines(base: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut position = 0;
     for piece in split_pieces(base, STAGE2_SPLIT) {
@@ -271,7 +272,10 @@ mod tests {
                 flag.store(true, Ordering::Relaxed);
             }
             if self.failing.iter().any(|failing| failing == line) {
-                return Err(ModelError::llama("採点", "偽の失敗"));
+                return Err(ModelError::Llama {
+                    operation: "採点",
+                    message: "偽の失敗".to_string(),
+                });
             }
             let score = *self
                 .scores

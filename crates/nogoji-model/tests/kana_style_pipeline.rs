@@ -128,6 +128,13 @@ impl Analyzer for FailsOnFinalText {
     fn reading(&self, text: &str) -> Result<String, ReadingError> {
         self.0.reading(text)
     }
+
+    fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
+        if text.contains('終') {
+            return Err(ReadingError::new("試験用の失敗"));
+        }
+        self.0.tokenize_with_oov(text)
+    }
 }
 
 #[test]

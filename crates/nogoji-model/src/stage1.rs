@@ -98,6 +98,11 @@ pub trait Analyzer {
     fn dictionary_entries(&self, _surface: &str) -> Result<Vec<(String, String)>, ReadingError> {
         Ok(Vec::new())
     }
+
+    /// `tokenize` と同じ形態素に、辞書にない語（Sudachi の未知語。`is_oov()`）かを添えたもの。段階1 の、1字ずつに割れた
+    /// 漢字を直す処理（`split_kanji`）が使う。既定の実装は置かない（読みからは決められない。sudachi.rs は未知語の読みを
+    /// 表記と同じにするため）。偽の解析器も、どの語が辞書にないかを自分で決める。
+    fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError>;
 }
 
 /// 段階1 が置き換えた1か所。位置は元の文の文字の番号。
@@ -107,7 +112,8 @@ pub struct Stage1Edit {
     pub end: usize,
     pub before: String,
     pub after: String,
-    /// 採用に使った余裕（語単位と文単位の小さいほう。小数点以下4桁）
+    /// 採用に使った余裕（語単位と文単位の小さいほう。小数点以下4桁）。1字ずつに割れた漢字を直す処理（`split_kanji`）の
+    /// 置き換えだけは、段階2 のモデルの採点の上げ幅（意味が違うので、ほかの置き換えの余裕と比べない）
     pub margin: f64,
 }
 
@@ -466,7 +472,8 @@ pub fn run_stage1<M: KanaKanjiModel, A: Analyzer>(
     run_stage1_with_settings(model, analyzer, text, &Stage1Settings::default(), cancel)
 }
 
-/// 段階1 を、設定（閾値）を変えて実行する。
+/// 段階1 を、設定（閾値）を変えて実行する。1字ずつに割れた漢字を直す処理（`split_kanji`）は通さない
+/// （通すのは、段階2 の採点を持つ `Pipeline::proofread` の流れ。`run_stage1_locked` を使う）。
 pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
     model: &mut M,
     analyzer: &A,
@@ -474,6 +481,59 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
     settings: &Stage1Settings,
     cancel: &AtomicBool,
 ) -> Result<Stage1Output, ProofreadError> {
+    run_stage1_locked(model, analyzer, text, settings, Vec::new(), cancel)
+}
+
+/// 語ごとの確認（`locked` に重なる語は確かめない）。取り消しは語ごとに確かめる。
+fn check_words<M: KanaKanjiModel, A: Analyzer>(
+    model: &mut M,
+    analyzer: &A,
+    context: &TextContext,
+    threshold: f64,
+    locked: &[Span],
+    cancel: &AtomicBool,
+) -> Result<Vec<Candidate>, ProofreadError> {
+    let mut candidates = Vec::new();
+    for target in find_targets(context.text, context.morphemes) {
+        if overlaps_any(Span::new(target.start, target.end), locked) {
+            continue;
+        }
+        check_cancel(cancel)?;
+        // 閾値に届きえない語は探さない（Python の --min-margin。結果は変わらず、速くなるだけ）
+        candidates.push(check_target(model, analyzer, context, target, threshold)?);
+    }
+    Ok(candidates)
+}
+
+/// 残した置き換え `kept` と先に決めた置き換え `locked` を、位置の順に並べた段階1 の置き換え。
+fn applied_edits(chars: &[char], kept: Vec<(Edit, f64)>, locked: Vec<Stage1Edit>) -> Vec<Stage1Edit> {
+    let mut applied: Vec<Stage1Edit> = kept
+        .into_iter()
+        .map(|(edit, margin)| Stage1Edit {
+            start: edit.start,
+            end: edit.end,
+            before: slice(chars, edit.start, edit.end),
+            after: edit.replacement,
+            margin,
+        })
+        .chain(locked)
+        .collect();
+    applied.sort_by_key(|edit| edit.start);
+    applied
+}
+
+/// 段階1 を、先に決めた置き換え `locked`（1字ずつに割れた漢字を直す処理の置き換え。位置は `text` の文字の番号）を
+/// 動かさずに実行する。`locked` に重なる語・並びは、どの確認でも確かめない。`locked` は文全体の読みの確認に入れず
+/// （読みを変える置き換えなので）、最後に、ほかの置き換えといっしょに当てる（`edits` にも入る）。
+pub(crate) fn run_stage1_locked<M: KanaKanjiModel, A: Analyzer>(
+    model: &mut M,
+    analyzer: &A,
+    text: &str,
+    settings: &Stage1Settings,
+    locked: Vec<Stage1Edit>,
+    cancel: &AtomicBool,
+) -> Result<Stage1Output, ProofreadError> {
+    let locked_spans: Vec<Span> = locked.iter().map(|edit| Span::new(edit.start, edit.end)).collect();
     let morphemes = analyzer.tokenize(text)?;
     let original_reading = analyzer.reading(text)?;
     let chars: Vec<char> = text.chars().collect();
@@ -483,32 +543,22 @@ pub fn run_stage1_with_settings<M: KanaKanjiModel, A: Analyzer>(
         morphemes: &morphemes,
         original_reading: &original_reading,
     };
-    let mut candidates = Vec::new();
-    for target in find_targets(text, &morphemes) {
-        check_cancel(cancel)?;
-        // 閾値に届きえない語は探さない（Python の --min-margin。結果は変わらず、速くなるだけ）
-        candidates.push(check_target(model, analyzer, &context, target, settings.threshold)?);
-    }
+    let candidates = check_words(model, analyzer, &context, settings.threshold, &locked_spans, cancel)?;
     let selected = select_edits(&candidates, settings.threshold);
     let kept = keep_reading_preserving(analyzer, text, &original_reading, selected)?;
     // ここから Python に対応する処理はない（Rust だけ）: 隣り合う2語か3語をまとめて確かめる
-    let (kept, merged_candidates) = add_merged_edits(model, analyzer, &context, settings.threshold, cancel, kept)?;
+    let threshold = settings.threshold;
+    let (kept, merged_candidates) =
+        add_merged_edits(model, analyzer, &context, threshold, cancel, kept, &locked_spans)?;
     // （Rust だけ）平仮名から片仮名に切り替わったまま残った並びを確かめる
     let (kept, mixed_kana_candidates) =
-        add_mixed_kana_edits(model, analyzer, &context, settings.threshold, cancel, kept)?;
-    let edits: Vec<Edit> = kept.iter().map(|(edit, _)| edit.clone()).collect();
-    let output = apply_edits(text, &edits)?;
-    let mut applied: Vec<Stage1Edit> = kept
-        .into_iter()
-        .map(|(edit, margin)| Stage1Edit {
-            start: edit.start,
-            end: edit.end,
-            before: slice(&chars, edit.start, edit.end),
-            after: edit.replacement,
-            margin,
-        })
+        add_mixed_kana_edits(model, analyzer, &context, threshold, cancel, kept, &locked_spans)?;
+    let applied = applied_edits(&chars, kept, locked);
+    let edits: Vec<Edit> = applied
+        .iter()
+        .map(|e| Edit::new(e.start, e.end, e.after.as_str()))
         .collect();
-    applied.sort_by_key(|edit| edit.start);
+    let output = apply_edits(text, &edits)?;
     Ok(Stage1Output {
         text: output,
         edits: applied,

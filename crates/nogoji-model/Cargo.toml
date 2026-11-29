@@ -10,7 +10,9 @@ publish = false
 [features]
 default = ["llama"]
 # llama.cpp（Metal）でモデルを動かす実装。外すと、モデルに依存しない部分（プロンプト・段取り）だけをビルドする
-llama = ["dep:llama-cpp-2", "dep:llama-cpp-sys-2", "nogoji-core/sudachi"]
+llama = ["dep:llama-cpp-2", "dep:llama-cpp-sys-2", "sudachi"]
+# Sudachi（sudachi.rs）を段階1 の形態素解析として使う実装（`Analyzer for SudachiReading`）
+sudachi = ["nogoji-core/sudachi"]
 
 [dependencies]
 nogoji-core = { path = "../nogoji-core", default-features = false }

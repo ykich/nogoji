@@ -189,6 +189,7 @@ struct Outputs {
 /// 戻す処理（`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は Rust だけなので、その分は Python と違うことがある。
 /// `stage2_reverted` の `reason` で、どの処理が戻したかがわかる（`low_score_gain` が採点で戻したもの）。
 /// `output` は最後にひらがなにする処理（`kana_style`。Rust だけ。既定で通す）の後の文。ひらがなにした箇所は `kana_style_edits`。
+/// `split_kanji` は段階1 の最初の、1字ずつに割れた漢字を直す処理（Rust だけ）の置き換え（`edits`）と数（`stats`）。
 fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, latency_ms: u64) -> Value {
     let mut row = as_object(item);
     let fields = match result {
@@ -196,6 +197,7 @@ fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, laten
             "model": format!("rust-app({})", q_model_name()), "prompt": "app", "backend": BACKEND,
             "output": result.final_text, "finish_reason": result.stage2.as_ref().map_or("stop", |s| s.finish_reason.as_str()),
             "latency_ms": latency_ms, "stage1_output": result.stage1.text,
+            "split_kanji": result.split_kanji, "split_kanji_ms": result.timings.split_kanji_ms,
             "stage2_output": result.stage2.as_ref().map(|s| s.text.clone()),
             "outcome_text": result.outcome.as_ref().map(|o| o.text.clone()),
             "stage2_status": result.outcome.as_ref().map(|o| o.status),

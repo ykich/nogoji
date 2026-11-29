@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use nogoji_model::split_kanji::SplitKanjiIndexStatus;
 use nogoji_model::{
     LoadError, ProofreadError, Proofreader, ProofreaderConfig, SkipReason, SkippedLine, Stage1Settings,
 };
@@ -493,4 +494,46 @@ fn the_score_gate_keeps_correct_stage2_fixes() {
             .iter()
             .all(|r| r.reason != nogoji_core::RevertReason::LowScoreGain));
     }
+}
+
+#[test]
+#[ignore = "モデルの重みと Sudachi の辞書が要る"]
+fn the_split_kanji_pass_rejoins_a_word_converted_one_kanji_at_a_time() {
+    // 文はこの試験のために作ったもの。「冷蔵庫」の読みを れい|ぞう|こ と区切って変換すると、関係のない1字の漢字が並ぶ
+    // （例象個）。段階1 の最初の処理（split_kanji。Rust だけ）が、読みをつないで変換し直し、採点で決めて直す。
+    // （「十分」は使えない。Sudachi は「十分」だけを分けると「十」を辞書にない語にするので、候補にならない。試作と同じ）
+    let mut proofreader = load();
+    assert!(
+        proofreader.load_timings().split_kanji_index_ms > 0.0,
+        "採点できるときは索引を作る"
+    );
+    // 索引の中身（SudachiDict core 20261015 では、語の読み 643,614 個・読みのある漢字 4,393 字）
+    match proofreader.split_kanji_index() {
+        SplitKanjiIndexStatus::Built { words, chars } => assert!(words > 600_000 && chars > 4_000, "{words} {chars}"),
+        other => panic!("索引を作れていない: {other:?}"),
+    }
+    let never = AtomicBool::new(false);
+    let typed = "牛乳を例象個に入れた。";
+    let result = proofreader.proofread(typed, &never).expect("校閲");
+    let stats = result.split_kanji.stats;
+    assert_eq!((stats.unavailable, stats.spans, stats.replaced), (0, 1, 1), "{stats:?}");
+    let edit = &result.split_kanji.edits[0];
+    assert_eq!((edit.before.as_str(), edit.after.as_str()), ("例象個", "冷蔵庫"));
+    assert!(edit.margin >= nogoji_model::split_kanji::MIN_SPLIT_KANJI_GAIN);
+    assert_eq!(result.stage1.text, "牛乳を冷蔵庫に入れた。");
+    assert!(result.timings.split_kanji_ms.is_some());
+    // 正しい文の、1字ずつに割れる漢字の並びは変えない
+    for correct in ["牛乳を冷蔵庫に入れた。", "駅から東西南北に道が延びている。"] {
+        let result = proofreader.proofread(correct, &never).expect("校閲");
+        assert!(
+            result.split_kanji.edits.is_empty(),
+            "{correct}: {:?}",
+            result.split_kanji.stats
+        );
+    }
+    // 段階1 だけの設定（採点がない）では通さない
+    let mut stage1_only = load_with(|config| config.q_model = None);
+    let result = stage1_only.proofread(typed, &never).expect("校閲");
+    assert_eq!(result.split_kanji.stats.unavailable, 1);
+    assert_eq!(stage1_only.split_kanji_index(), SplitKanjiIndexStatus::NotBuilt);
 }

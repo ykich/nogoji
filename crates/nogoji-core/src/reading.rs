@@ -149,6 +149,15 @@ mod with_sudachi {
         ///
         /// 長すぎる入力（約49KB 超）はエラーになる。黙って切り詰めない。
         pub fn tokenize(&self, text: &str) -> Result<Vec<Morpheme>, ReadingError> {
+            Ok(self
+                .tokenize_with_oov(text)?
+                .into_iter()
+                .map(|(morpheme, _)| morpheme)
+                .collect())
+        }
+
+        /// `tokenize` と同じ形態素に、辞書にない語（未知語として切り出した語。SudachiPy の `is_oov()`）かを添えたもの。
+        pub fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
             if text.is_empty() {
                 return Ok(Vec::new());
             }
@@ -158,15 +167,31 @@ mod with_sudachi {
                 .map_err(|error| ReadingError::with_source("形態素解析に失敗", error))?;
             Ok(morphemes
                 .iter()
-                .map(|morpheme| Morpheme {
-                    surface: morpheme.surface().to_string(),
-                    reading: morpheme.reading_form().to_string(),
-                    // begin() / end() はバイト単位。文字単位は begin_c() / end_c()
-                    start: morpheme.begin_c(),
-                    end: morpheme.end_c(),
-                    pos: morpheme.part_of_speech().to_vec(),
+                .map(|morpheme| {
+                    let converted = Morpheme {
+                        surface: morpheme.surface().to_string(),
+                        reading: morpheme.reading_form().to_string(),
+                        // begin() / end() はバイト単位。文字単位は begin_c() / end_c()
+                        start: morpheme.begin_c(),
+                        end: morpheme.end_c(),
+                        pos: morpheme.part_of_speech().to_vec(),
+                    };
+                    (converted, morpheme.is_oov())
                 })
                 .collect())
+        }
+
+        /// 辞書のすべての語を (見出しの表記, 読み) で `visit` に渡す（SudachiPy の `Dictionary.entries()` と同じ語。
+        /// 索引に載っていない語（ほかの語の分割にだけ使う語）も含む。順は決まっていない）。
+        pub fn for_each_entry(&self, mut visit: impl FnMut(&str, &str)) -> Result<(), ReadingError> {
+            for entry in self
+                .dictionary
+                .entries_subset(InfoSubset::HEADWORD | InfoSubset::READING_FORM)
+            {
+                let entry = entry.map_err(|error| ReadingError::with_source("辞書の語を読めない", error))?;
+                visit(entry.surface(), entry.reading_form());
+            }
+            Ok(())
         }
     }
 

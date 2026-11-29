@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
-use nogoji_core::{Morpheme, Reading, ReadingError, SudachiReading};
+use nogoji_core::SudachiReading;
 use serde::Serialize;
 
 use crate::error::{LoadError, ProofreadError};
@@ -18,7 +18,8 @@ use crate::pipeline::{Finished, Pipeline, ProofreadResult};
 use crate::romaji::{RomajiOutput, RomajiSettings, ROMAJI_THRESHOLD};
 use crate::romaji_full::table::bundled_table;
 use crate::romaji_full::{JudgedOutput, LineScore, RomajiFullError, RomajiFullOutput, UserWordTables, UserWords};
-use crate::stage1::{Analyzer, Stage1Output, Stage1Settings};
+use crate::split_kanji::{IndexFailure, KanjiReadingIndex, KanjiReadingIndexBuilder, SplitKanjiIndexStatus};
+use crate::stage1::{Stage1Output, Stage1Settings};
 use crate::stage2::Stage2Output;
 
 /// 読み込んだ直後に1回通す文（1回目は遅いので。Python の `run.WARMUP_TEXT` と同じ）
@@ -83,34 +84,8 @@ pub struct LoadTimings {
     pub q_ms: f64,
     /// 読み込み直後の1回目（`WARMUP_TEXT`）にかかった時間
     pub warmup_ms: f64,
-}
-
-/// Sudachi を段階1 の形態素解析として使う包み。
-struct SudachiAnalyzer(Arc<SudachiReading>);
-
-impl Analyzer for SudachiAnalyzer {
-    fn tokenize(&self, text: &str) -> Result<Vec<Morpheme>, ReadingError> {
-        self.0.tokenize(text)
-    }
-
-    fn reading(&self, text: &str) -> Result<String, ReadingError> {
-        self.0.reading(text)
-    }
-
-    /// 辞書で表記がちょうど `surface` の語の読み（SudachiPy の `Dictionary.lookup` で、表記が同じものだけ）。
-    fn dictionary_readings(&self, surface: &str) -> Result<Vec<String>, ReadingError> {
-        Ok(self
-            .0
-            .lookup(surface)?
-            .into_iter()
-            .filter(|(found, _)| found == surface)
-            .map(|(_, reading)| reading)
-            .collect())
-    }
-
-    fn dictionary_entries(&self, surface: &str) -> Result<Vec<(String, String)>, ReadingError> {
-        self.0.lookup(surface)
-    }
+    /// 1字ずつに割れた漢字を直す処理の読みの索引を、辞書の語から作った時間（採点できないときは作らないので 0）
+    pub split_kanji_index_ms: f64,
 }
 
 /// 校閲の本体。
@@ -121,10 +96,45 @@ impl Analyzer for SudachiAnalyzer {
 /// 取り消しは `Arc<AtomicBool>` を共有し、別のスレッドから `store(true)` する（語・行・トークンごとに確かめる）。
 pub struct Proofreader {
     /// 段階2 は、段階1 だけの設定なら `None`
-    pipeline: Pipeline<ZenzModel, SudachiAnalyzer, QModel>,
+    pipeline: Pipeline<ZenzModel, Arc<SudachiReading>, QModel>,
     load_timings: LoadTimings,
     /// 採点（判定役と、段階2 の変更を採点で戻す処理が使う）の、読み込んだときの状態（段階2 がなければ `NotLoaded`）
     judge: JudgeStatus,
+    /// 1字ずつに割れた漢字を直す処理の読みの索引を、読み込んだときに作れたか
+    split_index: SplitKanjiIndexStatus,
+}
+
+/// 1字ずつに割れた漢字を直す処理の読みの索引を、辞書のすべての語から作る（release で約 0.8 秒）。
+/// 作れなかったときは理由の種類だけを返す（辞書のエラーの文は、辞書の中身を含みうるので持たない）。
+fn build_split_kanji_index(reading: &SudachiReading) -> Result<KanjiReadingIndex, IndexFailure> {
+    let mut builder = KanjiReadingIndexBuilder::new();
+    reading
+        .for_each_entry(|surface, form| builder.add(surface, form))
+        .map_err(|_| IndexFailure::EntriesUnreadable)?;
+    Ok(builder.build()?)
+}
+
+/// 採点できるときだけ索引を作る（その処理は採点を使うので）。作れなくても読み込みは失敗させず、処理を通さない
+/// （状態は `Failed` と理由の種類。理由の文は辞書の中身を含みうるので残さない）。返すのは (索引, 状態, かかった時間)。
+fn split_index_for(
+    judge: JudgeStatus,
+    reading: &SudachiReading,
+) -> (Option<KanjiReadingIndex>, SplitKanjiIndexStatus, f64) {
+    let started = Instant::now();
+    let (index, status) = match judge {
+        JudgeStatus::NotLoaded | JudgeStatus::Disabled(_) => (None, SplitKanjiIndexStatus::NotBuilt),
+        JudgeStatus::Ready => match build_split_kanji_index(reading) {
+            Ok(index) => {
+                let status = SplitKanjiIndexStatus::Built {
+                    words: index.word_count(),
+                    chars: index.char_count(),
+                };
+                (Some(index), status)
+            }
+            Err(failure) => (None, SplitKanjiIndexStatus::Failed(failure)),
+        },
+    };
+    (index, status, elapsed_ms(started))
 }
 
 fn elapsed_ms(started: Instant) -> f64 {
@@ -163,19 +173,23 @@ impl Proofreader {
         };
         let judge = q.as_ref().map_or(JudgeStatus::NotLoaded, QModel::judge_status);
         let q_ms = elapsed_ms(started);
+        let (split_index, split_status, split_kanji_index_ms) = split_index_for(judge, &reading);
+        let mut pipeline = Pipeline::new(zenz, reading, q, config.stage1);
+        pipeline.set_romaji_settings(config.romaji);
+        pipeline.set_kana_style_settings(config.kana_style);
+        if let Some(index) = split_index {
+            pipeline.set_split_kanji_index(index);
+        }
         let mut proofreader = Self {
-            pipeline: {
-                let mut pipeline = Pipeline::new(zenz, SudachiAnalyzer(reading), q, config.stage1);
-                pipeline.set_romaji_settings(config.romaji);
-                pipeline.set_kana_style_settings(config.kana_style);
-                pipeline
-            },
+            pipeline,
             load_timings: LoadTimings {
                 zenz_ms,
                 q_ms,
+                split_kanji_index_ms,
                 ..LoadTimings::default()
             },
             judge,
+            split_index: split_status,
         };
         let started = Instant::now();
         proofreader.warm_up()?;
@@ -206,6 +220,11 @@ impl Proofreader {
     /// `Disabled` なら判定役も採点で戻す処理も通さない（段階2 は動く）。
     pub fn romaji_judge(&self) -> JudgeStatus {
         self.judge
+    }
+
+    /// 1字ずつに割れた漢字を直す処理の読みの索引を、読み込んだときに作れたか（`Built` でなければ、その処理は通さない）。
+    pub fn split_kanji_index(&self) -> SplitKanjiIndexStatus {
+        self.split_index
     }
 
     /// 段階2（方式Q）を読み込んであるか。

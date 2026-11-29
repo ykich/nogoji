@@ -54,11 +54,13 @@ pub(super) fn load_backend(spec: &LoadSpec) -> Result<Backend, String> {
         Ok(proofreader) => {
             let timings = proofreader.load_timings();
             log::line(&format!(
-                "engine: models ready load_ms={} dictionary_ms={:.0} zenz_ms={:.0} q_ms={:.0} warmup_ms={:.0} stage2_enabled={} romaji={} romaji_judge={} strength={} stage1_threshold={}",
+                "engine: models ready load_ms={} dictionary_ms={:.0} zenz_ms={:.0} q_ms={:.0} split_kanji_index={} split_kanji_index_ms={:.0} warmup_ms={:.0} stage2_enabled={} romaji={} romaji_judge={} strength={} stage1_threshold={}",
                 started.elapsed().as_millis(),
                 timings.dictionary_ms,
                 timings.zenz_ms,
                 timings.q_ms,
+                proofreader.split_kanji_index().as_str(),
+                timings.split_kanji_index_ms,
                 timings.warmup_ms,
                 models.stage2_enabled,
                 proofreader.romaji_settings().enabled,

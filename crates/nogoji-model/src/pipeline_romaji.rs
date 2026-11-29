@@ -16,8 +16,17 @@ use crate::romaji_full::{
     DEFAULT_THRESHOLD,
 };
 use crate::span_map::{map_spans, Replacement};
-use crate::stage1::{run_stage1_with_settings, Analyzer, KanaKanjiModel, Stage1Output, Stage1Settings};
+use crate::split_kanji::{run_split_kanji, KanjiReadingIndex, SplitKanjiOutput};
+use crate::stage1::{run_stage1_locked, Analyzer, KanaKanjiModel, Stage1Output, Stage1Settings};
 use crate::Timings;
+
+/// 段階2 のモデルの採点と、1字ずつに割れた漢字を直す処理の読みの索引（どちらも、なければ `None`）。
+#[derive(Default)]
+pub(crate) struct Scoring<'a> {
+    /// 判定役と、1字ずつに割れた漢字を直す処理が使う
+    pub scorer: Option<&'a mut dyn LineScorer>,
+    pub split_index: Option<&'a KanjiReadingIndex>,
+}
 
 /// 2つのローマ字の段階の設定と、全文ローマ字の段階に渡す利用者の語。
 #[derive(Clone, Copy, Default)]
@@ -40,6 +49,8 @@ pub(crate) struct FirstStages {
     pub judge_failed: bool,
     /// romaji 段階の出力（通さなかったときは `None`）
     pub fixed: Option<RomajiOutput>,
+    /// 1字ずつに割れた漢字を直す処理の結果（置き換えは `stage1.edits` にも入る）
+    pub split_kanji: SplitKanjiOutput,
     pub timings: Timings,
 }
 
@@ -123,22 +134,28 @@ fn judge_stage(
     })
 }
 
-/// 全文ローマ字の段階（→ 判定役）→ 段階1 → romaji 段階の順に通し、それぞれの時間を測る。
-/// 2つのローマ字の段階は、設定でオンのときだけ通す（オフなら段階1 は入力をそのまま受け取る）。
+/// 全文ローマ字の段階（→ 判定役）→ 段階1（1字ずつに割れた漢字を直す処理 → ほかの確認）→ romaji 段階の順に通し、
+/// それぞれの時間を測る。2つのローマ字の段階は、設定でオンのときだけ通す（オフなら段階1 は入力をそのまま受け取る）。
 /// 全文ローマ字の段階を先にするのは、段階1 と後の段階が、ローマ字のままでなく日本語を受け取るため。
-/// 判定役は `scorer`（段階2 のモデルの採点）があるときだけ通す。
+/// 判定役は `scoring.scorer`（段階2 のモデルの採点）があるときだけ通す。1字ずつに割れた漢字を直す処理は、
+/// 採点と読みの索引の両方があるときだけ通す（`timings.split_kanji_ms`。`stage1_ms` には含めない）。
 pub(crate) fn first_stages<M: KanaKanjiModel, A: Analyzer>(
     zenz: &mut M,
     analyzer: &A,
     text: &str,
     settings: &Stage1Settings,
     romaji: RomajiInputs,
-    scorer: Option<&mut dyn LineScorer>,
+    scoring: Scoring,
     cancel: &AtomicBool,
 ) -> Result<FirstStages, ProofreadError> {
+    let Scoring {
+        mut scorer,
+        split_index,
+    } = scoring;
     let mut timings = Timings::default();
     let full = if romaji.settings.enabled {
-        full_stage(zenz, analyzer, text, (romaji.user_words, scorer), cancel, &mut timings)?
+        let inputs = (romaji.user_words, reborrow(&mut scorer));
+        full_stage(zenz, analyzer, text, inputs, cancel, &mut timings)?
     } else {
         FullStage::default()
     };
@@ -149,9 +166,8 @@ pub(crate) fn first_stages<M: KanaKanjiModel, A: Analyzer>(
         judge_failed,
     } = full;
     let stage1_input = full.as_ref().map_or(text, |f| f.text.as_str());
-    let started = Instant::now();
-    let stage1 = run_stage1_with_settings(zenz, analyzer, stage1_input, settings, cancel)?;
-    timings.stage1_ms = elapsed_ms(started);
+    let inputs = (scorer, split_index);
+    let (split_kanji, stage1) = stage1_step(zenz, analyzer, stage1_input, settings, inputs, cancel, &mut timings)?;
     let fixed = if romaji.settings.enabled {
         let started = Instant::now();
         let fixed = run_romaji(zenz, analyzer, &stage1.text, ROMAJI_THRESHOLD, cancel)?;
@@ -167,8 +183,54 @@ pub(crate) fn first_stages<M: KanaKanjiModel, A: Analyzer>(
         full_error,
         judge_failed,
         fixed,
+        split_kanji,
         timings,
     })
+}
+
+/// 段階1: 1字ずつに割れた漢字を直す処理（`split_kanji_step`）→ ほかの確認（その置き換えを動かさない）。
+/// 時間は `split_kanji_ms` と `stage1_ms` に分けて入れる。
+fn stage1_step<M: KanaKanjiModel, A: Analyzer>(
+    zenz: &mut M,
+    analyzer: &A,
+    text: &str,
+    settings: &Stage1Settings,
+    inputs: (Option<&mut dyn LineScorer>, Option<&KanjiReadingIndex>),
+    cancel: &AtomicBool,
+    timings: &mut Timings,
+) -> Result<(SplitKanjiOutput, Stage1Output), ProofreadError> {
+    let split_kanji = split_kanji_step(zenz, analyzer, text, inputs, cancel, timings)?;
+    let started = Instant::now();
+    let locked = split_kanji.edits.clone();
+    let stage1 = run_stage1_locked(zenz, analyzer, text, settings, locked, cancel)?;
+    timings.stage1_ms = elapsed_ms(started);
+    Ok((split_kanji, stage1))
+}
+
+/// 採点を、もう一度使えるように短い間だけ借りる。
+fn reborrow<'s>(scorer: &'s mut Option<&mut dyn LineScorer>) -> Option<&'s mut dyn LineScorer> {
+    match scorer {
+        Some(scorer) => Some(&mut **scorer),
+        None => None,
+    }
+}
+
+/// 1字ずつに割れた漢字を直す処理（段階1 の最初）。採点か読みの索引がなければ通さない（`unavailable`）。
+fn split_kanji_step<M: KanaKanjiModel, A: Analyzer>(
+    zenz: &mut M,
+    analyzer: &A,
+    text: &str,
+    inputs: (Option<&mut dyn LineScorer>, Option<&KanjiReadingIndex>),
+    cancel: &AtomicBool,
+    timings: &mut Timings,
+) -> Result<SplitKanjiOutput, ProofreadError> {
+    let (Some(scorer), Some(index)) = inputs else {
+        return Ok(SplitKanjiOutput::unavailable());
+    };
+    let started = Instant::now();
+    let output = run_split_kanji(zenz, analyzer, index, scorer, text, cancel)?;
+    timings.split_kanji_ms = Some(elapsed_ms(started));
+    Ok(output)
 }
 
 /// 段階2 から守る範囲（位置は段階2 に渡した文の文字の番号）: romaji 段階が直した窓と、全文ローマ字の段階が

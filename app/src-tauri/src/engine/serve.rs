@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use nogoji_model::kana_style::{KanaStyleOutput, KanaStyleSettings};
 use nogoji_model::score_gate::ScoreGateStats;
+use nogoji_model::split_kanji::SplitKanjiStats;
 use nogoji_model::{ProofreadError, ProofreadResult, Proofreader, SkipReason};
 
 use super::{Backend, Engine, Job, JobError, JobEvent, Proofread, MESSAGE_FAILED};
@@ -190,6 +191,34 @@ fn score_gate_fields(stats: Option<ScoreGateStats>, ms: Option<f64>) -> String {
     )
 }
 
+/// The first stage-1 pass (nogoji-model `split_kanji`, Rust only): its time
+/// and counts, never text. `split_kanji_ms=-` with `sk_unavailable=1` when it
+/// did not run (no stage-2 scorer or no reading index).
+fn split_kanji_fields(stats: &SplitKanjiStats, ms: Option<f64>) -> String {
+    let ms = ms.map_or_else(|| "-".to_owned(), |ms| format!("{ms:.0}"));
+    format!(
+        "split_kanji_ms={ms} sk_unavailable={} sk_spans={} sk_skipped={} sk_no_readings={} sk_conversions={} sk_candidates={} sk_replaced={} sk_unjudged={} sk_unscorable_lines={} sk_unscorable_candidates={} sk_overflows={} sk_failed={} sk_search_capped={} sk_capped_readings={} sk_score_calls={} sk_prompt_failures={} sk_scoring_stopped={} sk_budget_exhausted={}",
+        stats.unavailable,
+        stats.spans,
+        stats.skipped_spans,
+        stats.spans_without_readings,
+        stats.conversions,
+        stats.candidates,
+        stats.replaced,
+        stats.unjudged_spans,
+        stats.unscorable_lines,
+        stats.unscorable_candidates,
+        stats.conversion_overflows,
+        stats.failed_scores,
+        stats.reading_search_capped,
+        stats.capped_readings,
+        stats.score_calls,
+        stats.prompt_failures,
+        stats.scoring_stopped,
+        stats.reading_budget_exhausted,
+    )
+}
+
 /// The last step (nogoji-model `kana_style`, Rust only): its time and the
 /// number of words rewritten, never the words. `kana_style_ms=-` when it did
 /// not run (turned off in the settings).
@@ -211,11 +240,12 @@ fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
         .as_ref()
         .map_or((0, 0), |romaji| (romaji.edits.len(), romaji.skipped_spans));
     log::line(&format!(
-        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
+        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} {} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
         char_count(text),
         char_count(&result.final_text),
         result.stage2_ran(),
         timings.stage1_ms,
+        split_kanji_fields(&result.split_kanji.stats, timings.split_kanji_ms),
         timings.stage2_ms,
         timings.filter_ms,
         score_gate_fields(result.score_gate, timings.score_gate_ms),
@@ -266,6 +296,34 @@ mod tests {
             score_gate_fields(None, None),
             "score_gate_ms=- gate_lines_scored=0 gate_lines_unscored=0 gate_failed=0 gate_lines_reverted=0"
         );
+    }
+
+    #[test]
+    fn the_split_kanji_pass_logs_counts_and_time_only() {
+        let stats = SplitKanjiStats {
+            spans: 3,
+            skipped_spans: 1,
+            spans_without_readings: 1,
+            conversions: 9,
+            candidates: 4,
+            replaced: 1,
+            unjudged_spans: 1,
+            unscorable_lines: 1,
+            failed_scores: 2,
+            score_calls: 6,
+            ..SplitKanjiStats::default()
+        };
+        assert_eq!(
+            split_kanji_fields(&stats, Some(41.6)),
+            "split_kanji_ms=42 sk_unavailable=0 sk_spans=3 sk_skipped=1 sk_no_readings=1 sk_conversions=9 sk_candidates=4 sk_replaced=1 sk_unjudged=1 sk_unscorable_lines=1 sk_unscorable_candidates=0 sk_overflows=0 sk_failed=2 sk_search_capped=0 sk_capped_readings=0 sk_score_calls=6 sk_prompt_failures=0 sk_scoring_stopped=0 sk_budget_exhausted=0"
+        );
+        // Not run (no stage-2 scorer or no reading index).
+        let unavailable = SplitKanjiStats {
+            unavailable: 1,
+            ..SplitKanjiStats::default()
+        };
+        assert!(split_kanji_fields(&unavailable, None)
+            .starts_with("split_kanji_ms=- sk_unavailable=1 sk_spans=0"));
     }
 
     #[test]

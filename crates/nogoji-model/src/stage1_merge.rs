@@ -81,6 +81,14 @@ fn span_of(edit: &Edit) -> Span {
     Span::new(edit.start, edit.end)
 }
 
+/// ほかの確認が変えた範囲: 残した置き換え `kept` と、先に決めた置き換え `locked` の範囲。
+pub(crate) fn changed_spans(kept: &ScoredEdits, locked: &[Span]) -> Vec<Span> {
+    kept.iter()
+        .map(|(edit, _)| span_of(edit))
+        .chain(locked.iter().copied())
+        .collect()
+}
+
 /// 余裕の大きい順に並んだ、まとめた語の置き換え `merged`（2語の組と3語の並び）を1つずつ `kept` に足していき、
 /// すでに残したものに重ならず、足しても文全体の読みが変わらないものだけを残す。
 ///
@@ -92,11 +100,13 @@ pub(crate) fn add_preserving_reading<A: Analyzer>(
     kept: ScoredEdits,
     merged: ScoredEdits,
     normalize: fn(&str) -> String,
+    locked: &[Span],
 ) -> Result<ScoredEdits, ProofreadError> {
     let original_reading = normalize(context.original_reading);
     let mut chosen = kept;
     for candidate in merged {
-        let spans: Vec<Span> = chosen.iter().map(|(edit, _)| span_of(edit)).collect();
+        // 先に決めた置き換え `locked` にも重ねない（対象を選ぶときにも外しているが、置き換えの範囲でも確かめる）
+        let spans = changed_spans(&chosen, locked);
         if overlaps_any(span_of(&candidate.0), &spans) {
             continue;
         }
@@ -116,7 +126,7 @@ pub(crate) fn add_preserving_reading<A: Analyzer>(
 ///
 /// 採用の決まりは語ごとの確認と同じ（語単位と文単位の余裕の小さいほうが `threshold` 以上・文全体の読みが変わらない・
 /// 固有名詞を含まない）。足した後も文全体の読みが変わらないものだけを残す。返す2つ目は、まとめた語の記録
-/// （2語の組を位置の順に並べた後に、3語の並びを位置の順に並べる）。
+/// （2語の組を位置の順に並べた後に、3語の並びを位置の順に並べる）。`locked`（先に決めた置き換え）に重なるものも確かめない。
 pub(crate) fn add_merged_edits<M: KanaKanjiModel, A: Analyzer>(
     model: &mut M,
     analyzer: &A,
@@ -124,8 +134,9 @@ pub(crate) fn add_merged_edits<M: KanaKanjiModel, A: Analyzer>(
     threshold: f64,
     cancel: &AtomicBool,
     kept: ScoredEdits,
+    locked: &[Span],
 ) -> Result<(ScoredEdits, Vec<Candidate>), ProofreadError> {
-    let changed: Vec<Span> = kept.iter().map(|(edit, _)| Span::new(edit.start, edit.end)).collect();
+    let changed = changed_spans(&kept, locked);
     let mut candidates = Vec::new();
     for word in merge_targets(context.text, context.morphemes, &changed) {
         check_cancel(cancel)?;
@@ -133,7 +144,7 @@ pub(crate) fn add_merged_edits<M: KanaKanjiModel, A: Analyzer>(
         candidates.push(record);
     }
     let merged = select_edits(&candidates, threshold);
-    let all = add_preserving_reading(analyzer, context, kept, merged, KANJI_SWAP_RULES.normalize)?;
+    let all = add_preserving_reading(analyzer, context, kept, merged, KANJI_SWAP_RULES.normalize, locked)?;
     Ok((all, candidates))
 }
 

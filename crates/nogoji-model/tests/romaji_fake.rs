@@ -71,6 +71,11 @@ impl KanaKanjiModel for FakeModel {
 struct FakeAnalyzer;
 
 impl Analyzer for FakeAnalyzer {
+    /// この偽の解析器に、辞書にない語はない。
+    fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
+        Ok(self.tokenize(text)?.into_iter().map(|m| (m, false)).collect())
+    }
+
     fn tokenize(&self, text: &str) -> Result<Vec<Morpheme>, ReadingError> {
         let chars: Vec<char> = text.chars().collect();
         let mut morphemes = Vec::new();
@@ -360,6 +365,11 @@ struct DictAnalyzer {
 }
 
 impl Analyzer for DictAnalyzer {
+    /// この偽の解析器に、辞書にない語はない。
+    fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
+        Ok(self.tokenize(text)?.into_iter().map(|m| (m, false)).collect())
+    }
+
     fn tokenize(&self, text: &str) -> Result<Vec<Morpheme>, ReadingError> {
         let mut morphemes = FakeAnalyzer.tokenize(text)?;
         for morpheme in &mut morphemes {
