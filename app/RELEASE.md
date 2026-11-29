@@ -56,7 +56,7 @@ tools/release_build.sh
 | 場所 | 中身 |
 | --- | --- |
 | `macos/nogoji.app` | 署名済みのアプリ |
-| `dmg/nogoji_0.1.1_aarch64.dmg` | 配布用の dmg |
+| `dmg/nogoji_0.2.0_aarch64.dmg` | 配布用の dmg |
 | `dmg/SHA256SUMS.txt` | dmg のハッシュ。利用者が改ざんを確かめるのに使う |
 
 スクリプトは次の順に確認し、1つでも失敗すると止まります。
