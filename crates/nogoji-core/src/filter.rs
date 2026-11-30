@@ -54,6 +54,11 @@ pub enum RevertReason {
     /// Python に対応するものはない。この crate の絞り込み（`filter_edits` / `final_output`）は使わない。
     /// nogoji-model が後から戻すときの理由
     LowScoreGain,
+    /// 段階2 の1つの書き換えを差分が2か所に割り、片方が字数の上限（`TooLarge`）か漢字を足す変更（`KanjiAdded`）で
+    /// 戻ったときに、同じ行ですぐ隣（間が1字以内）に残っていた仮名だけの変更（nogoji-model の `orphan_half`）。
+    /// Python に対応するものはない。この crate の絞り込み（`filter_edits` / `final_output`）は使わない。
+    /// nogoji-model が後から戻すときの理由
+    PartnerReverted,
 }
 
 impl RevertReason {
@@ -70,6 +75,7 @@ impl RevertReason {
             RevertReason::KanjiDeleted => "kanji_deleted",
             RevertReason::KanjiAdded => "kanji_added",
             RevertReason::LowScoreGain => "low_score_gain",
+            RevertReason::PartnerReverted => "partner_reverted",
         }
     }
 }

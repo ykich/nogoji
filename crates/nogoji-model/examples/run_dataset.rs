@@ -156,7 +156,7 @@ fn raw_row(
 
 /// Python の q_infer の絞り込んだ行と同じ形（`output` は Python の final_output の文）。`final_text` はアプリに見せる文。
 /// アプリと同じ `finish_stage2()`（`pipeline::finish_scored`）を通す。漢字を足す変更を戻す処理（`kanji_addition`）、
-/// 漢字の削除を戻す処理（`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は Rust だけなので、`output` はその分だけ Python と違うことがある。
+/// 半分だけ残った書き換えのもう半分を戻す処理（`orphan_half`）、漢字の削除を戻す処理（`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は Rust だけなので、`output` はその分だけ Python と違うことがある。
 fn filtered_row(proofreader: &mut Proofreader, raw: &Value, stage1_text: &str) -> Result<Value, BoxError> {
     let mut row = as_object(raw);
     if row.contains_key("error") {
@@ -186,10 +186,11 @@ struct Outputs {
 
 /// `proofread()` の結果の行。`output` はアプリに見せる文（`final_text`）。
 /// `outcome_text` は Python の filtered と同じ文（段階2 があるとき）。ただし、漢字を足す変更を戻す処理（`kanji_addition`）、
-/// 漢字の隣から漢字を消しただけの変更を戻す処理（`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は
+/// 半分だけ残った書き換えのもう半分を戻す処理（`orphan_half`）、漢字の隣から漢字を消しただけの変更を戻す処理
+/// （`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は
 /// Rust だけなので、その分は Python と違うことがある。
 /// `stage2_reverted` の `reason` で、どの処理が戻したかがわかる（`kanji_added` が漢字を足す変更を戻したもの、
-/// `low_score_gain` が採点で戻したもの）。
+/// `partner_reverted` が半分だけ残った書き換えのもう半分を戻したもの、`low_score_gain` が採点で戻したもの）。
 /// `output` は最後にひらがなにする処理（`kana_style`。Rust だけ。既定で通す）の後の文。ひらがなにした箇所は `kana_style_edits`。
 /// `split_kanji` は段階1 の最初の、1字ずつに割れた漢字を直す処理（Rust だけ）の置き換え（`edits`）と数（`stats`）。
 fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, latency_ms: u64) -> Value {

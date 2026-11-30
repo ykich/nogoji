@@ -214,7 +214,12 @@ fn known_limit_a_pair_whose_kanji_half_was_reverted_by_the_romaji_window_is_half
 #[test]
 fn known_limit_a_move_across_lines_is_half_applied() {
     // わかっていて残している限界（あとで直す）: 組は同じ行の中だけで探す。2行にまたがる移動は、漢字を足す半分（1行目の
-    // 「山」）だけが戻り、2行目の削除の半分（山）は残る
-    let (_, final_text) = finish("海と\n山へ", "山と\n海へ").expect("絞り込み");
-    assert_eq!(final_text, "海\nへ");
+    // 挿入「山と」）だけが戻り、2行目の削除の半分（山）は残る。1行目の「と」の削除は、戻った挿入のすぐ隣の仮名だけの
+    // 変更なので、半分だけ残った書き換えのもう半分として戻る（`orphan_half`。理由は `PartnerReverted`）
+    let (outcome, final_text) = finish("海と\n山へ", "山と\n海へ").expect("絞り込み");
+    assert_eq!(final_text, "海と\nへ");
+    assert_eq!(
+        reasons(&outcome.reverted),
+        vec![RevertReason::KanjiAdded, RevertReason::PartnerReverted]
+    );
 }

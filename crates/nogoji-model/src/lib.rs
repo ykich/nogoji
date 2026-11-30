@@ -18,6 +18,7 @@ pub mod kana_style;
 pub(crate) mod kanji_addition;
 pub(crate) mod kanji_deletion;
 pub mod logprob;
+pub(crate) mod orphan_half;
 pub mod pipeline;
 mod pipeline_romaji;
 pub mod q_format;
