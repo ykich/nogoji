@@ -638,6 +638,7 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
     }
 
     /// 全文ローマ字の段階だけ（段階1 も romaji 段階も通さない。Python の試作との突き合わせ用）。今の利用者の語を使う。
+    /// 母音のひらがなの直前にある 1 字だけの `n`（「nえ」など）は、この段階では直さない（romaji 段階が「ん」と「ね」などを比べる）。
     pub fn romaji_full(
         &mut self,
         text: &str,

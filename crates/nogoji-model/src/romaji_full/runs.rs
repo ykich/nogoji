@@ -18,6 +18,7 @@
 //! - 語の中の "." は、両側が長いローマ字の語なら文の区切りとして語を分ける（`sentence_dots`）
 //! - 半角空白1つで区切られた並びは、まとめて1つの並びにする
 //! - URL・コードの中は対象外（`nogoji_core::protected_spans`）
+//! - 母音の平仮名の直前の、1字だけの語の n（nえ）は並びにしない（Rust だけ。`is_lone_n_before_vowel_kana`。romaji 段階に任せる）
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -33,11 +34,14 @@ use super::segment::ExtraWord;
 use super::splits::inner_particle_spans;
 use super::tails::{Context, SpellingIndex};
 use super::user_tables::{user_name_split_with, UserNameIndex};
+use crate::romaji::kana::VOWEL_KANA;
 
 const IDENTIFIER_SYMBOLS: &str = "_./:@#$%&=+\\~-'";
 /// アクセント付きの英字（naïve、señor）の範囲 À-ɏ
 const LATIN_EXTENDED: (char, char) = ('\u{c0}', '\u{24f}');
 const TRAILING_PERIOD: char = '.';
+/// 母音の平仮名の直前で、1字だけの並びなら romaji 段階に任せる字（`is_lone_n_before_vowel_kana`）
+const LONE_N: char = 'n';
 const MIN_CAPS_WORD_CHARS: usize = 2;
 pub const MIN_SPELLING_CHARS: usize = 3;
 const MIN_PIECE_CHARS: usize = 2;
@@ -211,7 +215,27 @@ pub fn find_run_spans_and_respellings_with(
             words.extend(parts.into_iter().map(|p| span(base + p.start, base + p.end, p.kind)));
         }
     }
-    Ok((merge_spaced(chars, words), respellings))
+    let runs = merge_spaced(chars, words)
+        .into_iter()
+        .filter(|run| !is_lone_n_before_vowel_kana(chars, run))
+        .collect();
+    Ok((runs, respellings))
+}
+
+/// 母音の平仮名の直前の、1字だけの語の n（「nえ」「問題nいです」）。Rust だけ（Python は「ん」と読む並びにする）。
+///
+/// この n は「ん」とも、右の母音と合わせた「ね」「な」の子音（子音だけ先に確定して母音が抜けた形）とも読める。
+/// この段階は並びだけを見て「ん」と読むので並びにせず、右の仮名と合わせて「ん」と「ね」などを点数で比べる
+/// romaji 段階（`romaji::vowel_rest` の母音を足す読み方）に任せる。
+///
+/// 見るのは、n だけで1つの語のとき（直前が語の字でない）だけ。語の続き（利用者の語・名前のあとの n）は今までどおり。
+/// 全角の ｎ は、この段階の語の字ではないので、もとから並びにならない（romaji 段階が半角にして見る）。
+fn is_lone_n_before_vowel_kana(chars: &[char], run: &RunSpan) -> bool {
+    let whole_token = run.start == 0 || !is_token_char(chars[run.start - 1]);
+    run.end == run.start + 1
+        && chars[run.start] == LONE_N
+        && whole_token
+        && chars.get(run.end).is_some_and(|ch| VOWEL_KANA.contains(*ch))
 }
 
 /// 語の頭の名前のあとの続きの切れ目。利用者の語を先に見て、なければ表の記号の名前・ファイル名などを見る。
@@ -499,4 +523,47 @@ fn english_at(token: &[char], position: usize, spellings: &Spellings) -> Option<
             .take_while(|ch| ch.is_ascii_uppercase())
             .count();
     (end - position >= MIN_CAPS_WORD_CHARS).then_some((position, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runs_of(text: &str) -> Vec<Span> {
+        let chars: Vec<char> = text.chars().collect();
+        find_runs(&chars, &Spellings::new(), None).expect("並び")
+    }
+
+    #[test]
+    fn a_lone_n_before_a_vowel_kana_is_left_to_the_romaji_stage() {
+        // 「nえ」の n は「ん」とも「ね」の子音とも読める。右の母音と合わせて比べる romaji 段階に任せる
+        assert!(runs_of("nえ、駅前に").is_empty());
+        assert!(runs_of("問題nいです").is_empty());
+        // 子音の前の n、2字以上の並びは今までどおり
+        assert_eq!(runs_of("nかな"), vec![Span::new(0, 1)]);
+        assert_eq!(runs_of("zenzenいい"), vec![Span::new(0, 6)]);
+    }
+
+    #[test]
+    fn only_a_whole_token_n_directly_before_a_vowel_kana_is_left() {
+        // 空白をはさむと、母音の仮名の直前ではないので今までどおり並び
+        assert_eq!(runs_of("n えき"), vec![Span::new(0, 1)]);
+        // 全角の ｎ は、もとからこの段階の並びにならない
+        assert!(runs_of("ｎえ、").is_empty());
+        let chars: Vec<char> = "Slacknいれて".chars().collect();
+        let continuation = RunSpan {
+            start: 5,
+            end: 6,
+            kind: RunKind::Romaji,
+        };
+        // 語の続きの n（利用者の語・名前のあとの続き）は任せない。同梱の表ではこの形の並びはできないが、規則として固定する
+        assert!(!is_lone_n_before_vowel_kana(&chars, &continuation));
+        let chars: Vec<char> = "了解。nえ".chars().collect();
+        let whole = RunSpan {
+            start: 3,
+            end: 4,
+            kind: RunKind::Romaji,
+        };
+        assert!(is_lone_n_before_vowel_kana(&chars, &whole));
+    }
 }

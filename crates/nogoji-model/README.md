@@ -115,6 +115,14 @@ let now = proofreader.stage1_settings().threshold();
 ローマ字入力の打ち間違いで日本語に残った英字（「さmくて」「Drivenoフォルダ」）を、キー列に戻して直します。
 中身は Python の参照実装（`eval/nogoji_eval/romaji_candidates.py` と `romaji_fix.py`、コミット b9f04f8。7d23e07 に片仮名の規則を足したもの）と同じです。説明は `src/romaji/mod.rs` にあります。
 - 英字だった部分は、前後の文字種に合わせて書きます（`romaji::scripts::latin_scripts`。例: パソkン → パソコン、詳細はmール → メール と めール の両方を同じ費用で作って採点）。片仮名の語を読みに戻した候補は、仮名漢字変換にかけず、片仮名で書き直します。
+- 子音だけ先に確定して母音が抜けた形（「kういう」→ こういう、「mう少し」→ もう少し、「nえ」→ ねえ）も直します。Rust だけの規則で、Python の参照実装にはありません。
+  英字の並びの右隣が母音で始まる平仮名の語なら、右隣を窓に入れず、英字の直後に母音を1つ足す読み方を作ります（費用 2。ほかの編集は加えない。`romaji::vowel_rest`）。
+  対象は、英字の並び＋母音が1つの仮名になる並び（k・sh・ky・n など）だけです。「gitあとで」「5kmある」「PDFおくって」「Zoomいける」には作りません（前からの読み方は今までどおり）。
+  英字の並びの直前が数字・英字（全角を含む）のときも作りません。数字のあとの単位・変数の名前（「3hあれば」「5mうしろ」「1tあたり」）は、この読み方の候補になりません。
+  限界: 数字のあとでない1字の英字（単位・変数の名前・記号のあとの1字）と、ファイル名の後ろの「sh」（「setup.shおわったら」）には候補ができ、採点（余裕 6）で落とします。
+  romaji_stray_dev の正しい文（数字＋単位の行は、数字のあとを作らない規則の前の測定でも余裕が負）で、いちばん大きい余裕は 3.18（setup.sh の sh）でした。
+  「nえ」の n は全文ローマ字の段階が先に「ん」にするので、母音の平仮名の直前の、1字だけの語の n は、全文ローマ字の段階では並びにせず、romaji 段階で「ん」と「ね」などを点数で比べます（`romaji_full::runs`）。
+  語の続きの n（利用者の語・名前のあとの n）は今までどおり全文ローマ字の段階が見ます。全角の ｎ は、もとから全文ローマ字の段階の並びにならず、romaji 段階が半角にして同じように比べます。
 
 - 既定で通します。`config.romaji = RomajiSettings { enabled: false }` か、読み込んだ後に
   `proofreader.set_romaji_settings(RomajiSettings { enabled: false })` で止めます。止めると、出力は今までと全く同じです（dev 504/504 で確認）。
@@ -379,6 +387,7 @@ let now = proofreader.stage1_settings().threshold();
 romaji 段階の、モデルを使わない部分（キーの表・仮名の変換・範囲・分け方・編集・候補の並び）は、
 `tests/romaji_golden.rs` が Python の参照実装の記録（`tests/fixtures/romaji_golden.json`）と並びまで比べます。
 記録は `tools/export_romaji_golden.py` が書き出します（b9f04f8 のコードを取り出して `NOGOJI_EVAL_DIR` で渡す）。
+Rust だけの規則で結果をわざと変えた窓（母音が抜けた形の「ここkあり。」）は、試験の中の一覧（`RUST_ONLY_WINDOWS`）に理由と Rust の候補を書いて確かめます。
 
 ```sh
 . "$HOME/.cargo/env"

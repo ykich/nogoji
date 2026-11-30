@@ -559,3 +559,21 @@ fn when_every_stage2_change_is_reverted_the_outcome_stays_filtered_and_equals_th
     assert_eq!(outcome.text, result.stage2_input());
     assert_eq!(result.final_text, TWO_WINDOWS_FIXED);
 }
+
+// --- 母音の仮名の直前の n は、全文ローマ字の段階でなく romaji 段階が決める ---------------------------------
+
+/// 流れ全体（全文ローマ字の段階 → 段階1 → romaji 段階 → 段階2）を通し、全文ローマ字の段階が n を並びにしないことと、
+/// romaji 段階の結果の文を返す。
+fn lone_n_result(liked: &'static str, text: &str) -> String {
+    let result = run_with_stage2_liking(&[liked], 30.0, text, |line| line.to_string());
+    let full = result.romaji_full.as_ref().expect("全文ローマ字の段階を通す");
+    assert!(full.records.is_empty(), "{text}: 全文ローマ字の段階が n を並びにした");
+    result.final_text
+}
+
+#[test]
+fn a_lone_n_before_a_vowel_kana_is_decided_by_the_romaji_stage() {
+    // 「nえ」は「ねえ」（母音を足す読み方）、「げnいん」は「げんいん」（打ったままの「ん」）。どちらも点数で決まる
+    assert_eq!(lone_n_result("ねえ", "nえ、駅前"), "ねえ、駅前");
+    assert_eq!(lone_n_result("げんいん", "げnいん"), "げんいん");
+}

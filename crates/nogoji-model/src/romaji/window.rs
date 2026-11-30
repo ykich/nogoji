@@ -8,6 +8,7 @@ use super::keyboard::adjacent_keys;
 use super::ordered::OrderedMap;
 use super::scripts::{latin_scripts, Script};
 use super::spans::{keys_to_kana, split_latin_run, to_ascii_letters};
+use super::vowel_rest::vowel_rest_layouts;
 use crate::zenz_text::to_katakana;
 use nogoji_core::{has_kanji, Span};
 
@@ -51,7 +52,7 @@ pub struct NeighbourOption {
 }
 
 impl NeighbourOption {
-    fn keep() -> Self {
+    pub(super) fn keep() -> Self {
         Self {
             keys: None,
             cost: 0.0,
@@ -213,7 +214,7 @@ fn window_keys(left_keys: &str, right_keys: &str, split: &(String, String, Strin
 }
 
 /// 1つの読み方。隣の語の仮名が、英字とつながって別の仮名に変わる読み方は成り立たないので `None`。
-fn make_layout(
+pub(super) fn make_layout(
     left: &NeighbourOption,
     right: &NeighbourOption,
     split: &(String, String, String),
@@ -301,6 +302,8 @@ pub fn layouts_for(chars: &[char], span: Span, left: Option<&Neighbour>, right: 
             }
         }
     }
+    // 子音だけ先に確定して母音が抜けた形（kういう）の読み方（Rust だけ。`vowel_rest`）
+    layouts.extend(vowel_rest_layouts(chars, span, &ascii_run, left, right, &scripts));
     layouts
 }
 

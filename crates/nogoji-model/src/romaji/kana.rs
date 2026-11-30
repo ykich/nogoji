@@ -9,6 +9,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 pub const VOWELS: &str = "aiueo";
+/// 母音の平仮名（`VOWELS` を打つ仮名）。子音だけ先に確定して母音が抜けた形（kういう の「う」）を見るのに使う
+pub const VOWEL_KANA: &str = "あいうえお";
 const LONG_VOWEL_KEY: &str = "-";
 const LONG_VOWEL_MARK: &str = "ー";
 const SOKUON: &str = "っ";

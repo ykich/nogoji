@@ -12,7 +12,8 @@ use nogoji_model::romaji::scripts::latin_scripts;
 use nogoji_model::romaji::select::select_for_scoring;
 use nogoji_model::romaji::spans::{find_latin_spans, is_romaji_word, split_latin_run, to_ascii_letters};
 use nogoji_model::romaji::window::{
-    edit_variants, gather_candidates, layouts_for, neighbour_options, protected_kana, Neighbour, DEFAULT_MAX_DISTANCE,
+    edit_variants, gather_candidates, layouts_for, neighbour_options, protected_kana, Layout, Neighbour,
+    DEFAULT_MAX_DISTANCE,
 };
 use serde_json::{json, Value};
 
@@ -114,6 +115,42 @@ fn option_records(n: Option<&Neighbour>) -> Value {
     )
 }
 
+/// Python の記録と、わざと結果を変えた窓（Rust だけの規則）。(文, Rust の候補で置き換えた文。候補の順)
+///
+/// - 「ここkあり。」: 子音だけ先に確定して母音が抜けた形（kういう 型）の読み方（`romaji::vowel_rest`）。
+///   Python は右隣の「あ」を窓に入れる読み方しか作らず、k + a が「か」になって成り立たないので候補 0。
+///   Rust は右隣を窓に入れず、k の直後に母音を1つ足す（費用 2）。k だけの読み方は英字が残るので候補にならない
+const RUST_ONLY_WINDOWS: [(&str, &[&str]); 1] = [(
+    "ここkあり。",
+    &[
+        "ここかあり。",
+        "ここきあり。",
+        "ここくあり。",
+        "ここけあり。",
+        "こここあり。",
+    ],
+)];
+
+/// わざと変えた窓なら、Python の記録が候補 0 のままか（記録が変わったら見直す）と、Rust の候補を確かめて true。
+fn check_rust_only_window(case: &Value, chars: &[char], layouts: &[Layout]) -> bool {
+    let Some((_, expected)) = RUST_ONLY_WINDOWS.iter().find(|(t, _)| *t == text(&case["text"])) else {
+        return false;
+    };
+    assert_eq!(case["layouts"], json!([]), "{}: Python の記録が変わった", case["text"]);
+    assert_eq!(
+        case["candidates"],
+        json!([]),
+        "{}: Python の記録が変わった",
+        case["text"]
+    );
+    let replaced: Vec<String> = gather_candidates(chars, layouts, DEFAULT_MAX_DISTANCE)
+        .iter()
+        .map(|c| c.replaced(chars))
+        .collect();
+    assert_eq!(replaced, *expected, "{}", case["text"]);
+    true
+}
+
 #[test]
 fn windows_layouts_and_candidates_match_python_in_order() {
     for case in golden()["windows"].as_array().expect("配列") {
@@ -128,6 +165,9 @@ fn windows_layouts_and_candidates_match_python_in_order() {
             case["neighbour_options"]
         );
         let layouts = layouts_for(&chars, span, left.as_ref(), right.as_ref());
+        if check_rust_only_window(case, &chars, &layouts) {
+            continue;
+        }
         let layout_records: Vec<Value> = layouts
             .iter()
             .map(|l| {
