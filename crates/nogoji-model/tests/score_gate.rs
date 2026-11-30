@@ -1,5 +1,5 @@
 //! 段階2 が書き換えた行のうち、段階2 のモデルの採点で上げ幅が小さい行を元に戻す（Rust だけの処理。Python に対応するものはない）。
-//! 段階の順（絞り込み → romaji の窓 → 漢字の削除 → 採点）と、アプリの経路（`Pipeline::proofread`）を偽物のモデルで確かめる。
+//! 段階の順（絞り込み → romaji の窓 → 漢字を足す変更 → 漢字の削除 → 採点）と、アプリの経路（`Pipeline::proofread`）を偽物のモデルで確かめる。
 //! 文はすべてこの試験のために作ったもの。
 
 mod common;
@@ -116,6 +116,26 @@ fn the_app_path_reverts_a_low_gain_stage2_edit_even_with_romaji_off() {
 }
 
 #[test]
+fn the_app_path_puts_back_kanji_that_stage2_added_before_the_gate() {
+    // アプリの経路（stage2_onward）でも、仮名を漢字にした変更は採点の前に戻る（採点したら失敗する）
+    let base = "金額であっているか";
+    let generator = ScoringGenerator {
+        inner: FakeGenerator::new(|line: &str| line.replace("であって", "で合って")),
+        scorer: TableScorer::new(&[]),
+    };
+    let mut pipeline = romaji_off(generator);
+    let result = pipeline.proofread(base, &never()).expect("校閲");
+    assert_eq!(
+        result.stage2.as_ref().map(|s| s.text.as_str()),
+        Some("金額で合っているか")
+    );
+    assert_eq!(result.final_text, base);
+    let reasons: Vec<RevertReason> = result.reverted().iter().map(|r| r.reason).collect();
+    assert_eq!(reasons, vec![RevertReason::KanjiAdded]);
+    assert_eq!(result.score_gate.map(|s| s.score_calls), Some(0));
+}
+
+#[test]
 fn the_app_path_keeps_a_high_gain_stage2_edit() {
     let fixed = "今日は晴れです。";
     let generator = ScoringGenerator {
@@ -167,22 +187,18 @@ fn finish_scored_without_a_scorer_is_the_same_as_finish_protecting() {
 }
 
 #[test]
-fn a_kanji_deletion_left_alone_after_the_gate_puts_back_its_kanji_insert_is_put_back() {
-    // 2行目の漢字を足す変更（新）があるので、1行目の漢字の削除（議）は戻らずに残る。採点で2行目を戻すと
-    // 削除だけが残るので、漢字の削除を戻す処理をもう一度通す（1行目は削除だけの行なので、元の行に戻る）
+fn a_kanji_insert_and_a_kanji_deletion_are_put_back_before_the_gate() {
+    // 2行目の漢字を足す変更（新）は、採点の前に KanjiAdded で戻る。すると1行目の漢字の削除（議）を守るものがないので、
+    // KanjiDeleted で戻る。残った変更はないので、採点は呼ばない（どの行も決めていないので、採点したら失敗する）
     let base = "会議室で使う。\n今日わ晴れ。";
     let stage2 = "会室で使う。\n今日わ新晴れ。";
-    let mut scorer = TableScorer::new(&[
-        ("会室で使う。", -10.0),
-        ("会議室で使う。", -20.0),
-        ("今日わ新晴れ。", -30.0),
-        ("今日わ晴れ。", -29.0),
-    ]);
+    let mut scorer = TableScorer::new(&[]);
     let finished = finish_scored(base, stage2, &[], Some(&mut scorer), &never()).expect("絞り込み");
     assert_eq!(finished.final_text, base);
     let reasons: Vec<RevertReason> = finished.outcome.reverted.iter().map(|r| r.reason).collect();
-    assert_eq!(reasons, vec![RevertReason::KanjiDeleted, RevertReason::LowScoreGain]);
+    assert_eq!(reasons, vec![RevertReason::KanjiDeleted, RevertReason::KanjiAdded]);
     assert!(finished.outcome.kept.is_empty());
+    assert_eq!(scorer.calls, 0);
 }
 
 #[test]
@@ -224,23 +240,24 @@ fn the_app_path_and_finish_stage2_give_the_same_outcome() {
 }
 
 #[test]
-fn a_lone_kanji_deletion_stays_while_a_kept_kanji_insert_on_another_line_protects_it() {
-    // 1行目: 漢字の削除だけ、2行目: 上げ幅の大きい漢字の挿入、3行目: 上げ幅の小さい仮名の変更。
-    // 3行目だけを戻す。2行目の漢字の挿入が残るので、もう一度通す漢字の削除の処理は何も戻さない
+fn the_gate_scores_only_the_line_left_after_the_kanji_steps() {
+    // 1行目: 漢字の削除だけ、2行目: 漢字の挿入、3行目: 上げ幅の小さい仮名の変更。
+    // 1行目と2行目は採点の前に戻る（KanjiDeleted・KanjiAdded）。採点するのは3行目だけで、3行目も戻る
     let base = "会議室で使う。\n今日わ晴れ。\n駅まで歩いて行く。";
     let stage2 = "会室で使う。\n今日わ新晴れ。\n駅まで歩きて行く。";
-    let mut scorer = TableScorer::new(&[
-        ("会室で使う。", -10.0),
-        ("会議室で使う。", -20.0),
-        ("今日わ新晴れ。", -10.0),
-        ("今日わ晴れ。", -20.0),
-        ("駅まで歩きて行く。", -30.0),
-        ("駅まで歩いて行く。", -29.0),
-    ]);
+    let mut scorer = TableScorer::new(&[("駅まで歩きて行く。", -30.0), ("駅まで歩いて行く。", -29.0)]);
     let finished = finish_scored(base, stage2, &[], Some(&mut scorer), &never()).expect("絞り込み");
-    assert_eq!(finished.final_text, "会室で使う。\n今日わ新晴れ。\n駅まで歩いて行く。");
+    assert_eq!(finished.final_text, base);
     let reasons: Vec<RevertReason> = finished.outcome.reverted.iter().map(|r| r.reason).collect();
-    assert_eq!(reasons, vec![RevertReason::LowScoreGain]);
+    assert_eq!(
+        reasons,
+        vec![
+            RevertReason::KanjiDeleted,
+            RevertReason::KanjiAdded,
+            RevertReason::LowScoreGain
+        ]
+    );
+    assert_eq!(scorer.calls, 2);
 }
 
 #[test]
@@ -261,19 +278,16 @@ fn an_insert_at_the_end_of_a_line_is_scored_on_that_line() {
 }
 
 #[test]
-fn the_kanji_deletion_rerun_can_leave_a_mixed_line() {
-    // わかっていて残している動き（README）: 2行目（漢字の挿入）を採点で戻すと、1行目の漢字の削除を守るものがなくなり、
-    // 漢字の削除の処理がそれだけを戻す。1行目の「わ→は」は残るので、1行目は元の行とも段階2 の行とも違う
+fn a_line_left_mixed_by_the_kanji_steps_is_scored_as_it_is() {
+    // わかっていて残している動き（README）: 1行目の漢字の削除（議）は戻り、「わ→は」は残るので、1行目は元の行とも
+    // 段階2 の行とも違う。採点はその行（「会議室は広い。」）で上げ幅を測る。2行目の漢字の挿入（新）は採点の前に戻る
     let base = "会議室わ広い。\n今日わ晴れ。";
     let stage2 = "会室は広い。\n今日わ新晴れ。";
-    let mut scorer = TableScorer::new(&[
-        ("会室は広い。", -10.0),
-        ("会議室わ広い。", -20.0),
-        ("今日わ新晴れ。", -30.0),
-        ("今日わ晴れ。", -29.0),
-    ]);
+    let mut scorer = TableScorer::new(&[("会議室は広い。", -10.0), ("会議室わ広い。", -20.0)]);
     let finished = finish_scored(base, stage2, &[], Some(&mut scorer), &never()).expect("絞り込み");
     assert_eq!(finished.final_text, "会議室は広い。\n今日わ晴れ。");
     let reasons: Vec<RevertReason> = finished.outcome.reverted.iter().map(|r| r.reason).collect();
-    assert_eq!(reasons, vec![RevertReason::KanjiDeleted, RevertReason::LowScoreGain]);
+    assert_eq!(reasons, vec![RevertReason::KanjiDeleted, RevertReason::KanjiAdded]);
+    // 採点するのは1行目の、全部当てた行と元の行だけ
+    assert_eq!(scorer.calls, 2);
 }

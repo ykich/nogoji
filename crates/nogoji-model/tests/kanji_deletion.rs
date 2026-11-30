@@ -55,30 +55,41 @@ fn a_repeated_two_kanji_word_is_put_back() {
     assert_eq!(outcome.reverted[0].reason, RevertReason::KanjiDeleted);
 }
 
-/// 段階2 の出力が、そのまま残る（字の差分が、入れ替えを挿入と削除に割ったもの）。
-fn kept_as_is(base: &str, stage2: &str) {
+/// 段階2 に渡した文に戻り、戻した理由が位置の順に `reasons` になる。
+fn back_to_base(base: &str, stage2: &str, reasons: &[RevertReason]) {
     let (outcome, final_text) = finish(base, stage2).expect("絞り込み");
-    assert_eq!(final_text, stage2, "{base} → {stage2}");
-    assert!(
-        outcome.reverted.iter().all(|r| r.reason != RevertReason::KanjiDeleted),
-        "{base} → {stage2}"
+    assert_eq!(final_text, base, "{base} → {stage2}");
+    assert!(outcome.kept.is_empty(), "{base} → {stage2}");
+    let got: Vec<RevertReason> = outcome.reverted.iter().map(|r| r.reason).collect();
+    assert_eq!(got, reasons, "{base} → {stage2}");
+}
+
+/// 漢字の移動の2つの半分（漢字を足す変更と、その漢字を同じ行で消す変更）は、組で `KanjiAdded` として戻る。
+const MOVE: [RevertReason; 2] = [RevertReason::KanjiAdded, RevertReason::KanjiAdded];
+
+#[test]
+fn a_kanji_swap_split_into_an_insert_and_a_delete_puts_the_base_text_back() {
+    // 字の並べ替えは、差分では「漢字を足す変更」と「削除」の2か所になる。半分だけが残らず、元の文に戻る
+    back_to_base("来週の議会室を使う。", "来週の会議室を使う。", &MOVE);
+    back_to_base("会議室を使う。", "議会室を使う。", &MOVE);
+}
+
+#[test]
+fn a_kanji_replacement_split_into_a_delete_and_an_insert_puts_the_base_text_back() {
+    // 「会→事」の置き換えが、削除（会）と挿入（事）に割れたもの。消した字と足した字が違うので組にはならず、
+    // 挿入は KanjiAdded で、削除は漢字の削除（KanjiDeleted）で戻る
+    back_to_base(
+        "会議室を使う。",
+        "議事室を使う。",
+        &[RevertReason::KanjiDeleted, RevertReason::KanjiAdded],
     );
 }
 
 #[test]
-fn a_deletion_is_kept_when_another_kept_edit_adds_kanji() {
-    // 漢字を足す変更が残っていれば、どの削除も戻さない。字の並べ替え・入れ替えは、差分では「漢字を足す変更」と
-    // 「削除」の2か所になり、削除の半分だけを戻すと字が増える
-    kept_as_is("来週の議会室を使う。", "来週の会議室を使う。");
-    kept_as_is("会議室を使う。", "議会室を使う。");
-    kept_as_is("会議室を使う。", "議事室を使う。");
-}
-
-#[test]
-fn a_deletion_after_a_replacement_that_brings_the_kanji_is_kept() {
-    // 差分は「置き換え（わ→は会）・同じ（議）・削除（会）」になる。削除だけを戻すと字が増える
-    kept_as_is("今週わ議会が開く。", "今週は会議が開く。");
-    kept_as_is("来週お議会室を使う。", "来週を会議室を使う。");
+fn a_replacement_that_brings_the_kanji_is_put_back_with_its_deletion() {
+    // 差分は「置き換え（わ→は会）・同じ（議）・削除（会）」になる。置き換えは漢字を足すので、仮名の直し（わ→は）ごと戻る
+    back_to_base("今週わ議会が開く。", "今週は会議が開く。", &MOVE);
+    back_to_base("来週お議会室を使う。", "来週を会議室を使う。", &MOVE);
 }
 
 /// 段階2 の出力から、漢字の削除だけを戻した文になる。
@@ -109,19 +120,32 @@ fn a_deletion_at_the_end_of_the_text_is_reverted() {
 }
 
 #[test]
-fn a_kanji_insert_anywhere_in_the_text_protects_the_deletion() {
-    // 削除（議）と挿入（新）は2字離れているが、漢字を足す変更がある文では削除を戻さない
-    kept_as_is("会議室で使う。", "会室で新使う。");
+fn a_far_kanji_insert_is_put_back_and_no_longer_protects_the_deletion() {
+    // 削除（議）と挿入（新）は2字離れている。挿入は漢字を足すので戻り、削除も戻る
+    back_to_base(
+        "会議室で使う。",
+        "会室で新使う。",
+        &[RevertReason::KanjiDeleted, RevertReason::KanjiAdded],
+    );
 }
 
 #[test]
-fn a_move_of_kanji_split_into_a_far_insert_and_delete_is_kept() {
-    // 2字以上の漢字の移動は、差分では離れた「挿入」と「削除」になる。削除だけを戻すと字が増える
-    kept_as_is("資料会議の準備", "会議資料の準備");
-    kept_as_is("全部社員が", "社員全部が");
-    kept_as_is("会議来週の", "来週の会議");
-    kept_as_is("明日東京大阪へ", "明日大阪東京へ");
-    kept_as_is("会議室", "室会議");
+fn a_move_of_kanji_split_into_a_far_insert_and_delete_puts_the_base_text_back() {
+    // 2字以上の漢字の移動は、差分では離れた「挿入」と「削除」になる。両方が戻る
+    back_to_base("資料会議の準備", "会議資料の準備", &MOVE);
+    back_to_base("全部社員が", "社員全部が", &MOVE);
+    back_to_base("会議来週の", "来週の会議", &MOVE);
+    back_to_base("明日東京大阪へ", "明日大阪東京へ", &MOVE);
+    back_to_base("会議室", "室会議", &MOVE);
+}
+
+#[test]
+fn a_move_whose_deletion_half_merges_into_a_kanji_replacement_puts_the_base_text_back() {
+    // 削除の半分は絞り込みが戻す漢字→漢字の置き換え（Kanji）にまとまり、挿入の半分は漢字を足すので戻る
+    let (outcome, final_text) = finish("資料会議室", "会議資料部").expect("絞り込み");
+    assert_eq!(final_text, "資料会議室");
+    let reasons: Vec<RevertReason> = outcome.reverted.iter().map(|r| r.reason).collect();
+    assert_eq!(reasons, vec![RevertReason::KanjiAdded, RevertReason::Kanji]);
 }
 
 #[test]
@@ -172,4 +196,14 @@ fn a_romaji_window_touching_only_the_insert_half_puts_the_base_text_back() {
     let base = "来週の議会室を使う。";
     let (_, final_text) = finish_protecting(base, "来週の会議室を使う。", &[Span::new(2, 3)]).expect("絞り込み");
     assert_eq!(final_text, base);
+}
+
+#[test]
+fn a_romaji_window_touching_only_the_delete_half_puts_the_base_text_back() {
+    // 窓は削除（会）の半分だけに接する。削除は RomajiFixed で、挿入は漢字を足すので KanjiAdded で戻る
+    let base = "来週の議会室を使う。";
+    let (outcome, final_text) = finish_protecting(base, "来週の会議室を使う。", &[Span::new(5, 6)]).expect("絞り込み");
+    assert_eq!(final_text, base);
+    let reasons: Vec<RevertReason> = outcome.reverted.iter().map(|r| r.reason).collect();
+    assert_eq!(reasons, vec![RevertReason::KanjiAdded, RevertReason::RomajiFixed]);
 }

@@ -5,10 +5,9 @@
 //! 同じ1字が続いている（打ち間違いで2回打った。例: 「会議議室」→「会議室」）ときの削除は残す。
 //! 段階2 の残した変更のどれかが漢字を足す（挿入・置き換え。距離は問わない）ときは、どの削除も戻さない
 //! （漢字の入れ替え・移動を、差分が「漢字を足す変更」と「削除」に割ったもの。例: 「議会室」→「会議室」）。
+//! ただしパイプラインでは、この処理の前に漢字を足す変更を戻す（`kanji_addition`）ので、**この守りはパイプラインでは決して効かない**。
+//! 漢字の移動は、組の2つの半分を `kanji_addition` が戻す。守りは、この処理だけを呼んだときのために残す。
 //! 仮名だけを足す変更や、ほかの削除があっても、削除は戻す。
-//!
-//! 直していない限界: 漢字の移動の削除の半分が、絞り込みが戻す漢字→漢字の置き換え（`RevertReason::Kanji`）に
-//! まとまると、漢字を足す半分だけが残る（例: 「資料会議室」→「会議資料部」は「会議資料会議室」になる。Python と同じ）。
 
 use nogoji_core::{
     apply_edits, has_kanji, is_kanji, Edit, KeptEdit, RevertReason, RevertedChange, Stage2Outcome, Stage2Status,
@@ -56,13 +55,15 @@ fn reverted_change(edit: KeptEdit) -> RevertedChange {
 /// 残した変更のどれかが漢字を足す（置き換えに漢字がある）なら、どの削除も戻さない。漢字の入れ替えや移動
 /// （例: 「議会」→「会議」「資料会議」→「会議資料」）は、差分では漢字を足す変更と削除に割れ、二つは離れていることもある。
 /// そのときの削除は移動の半分なので、戻すと字が増える。削除（置き換えが空）と仮名だけを足す変更は、削除を守らない。
+/// パイプラインは先に漢字を足す変更を戻す（`kanji_addition`）ので、パイプラインから呼ぶと、この守りは決して効かない。
 ///
 /// 戻した変更は `reverted` に `RevertReason::KanjiDeleted` で足す。選り分けていない結果（空・付け足しあり）はそのまま。
 pub(crate) fn revert_kanji_deletions(base: &str, outcome: Stage2Outcome) -> Result<Stage2Outcome, ProofreadError> {
     if outcome.status != Stage2Status::Filtered {
         return Ok(outcome);
     }
-    // 漢字を足す変更（挿入・置き換え。どこにあっても）があれば、漢字の移動の半分かもしれないので、どの削除も戻さない
+    // 漢字を足す変更（挿入・置き換え。どこにあっても）があれば、漢字の移動の半分かもしれないので、どの削除も戻さない。
+    // パイプラインでは漢字を足す変更を先に戻すので、ここは通らない
     if outcome.kept.iter().any(|edit| has_kanji(&edit.after)) {
         return Ok(outcome);
     }
@@ -154,6 +155,33 @@ mod tests {
         assert!(!deletion("会議x室を使う。", 2, 3));
         // 漢字と仮名をいっしょに消すのも、漢字だけの削除ではない
         assert!(!deletion("会議の室を使う。", 1, 3));
+    }
+
+    #[test]
+    fn a_kept_edit_that_adds_kanji_still_protects_every_deletion() {
+        // パイプラインでは先に漢字を足す変更を戻すので起きないが、守りは残してある
+        let base = "来週の議会室を使う。";
+        let outcome = Stage2Outcome {
+            status: Stage2Status::Filtered,
+            text: "来週の会議室を使う。".to_string(),
+            kept: vec![
+                KeptEdit {
+                    start: 3,
+                    end: 3,
+                    before: String::new(),
+                    after: "会".to_string(),
+                },
+                KeptEdit {
+                    start: 4,
+                    end: 5,
+                    before: "会".to_string(),
+                    after: String::new(),
+                },
+            ],
+            reverted: Vec::new(),
+        };
+        let same = revert_kanji_deletions(base, outcome.clone()).expect("戻す");
+        assert_eq!(same, outcome);
     }
 
     #[test]

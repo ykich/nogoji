@@ -14,10 +14,10 @@ use nogoji_model::{Analyzer, ProofreadError, Stage1Settings};
 
 type Generator = FakeGenerator<fn(&str) -> String>;
 
-const INPUT: &str = "殆どおわった。";
-/// 段階2 が「おわ」を「終わ」に直した文
-const STAGE2: &str = "殆ど終わった。";
-const FINAL: &str = "ほとんど終わった。";
+const INPUT: &str = "殆どおわつた。";
+/// 段階2 が「つ」を「っ」に直した文（段階2 は漢字を足さないので、仮名だけの直し）
+const STAGE2: &str = "殆どおわった。";
+const FINAL: &str = "ほとんどおわった。";
 
 fn never() -> AtomicBool {
     AtomicBool::new(false)
@@ -28,7 +28,7 @@ fn analyzer() -> FakeAnalyzer {
 }
 
 fn stage2(line: &str) -> String {
-    line.replace("おわ", "終わ")
+    line.replace("つた", "った")
 }
 
 fn pipeline_with_stage2() -> Pipeline<FakeZenz, FakeAnalyzer, Generator> {
@@ -81,7 +81,7 @@ fn the_step_also_runs_without_stage2() {
     let none: Option<Generator> = None;
     let mut pipeline = Pipeline::new(FakeZenz::default(), analyzer(), none, Stage1Settings::default());
     let result = pipeline.proofread(INPUT, &never()).expect("校閲");
-    assert_eq!(result.final_text, "ほとんどおわった。");
+    assert_eq!(result.final_text, "ほとんどおわつた。");
     assert_eq!(result.kana_style.map(|kana| kana.edits), Some(vec![hotondo()]));
 }
 
@@ -114,12 +114,12 @@ fn the_entry_points_kept_for_comparison_with_python_do_not_run_the_step() {
     assert_eq!(result.kana_style, None);
 }
 
-/// 段階2 の後の文（「終」を含む文）だけ解析に失敗する形態素解析。
+/// 段階2 の後の文（「った」を含む文）だけ解析に失敗する形態素解析。
 struct FailsOnFinalText(FakeAnalyzer);
 
 impl Analyzer for FailsOnFinalText {
     fn tokenize(&self, text: &str) -> Result<Vec<Morpheme>, ReadingError> {
-        if text.contains('終') {
+        if text.contains("った") {
             return Err(ReadingError::new("試験用の失敗"));
         }
         self.0.tokenize(text)
@@ -130,7 +130,7 @@ impl Analyzer for FailsOnFinalText {
     }
 
     fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
-        if text.contains('終') {
+        if text.contains("った") {
             return Err(ReadingError::new("試験用の失敗"));
         }
         self.0.tokenize_with_oov(text)

@@ -1,5 +1,6 @@
 //! 全文ローマ字の段階 → 段階1（最初に、1字ずつに割れた漢字を直す処理（`split_kanji`。Rust だけ））→ romaji 段階 → 段階2
-//! → 絞り込み → 採点で戻す処理（`score_gate`。Rust だけ）→ ひらがなにする処理（`kana_style`。Rust だけ）、の順に通す
+//! → 絞り込み（最後に、漢字を足す変更（`kanji_addition`）と漢字の削除（`kanji_deletion`）を戻す。どちらも Rust だけ）
+//! → 採点で戻す処理（`score_gate`。Rust だけ）→ ひらがなにする処理（`kana_style`。Rust だけ）、の順に通す
 //! （2つのローマ字の段階は、どちらも `RomajiSettings.enabled` のときだけ通す。採点で戻す処理は、段階2 のモデルが採点できる
 //! ときだけ通す。ひらがなにする処理は `Pipeline::proofread` だけが、`KanaStyleSettings.enabled` のときに通す）。
 //! モデルは trait の向こうにあるので、偽物のモデルでも試せる。
@@ -21,6 +22,7 @@ use serde::Serialize;
 
 use crate::error::ProofreadError;
 use crate::kana_style::{run_kana_style, KanaStyleOutput, KanaStyleSettings};
+use crate::kanji_addition::revert_kanji_additions;
 use crate::kanji_deletion::revert_kanji_deletions;
 pub use crate::pipeline_romaji::RomajiInputs;
 use crate::pipeline_romaji::{first_stages, protected_windows, Scoring};
@@ -52,7 +54,7 @@ pub struct Timings {
     /// romaji 段階（通さなかったときは `None`）
     pub romaji_ms: Option<f64>,
     pub stage2_ms: f64,
-    /// 絞り込み（romaji の窓と漢字の削除を戻すところまで。採点で戻す処理は含めない）
+    /// 絞り込み（romaji の窓・漢字を足す変更・漢字の削除を戻すところまで。採点で戻す処理は含めない）
     pub filter_ms: f64,
     /// 段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）。採点できない（段階2 がない・採点のコンテキストがない）
     /// ときは `None`
@@ -83,7 +85,8 @@ pub struct ProofreadResult {
     /// 段階2（方式Q）の生の出力（絞り込みの前）。段階1 だけで動かしたときは `None`
     pub stage2: Option<Stage2Output>,
     /// 絞り込みの結果。`outcome.text` は Python の filtered の出力と同じ（空・付け足しありのときは生の出力のまま）。
-    /// ただし、漢字の隣から漢字を消しただけの変更は、漢字を足す変更がほかになければ戻してある（`kanji_deletion`。Rust だけ。理由は `KanjiDeleted`）。
+    /// ただし、漢字のない所に漢字を足した変更は戻してある（`kanji_addition`。Rust だけ。理由は `KanjiAdded`）。
+    /// 漢字の隣から漢字を消しただけの変更も戻してある（`kanji_deletion`。Rust だけ。理由は `KanjiDeleted`）。
     /// さらに、段階2 のモデルの採点で上げ幅が小さい行の変更も戻してある（`score_gate`。Rust だけ。理由は `LowScoreGain`）。
     /// 段階1 だけで動かしたときは `None`
     pub outcome: Option<Stage2Outcome>,
@@ -148,7 +151,8 @@ fn touches(start: usize, end: usize, spans: &[Span]) -> bool {
 }
 
 /// `finish` に加えて、`protected`（romaji 段階が直した窓。位置は `base` の文字の番号）に重なる・接する段階2 の変更を戻す。
-/// その後、漢字の隣から漢字を消しただけの変更を戻す（`kanji_deletion`。Rust だけ。`finish` も通る）。
+/// その後、漢字のない所に漢字を足した変更（`kanji_addition`）と、漢字の隣から漢字を消しただけの変更
+/// （`kanji_deletion`）を、この順に戻す（どちらも Rust だけ。`finish` も通る）。
 /// 採点で戻す処理（`score_gate`）は通さない（モデルが要らない。通すのは `finish_scored`）。
 ///
 /// romaji 段階が直した所は romaji 段階を信じる。段階2 は、直した後の文を誤りと見て書き換えることがある
@@ -185,7 +189,9 @@ fn filter_protecting(base: &str, stage2_text: &str, protected: &[Span]) -> Resul
         }
         outcome.kept = kept;
     }
-    // ここから Python に対応する処理はない（Rust だけ）: 漢字の隣から漢字を消しただけの変更を戻す
+    // ここから Python に対応する処理はない（Rust だけ）: 漢字を足す変更を戻し、次に漢字の隣から漢字を消しただけの変更を戻す。
+    // 順は変えない（漢字の移動は、組の2つの半分をここで戻す。漢字の削除の守りが効くのは、漢字を足す変更が残っているときだけ）
+    let outcome = revert_kanji_additions(base, outcome)?;
     revert_kanji_deletions(base, outcome)
 }
 
@@ -195,9 +201,11 @@ fn accept(base: &str, outcome: Stage2Outcome) -> (Stage2Outcome, String) {
     (outcome, final_text)
 }
 
-/// 採点で戻す処理（`scorer` があるときだけ）と、その時間（ミリ秒）。採点で何か戻したら、漢字の削除を戻す処理を
-/// もう一度通す（ほかの行の「漢字を足す変更」が削除を守っていて、その行を戻したときに、削除だけが残らないように）。
-/// そのとき戻るのは、漢字を足す変更がどこにも残っていない文の、孤立した漢字の削除だけ（移動の半分ではない）。
+/// 採点で戻す処理（`scorer` があるときだけ）と、その時間（ミリ秒）。
+///
+/// 前は、採点で何か戻したら漢字の削除を戻す処理をもう一度通していた（ほかの行の「漢字を足す変更」が削除を守っていて、
+/// その行を戻したときに、削除だけが残らないように）。今は漢字を足す変更を採点の前に戻す（`kanji_addition`）ので、
+/// 削除を守る変更は残っておらず、もう一度通しても何も変わらない。なので通さず、変わらないことを debug の試験で確かめる。
 fn score_gate_step(
     base: &str,
     outcome: Stage2Outcome,
@@ -208,13 +216,11 @@ fn score_gate_step(
         return Ok((outcome, None, None));
     };
     let started = Instant::now();
-    let reverted_before = outcome.reverted.len();
     let (outcome, stats) = revert_low_score_gains(base, outcome, scorer, cancel)?;
-    let outcome = if outcome.reverted.len() > reverted_before {
-        revert_kanji_deletions(base, outcome)?
-    } else {
-        outcome
-    };
+    debug_assert!(
+        revert_kanji_deletions(base, outcome.clone()).is_ok_and(|again| again == outcome),
+        "採点の後に、漢字の削除を戻す処理で戻るものが残っている"
+    );
     Ok((outcome, Some(stats), Some(elapsed_ms(started))))
 }
 
@@ -229,7 +235,7 @@ pub struct Finished {
 
 /// `finish_protecting` の後に、`scorer`（段階2 のモデルの採点）があれば、上げ幅が小さい行の段階2 の変更をすべて戻す
 /// （`score_gate`。**Python に対応する処理はない（Rust だけ）**。理由は `RevertReason::LowScoreGain`）。
-/// 当てるのは、絞り込み・romaji の窓・漢字の削除で戻されずに残った変更だけ。`Proofreader::finish_stage2`
+/// 当てるのは、絞り込み・romaji の窓・漢字を足す変更・漢字の削除で戻されずに残った変更だけ。`Proofreader::finish_stage2`
 /// （`run_dataset` の filtered の行）が使う。アプリの経路（`stage2_onward`）は、時間を段ごとに測るために同じ部品
 /// （`filter_protecting` → `score_gate_step` → `accept`）を自分で順に呼ぶ。結果が同じことは tests/score_gate.rs で確かめる。
 /// 取り消しは採点の前ごとに確かめる（立っていたら `ProofreadError::Cancelled`）。

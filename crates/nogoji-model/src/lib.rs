@@ -15,6 +15,7 @@
 pub mod error;
 pub mod files;
 pub mod kana_style;
+pub(crate) mod kanji_addition;
 pub(crate) mod kanji_deletion;
 pub mod logprob;
 pub mod pipeline;
