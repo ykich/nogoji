@@ -12,7 +12,7 @@ const SETTINGS_REPLIES = {
   },
   settings_login_item: { available: false, enabled: false, note: "開発版では使えません。" },
   settings_user_words: { entries: ["Hono", "Zenn"], skipped: 0, max_entries: 2000, blocked: null },
-  "plugin:app|version": "0.2.0",
+  "plugin:app|version": "0.3.0",
 };
 
 const LICENSES_TEXT = "nogoji\n\nMIT License\n\nCopyright (c) 2026 ykich\n";
@@ -28,7 +28,7 @@ test("the settings page draws its sections", async ({ page, openWithFake }) => {
   await expect(page.locator("#login-item-note")).toHaveText("開発版では使えません。");
   await expect(page.locator("#user-words-list .word-text")).toHaveText(["Hono", "Zenn"]);
   await expect(page.locator("#user-words-count")).toHaveText("登録 2 語（上限 2000 語）");
-  await expect(page.locator("#about-name")).toHaveText("nogoji 0.2.0");
+  await expect(page.locator("#about-name")).toHaveText("nogoji 0.3.0");
   await expect(page.locator("main .error:visible")).toHaveCount(0);
 
   // Rust emits settings:opened each time the window is shown again.
