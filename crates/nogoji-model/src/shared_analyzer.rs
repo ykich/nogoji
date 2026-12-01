@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use nogoji_core::{Morpheme, ReadingError};
+use nogoji_core::{DetailedMorpheme, Morpheme, ReadingError};
 
 use crate::stage1::Analyzer;
 
@@ -26,6 +26,10 @@ impl<A: Analyzer + ?Sized> Analyzer for Arc<A> {
 
     fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
         (**self).tokenize_with_oov(text)
+    }
+
+    fn tokenize_detailed(&self, text: &str) -> Result<Option<Vec<DetailedMorpheme>>, ReadingError> {
+        (**self).tokenize_detailed(text)
     }
 }
 
@@ -82,11 +86,20 @@ mod tests {
             self.record("tokenize_with_oov");
             Ok(vec![(morpheme(text), true)])
         }
+
+        fn tokenize_detailed(&self, text: &str) -> Result<Option<Vec<DetailedMorpheme>>, ReadingError> {
+            self.record("tokenize_detailed");
+            Ok(Some(vec![DetailedMorpheme {
+                morpheme: morpheme(text),
+                oov: false,
+                dictionary_form: "辞書形".to_string(),
+            }]))
+        }
     }
 
     #[test]
     fn every_method_of_a_shared_analyzer_goes_to_the_inner_one() {
-        // 既定の実装のある関数（dictionary_readings / dictionary_entries）も、既定でなく中の実装に渡る
+        // 既定の実装のある関数（dictionary_readings / dictionary_entries / tokenize_detailed）も、既定でなく中の実装に渡る
         let shared = Arc::new(Recording::default());
         assert_eq!(shared.tokenize("甲").expect("解析"), vec![morpheme("甲")]);
         assert_eq!(shared.reading("甲").expect("読み"), "読み:甲");
@@ -100,13 +113,22 @@ mod tests {
             vec![(morpheme("甲"), true)]
         );
         assert_eq!(
+            shared.tokenize_detailed("甲").expect("解析"),
+            Some(vec![DetailedMorpheme {
+                morpheme: morpheme("甲"),
+                oov: false,
+                dictionary_form: "辞書形".to_string()
+            }])
+        );
+        assert_eq!(
             *shared.calls.lock().expect("記録"),
             [
                 "tokenize",
                 "reading",
                 "dictionary_readings",
                 "dictionary_entries",
-                "tokenize_with_oov"
+                "tokenize_with_oov",
+                "tokenize_detailed"
             ]
         );
     }

@@ -59,6 +59,10 @@ pub enum RevertReason {
     /// Python に対応するものはない。この crate の絞り込み（`filter_edits` / `final_output`）は使わない。
     /// nogoji-model が後から戻すときの理由
     PartnerReverted,
+    /// 段階2 の変更が、意図どおりの直し（nogoji-model の `intent_fix`）が当てた直しと重なった（直しを優先する）。
+    /// Python に対応するものはない。この crate の絞り込み（`filter_edits` / `final_output`）は使わない。
+    /// nogoji-model が後から戻すときの理由
+    ReplacedByIntentFix,
 }
 
 impl RevertReason {
@@ -76,6 +80,7 @@ impl RevertReason {
             RevertReason::KanjiAdded => "kanji_added",
             RevertReason::LowScoreGain => "low_score_gain",
             RevertReason::PartnerReverted => "partner_reverted",
+            RevertReason::ReplacedByIntentFix => "replaced_by_intent_fix",
         }
     }
 }

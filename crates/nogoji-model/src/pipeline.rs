@@ -1,9 +1,10 @@
 //! 全文ローマ字の段階 → 段階1（最初に、1字ずつに割れた漢字を直す処理（`split_kanji`。Rust だけ））→ romaji 段階 → 段階2
 //! → 絞り込み（最後に、漢字を足す変更（`kanji_addition`）、半分だけ残った書き換えのもう半分（`orphan_half`）、
 //! 漢字の削除（`kanji_deletion`）を戻す。どれも Rust だけ）
-//! → 採点で戻す処理（`score_gate`。Rust だけ）→ ひらがなにする処理（`kana_style`。Rust だけ）、の順に通す
-//! （2つのローマ字の段階は、どちらも `RomajiSettings.enabled` のときだけ通す。採点で戻す処理は、段階2 のモデルが採点できる
-//! ときだけ通す。ひらがなにする処理は `Pipeline::proofread` だけが、`KanaStyleSettings.enabled` のときに通す）。
+//! → 採点で戻す処理（`score_gate`。Rust だけ）→ 意図どおりの直し（`intent_fix`。仮名1字の打ち間違いを直す。Rust だけ）
+//! → ひらがなにする処理（`kana_style`。Rust だけ）、の順に通す
+//! （2つのローマ字の段階は、どちらも `RomajiSettings.enabled` のときだけ通す。採点で戻す処理と意図どおりの直しは、
+//! 段階2 のモデルが採点できるときだけ通す。ひらがなにする処理は `Pipeline::proofread` だけが、`KanaStyleSettings.enabled` のときに通す）。
 //! モデルは trait の向こうにあるので、偽物のモデルでも試せる。
 //!
 //! 入口は2種類あり、romaji 段階の既定が違う:
@@ -22,6 +23,7 @@ use nogoji_core::{
 use serde::Serialize;
 
 use crate::error::ProofreadError;
+use crate::intent_fix::{apply_intent_fix, run_step as intent_fix_step, IntentFixOutput};
 use crate::kana_style::{run_kana_style, KanaStyleOutput, KanaStyleSettings};
 use crate::kanji_addition::revert_kanji_additions;
 use crate::kanji_deletion::revert_kanji_deletions;
@@ -61,6 +63,8 @@ pub struct Timings {
     /// 段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）。採点できない（段階2 がない・採点のコンテキストがない）
     /// ときは `None`
     pub score_gate_ms: Option<f64>,
+    /// 意図どおりの直し（`intent_fix`。Rust だけ）。採点できない（段階2 がない・採点のコンテキストがない）ときは `None`
+    pub intent_fix_ms: Option<f64>,
     /// ひらがなにする処理（`kana_style`。Rust だけ）。通さなかったときは `None`
     pub kana_style_ms: Option<f64>,
     pub total_ms: f64,
@@ -92,10 +96,15 @@ pub struct ProofreadResult {
     /// （`orphan_half`。Rust だけ。理由は `PartnerReverted`）。
     /// 漢字の隣から漢字を消しただけの変更も戻してある（`kanji_deletion`。Rust だけ。理由は `KanjiDeleted`）。
     /// さらに、段階2 のモデルの採点で上げ幅が小さい行の変更も戻してある（`score_gate`。Rust だけ。理由は `LowScoreGain`）。
+    /// 最後に、意図どおりの直し（`intent_fix`。Rust だけ）を当てたときは、その直しが `kept` に入り、直しに重なる段階2 の
+    /// 変更は戻してある（理由は `ReplacedByIntentFix`）。
     /// 段階1 だけで動かしたときは `None`
     pub outcome: Option<Stage2Outcome>,
     /// 段階2 の変更を採点で戻す処理の数（`score_gate`）。採点できない（段階2 がない・採点のコンテキストがない）ときは `None`
     pub score_gate: Option<ScoreGateStats>,
+    /// 意図どおりの直し（`intent_fix`）の記録（見つけた直す所・点数・当てたもの・飛ばした理由）。
+    /// 採点できない（段階2 がない・採点のコンテキストがない）ときは `None`
+    pub intent_fix: Option<IntentFixOutput>,
     /// ひらがなにする処理（`kana_style`。Rust だけ）でひらがなにした箇所（位置は、この処理に渡した文の文字の番号）。
     /// 通さなかったとき（設定でオフ・`Pipeline::proofread` でない入口）は `None`
     pub kana_style: Option<KanaStyleOutput>,
@@ -235,20 +244,31 @@ fn score_gate_step(
     Ok((outcome, Some(stats), Some(elapsed_ms(started))))
 }
 
-/// `finish_scored` の結果。
+/// 採点を、もう一度使えるように借りる（`as_deref_mut` では、トレイトオブジェクトの寿命が縮まらず、後で使えない）。
+fn reborrow<'a>(scorer: &'a mut Option<&mut dyn LineScorer>) -> Option<&'a mut dyn LineScorer> {
+    match scorer {
+        Some(scorer) => Some(&mut **scorer),
+        None => None,
+    }
+}
+
+/// `finish_scored` と `Pipeline::finish_stage2` の結果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finished {
     pub outcome: Stage2Outcome,
     pub final_text: String,
     /// 採点で戻す処理の数。`scorer` を渡さなかったときは `None`
     pub score_gate: Option<ScoreGateStats>,
+    /// 意図どおりの直しの記録。`Pipeline::finish_stage2` で採点できるときだけ（`finish_scored` は通さないので `None`）
+    pub intent_fix: Option<IntentFixOutput>,
 }
 
 /// `finish_protecting` の後に、`scorer`（段階2 のモデルの採点）があれば、上げ幅が小さい行の段階2 の変更をすべて戻す
 /// （`score_gate`。**Python に対応する処理はない（Rust だけ）**。理由は `RevertReason::LowScoreGain`）。
-/// 当てるのは、絞り込み・romaji の窓・漢字を足す変更・半分だけ残った書き換え・漢字の削除で戻されずに残った変更だけ。`Proofreader::finish_stage2`
-/// （`run_dataset` の filtered の行）が使う。アプリの経路（`stage2_onward`）は、時間を段ごとに測るために同じ部品
+/// 当てるのは、絞り込み・romaji の窓・漢字を足す変更・半分だけ残った書き換え・漢字の削除で戻されずに残った変更だけ。今は試験（tests/score_gate.rs）だけが使う。
+/// `Proofreader::finish_stage2`（`run_dataset` の filtered の行）は、これに意図どおりの直しを足した経路（`Pipeline::finish_stage2`）を通る。アプリの経路（`stage2_onward`）は、時間を段ごとに測るために同じ部品
 /// （`filter_protecting` → `score_gate_step` → `accept`）を自分で順に呼ぶ。結果が同じことは tests/score_gate.rs で確かめる。
+/// 意図どおりの直し（`intent_fix`）は通さない（形態素解析が要る。通すのはアプリの経路と `Pipeline::finish_stage2`）。
 /// 取り消しは採点の前ごとに確かめる（立っていたら `ProofreadError::Cancelled`）。
 pub fn finish_scored(
     base: &str,
@@ -264,6 +284,7 @@ pub fn finish_scored(
         outcome,
         final_text,
         score_gate,
+        intent_fix: None,
     })
 }
 
@@ -404,8 +425,8 @@ where
         .fixed
         .as_ref()
         .map_or(first.stage1.text.clone(), |r| r.text.clone());
-    let (stage2, outcome, score_gate, final_text) = stage2_or_base(generator, base, &protected, cancel, &mut timings)?;
-    let (final_text, kana_style) = kana_style_step(analyzer, final_text, kana_style, cancel, &mut timings)?;
+    let later = stage2_or_base(generator, analyzer, base, &protected, cancel, &mut timings)?;
+    let (final_text, kana_style) = kana_style_step(analyzer, later.final_text, kana_style, cancel, &mut timings)?;
     // 全体の時間は、各段の和ではなく、入口から出口までを測ったもの（段のあいだの処理も含む）
     timings.total_ms = elapsed_ms(started);
     Ok(ProofreadResult {
@@ -415,41 +436,36 @@ where
         romaji_full_error: first.full_error,
         romaji_judge_failed: first.judge_failed,
         romaji: first.fixed,
-        stage2,
-        outcome,
-        score_gate,
+        stage2: later.stage2,
+        outcome: later.outcome,
+        score_gate: later.score_gate,
+        intent_fix: later.intent_fix,
         kana_style,
         final_text,
         timings,
     })
 }
 
-/// 段階2 から後の結果（段階2 の出力・絞り込みの結果・採点で戻す処理の数・見せる文）。
-type Later = (
-    Option<Stage2Output>,
-    Option<Stage2Outcome>,
-    Option<ScoreGateStats>,
-    String,
-);
-
-/// 段階2 → 絞り込み → 採点で戻す処理。段階2 がなければ、段階2 に渡すはずだった文 `base` をそのまま見せる。
-fn stage2_or_base<G: TextGenerator>(
+/// 段階2 → 絞り込み → 採点で戻す処理 → 意図どおりの直し。段階2 がなければ、段階2 に渡すはずだった文 `base` をそのまま見せる
+/// （段階2 から後の結果はどれも `None`）。
+fn stage2_or_base<G: TextGenerator, A: Analyzer>(
     generator: Option<&mut G>,
+    analyzer: &A,
     base: String,
     protected: &[Span],
     cancel: &AtomicBool,
     timings: &mut Timings,
-) -> Result<Later, ProofreadError> {
+) -> Result<Stage2Onward, ProofreadError> {
     let Some(generator) = generator else {
-        return Ok((None, None, None, base));
+        return Ok(Stage2Onward {
+            stage2: None,
+            outcome: None,
+            score_gate: None,
+            intent_fix: None,
+            final_text: base,
+        });
     };
-    let later = stage2_onward(generator, &base, protected, cancel, timings)?;
-    Ok((
-        Some(later.stage2),
-        Some(later.outcome),
-        later.score_gate,
-        later.final_text,
-    ))
+    stage2_onward(generator, analyzer, &base, protected, cancel, timings)
 }
 
 /// ここから Python に対応する処理はない（Rust だけ）: ほかの段がすべて終わった文 `final_text` を、最後にひらがなにする
@@ -471,17 +487,19 @@ fn kana_style_step<A: Analyzer>(
     Ok((text, Some(output)))
 }
 
-/// 段階2 から後（段階2 → 絞り込み → 採点で戻す処理）の結果。
+/// 段階2 から後（段階2 → 絞り込み → 採点で戻す処理 → 意図どおりの直し）の結果。
 struct Stage2Onward {
-    stage2: Stage2Output,
-    outcome: Stage2Outcome,
+    stage2: Option<Stage2Output>,
+    outcome: Option<Stage2Outcome>,
     score_gate: Option<ScoreGateStats>,
+    intent_fix: Option<IntentFixOutput>,
     final_text: String,
 }
 
-/// 段階2 → 絞り込み → 採点で戻す処理を通し、それぞれの時間を `timings` に入れる。
-fn stage2_onward<G: TextGenerator>(
+/// 段階2 → 絞り込み → 採点で戻す処理 → 意図どおりの直しを通し、それぞれの時間を `timings` に入れる。
+fn stage2_onward<G: TextGenerator, A: Analyzer>(
     generator: &mut G,
+    analyzer: &A,
     base: &str,
     protected: &[Span],
     cancel: &AtomicBool,
@@ -495,13 +513,18 @@ fn stage2_onward<G: TextGenerator>(
     timings.filter_ms = elapsed_ms(started);
     // ここから Python に対応する処理はない（Rust だけ）: 段階2 が書き換えた行のうち、採点の上げ幅が小さい行を戻す。
     // 段階2 を通すときはいつも通す（採点のコンテキストは段階2 のモデルを読み込めば作る。作れなければ通さない）
-    let (outcome, score_gate, gate_ms) = score_gate_step(base, outcome, generator.line_scorer(), cancel)?;
+    let mut scorer = generator.line_scorer();
+    let (outcome, score_gate, gate_ms) = score_gate_step(base, outcome, reborrow(&mut scorer), cancel)?;
     timings.score_gate_ms = gate_ms;
+    // 意図どおりの直しも、採点で戻す処理と同じ採点のコンテキストを使う（なければ通さない）
+    let (outcome, intent_fix, fix_ms) = intent_fix_step(base, outcome, protected, analyzer, scorer, cancel)?;
+    timings.intent_fix_ms = fix_ms;
     let (outcome, final_text) = accept(base, outcome);
     Ok(Stage2Onward {
-        stage2,
-        outcome,
+        stage2: Some(stage2),
+        outcome: Some(outcome),
         score_gate,
+        intent_fix,
         final_text,
     })
 }
@@ -623,7 +646,7 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
     }
 
     /// 全文ローマ字の段階 → 段階1（最初に、1字ずつに割れた漢字を直す処理。索引と採点があるとき）→ romaji 段階 → 段階2
-    /// → 絞り込み → 採点で戻す処理（段階2 がなければ段階2 から後を飛ばす）→ ひらがなにする処理（設定でオンのとき）。
+    /// → 絞り込み → 採点で戻す処理 → 意図どおりの直し（段階2 がなければ段階2 から後を飛ばす）→ ひらがなにする処理（設定でオンのとき）。
     pub fn proofread(&mut self, text: &str, cancel: &AtomicBool) -> Result<ProofreadResult, ProofreadError> {
         let settings = self.settings;
         let romaji = RomajiInputs {
@@ -697,8 +720,9 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
         run_stage1_with_settings(&mut self.zenz, &self.analyzer, text, &settings, cancel)
     }
 
-    /// 段階2 の生の出力 `stage2_text`（`base` を段階2 に渡したもの）を、アプリと同じく絞り込み、採点で戻す
-    /// （`finish_scored`。romaji の窓はない）。採点できないときは採点で戻さない（`score_gate` が `None`）。
+    /// 段階2 の生の出力 `stage2_text`（`base` を段階2 に渡したもの）を、アプリと同じく絞り込み、採点で戻し、
+    /// 意図どおりの直しを通す（`finish_scored` に意図どおりの直しを足したもの。romaji の窓はない）。
+    /// 採点できないときは、採点で戻す処理も意図どおりの直しも通さない（`score_gate` と `intent_fix` が `None`）。
     /// `run_dataset` の filtered の行が、アプリと同じ処理を通るように使う。
     pub fn finish_stage2(
         &mut self,
@@ -706,8 +730,32 @@ impl<M: KanaKanjiModel, A: Analyzer, G: TextGenerator> Pipeline<M, A, G> {
         stage2_text: &str,
         cancel: &AtomicBool,
     ) -> Result<Finished, ProofreadError> {
-        let scorer = self.generator.as_mut().and_then(TextGenerator::line_scorer);
-        finish_scored(base, stage2_text, &[], scorer, cancel)
+        let mut scorer = self.generator.as_mut().and_then(TextGenerator::line_scorer);
+        let outcome = filter_protecting(base, stage2_text, &[])?;
+        let (outcome, score_gate, _) = score_gate_step(base, outcome, reborrow(&mut scorer), cancel)?;
+        let (outcome, intent_fix, _) = intent_fix_step(base, outcome, &[], &self.analyzer, scorer, cancel)?;
+        let (outcome, final_text) = accept(base, outcome);
+        Ok(Finished {
+            outcome,
+            final_text,
+            score_gate,
+            intent_fix,
+        })
+    }
+
+    /// 意図どおりの直しだけ（Python の試作との突き合わせ用）。`outcome` は `base` を段階2 に渡して絞り込んだ結果、
+    /// `protected` は romaji 段階が直した窓。採点できない（段階2 のモデルがない・採点のコンテキストがない）ときは `Ok(None)`。
+    pub fn intent_fix(
+        &mut self,
+        base: &str,
+        outcome: Stage2Outcome,
+        protected: &[Span],
+        cancel: &AtomicBool,
+    ) -> Result<Option<(Stage2Outcome, IntentFixOutput)>, ProofreadError> {
+        let Some(scorer) = self.generator.as_mut().and_then(TextGenerator::line_scorer) else {
+            return Ok(None);
+        };
+        apply_intent_fix(base, outcome, protected, &self.analyzer, scorer, cancel).map(Some)
     }
 
     /// 段階2 だけ（行ごと）。段階2 がなければ `ProofreadError::Stage2Disabled`。

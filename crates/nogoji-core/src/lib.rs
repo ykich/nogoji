@@ -33,7 +33,7 @@ pub use kana_style::{apply_kana_style, kana_style_edits, KanaEdit};
 pub use protected::protected_spans;
 #[cfg(feature = "sudachi")]
 pub use reading::SudachiReading;
-pub use reading::{Morpheme, Reading, ReadingError};
+pub use reading::{DetailedMorpheme, Morpheme, Reading, ReadingError};
 pub use side_by_side::{side_by_side, CharRange, DiffRow, SideBySideDiff, COLLAPSE_MIN_TOTAL_LINES, CONTEXT_LINES};
 pub use split::{split_pieces, split_sentence_spans, InvalidSplitMode, Piece, SplitMode};
 pub use text::{apply_edits, has_kanji, is_kanji, overlaps_any, Edit, EditError, Span};

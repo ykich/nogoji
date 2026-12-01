@@ -14,7 +14,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use nogoji_core::{apply_edits, overlaps_any, protected_spans, Edit, Morpheme, ReadingError, Span};
+use nogoji_core::{apply_edits, overlaps_any, protected_spans, DetailedMorpheme, Edit, Morpheme, ReadingError, Span};
 use serde::Serialize;
 
 use crate::error::{ModelError, ProofreadError};
@@ -103,6 +103,12 @@ pub trait Analyzer {
     /// 漢字を直す処理（`split_kanji`）が使う。既定の実装は置かない（読みからは決められない。sudachi.rs は未知語の読みを
     /// 表記と同じにするため）。偽の解析器も、どの語が辞書にないかを自分で決める。
     fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError>;
+
+    /// `tokenize_with_oov` に、辞書形（Sudachi の `dictionary_form()`）も添えたもの。意図どおりの直し（`intent_fix`）が使う。
+    /// `None` は、この解析器が辞書形を求められない（既定。偽の解析器では、その処理を `not_implemented` で飛ばす）。
+    fn tokenize_detailed(&self, _text: &str) -> Result<Option<Vec<DetailedMorpheme>>, ReadingError> {
+        Ok(None)
+    }
 }
 
 /// 段階1 が置き換えた1か所。位置は元の文の文字の番号。

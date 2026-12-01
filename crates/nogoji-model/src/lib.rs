@@ -14,6 +14,7 @@
 
 pub mod error;
 pub mod files;
+pub mod intent_fix;
 pub mod kana_style;
 pub(crate) mod kanji_addition;
 pub(crate) mod kanji_deletion;

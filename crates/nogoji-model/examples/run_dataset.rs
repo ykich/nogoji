@@ -10,7 +10,8 @@
 //!            2語か3語をまとめて確かめる処理（Rust だけ）が文を変えることがあるので、その分は Python の出力と違う
 //!   full     段階1 → 段階2 → 絞り込み → 採点で戻す処理。上に加えて rust-c-q__<name>__{raw,filtered}.jsonl
 //!   q-on-py  Python の段階1 の出力（--python-stage1）を段階2 に通す。rust-q-on-py-c__<name>__{raw,filtered}.jsonl
-//!   （full と q-on-py の filtered の行は、アプリと同じく、段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）も通す）
+//!   （full と q-on-py の filtered の行は、アプリと同じく、段階2 の変更を採点で戻す処理（`score_gate`。Rust だけ）と
+//!   意図どおりの直し（`intent_fix`。Rust だけ）も通す）
 //!   app      アプリの入口 Proofreader::proofread() をそのまま通す。rust-app__<name>.jsonl（output は final_text）
 //!   romaji   romaji 段階だけ（閾値 6）。rust-romaji__<name>.jsonl（Python の romaji_fix の候補ファイルと同じ中身）
 //!
@@ -170,12 +171,13 @@ fn filtered_row(proofreader: &mut Proofreader, raw: &Value, stage1_text: &str) -
         "output": outcome.text, "prompt": format!("{Q_PROMPT_NAME}-filtered"), "stage2_output": stage2_text,
         "stage2_wrapped": outcome.is_wrapped(), "stage2_status": outcome.status,
         "stage2_kept": outcome.kept, "stage2_reverted": outcome.reverted, "final_text": finished.final_text,
-        "score_gate": finished.score_gate,
+        "score_gate": finished.score_gate, "intent_fix": finished.intent_fix,
     });
     row.extend(as_object(&fields));
     Ok(Value::Object(row))
 }
 
+#[derive(Default)]
 struct Outputs {
     stage1: Vec<Value>,
     candidates: Vec<Value>,
@@ -190,9 +192,11 @@ struct Outputs {
 /// （`kanji_deletion`）と、段階2 の変更を採点で戻す処理（`score_gate`）は
 /// Rust だけなので、その分は Python と違うことがある。
 /// `stage2_reverted` の `reason` で、どの処理が戻したかがわかる（`kanji_added` が漢字を足す変更を戻したもの、
-/// `partner_reverted` が半分だけ残った書き換えのもう半分を戻したもの、`low_score_gain` が採点で戻したもの）。
+/// `partner_reverted` が半分だけ残った書き換えのもう半分を戻したもの、`low_score_gain` が採点で戻したもの、`replaced_by_intent_fix` が意図どおりの直しと重なって戻したもの）。
 /// `output` は最後にひらがなにする処理（`kana_style`。Rust だけ。既定で通す）の後の文。ひらがなにした箇所は `kana_style_edits`。
 /// `split_kanji` は段階1 の最初の、1字ずつに割れた漢字を直す処理（Rust だけ）の置き換え（`edits`）と数（`stats`）。
+/// `intent_fix` は意図どおりの直し（Rust だけ）の記録（`IntentFixOutput`: 直す所すべてと3つの行の点数・守る範囲で外したか
+/// `blocked`、当てた番号の並び `chosen`、飛ばした理由 `skipped` / `line_skips`、採点の失敗 `failed_scores`）。
 fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, latency_ms: u64) -> Value {
     let mut row = as_object(item);
     let fields = match result {
@@ -207,6 +211,7 @@ fn app_row(item: &Value, result: &Result<ProofreadResult, ProofreadError>, laten
             "stage2_kept": result.outcome.as_ref().map(|o| &o.kept),
             "stage2_reverted": result.reverted(),
             "score_gate": result.score_gate, "score_gate_ms": result.timings.score_gate_ms,
+            "intent_fix": result.intent_fix, "intent_fix_ms": result.timings.intent_fix_ms,
             "unproofread_lines": result.unproofread_lines(),
             "romaji_output": result.romaji.as_ref().map(|r| r.text.clone()),
             "romaji_edits": result.romaji_edits(),
@@ -297,13 +302,7 @@ fn run_items(args: &Args, mode: Mode, proofreader: &mut Proofreader, items: &[Va
     } else {
         HashMap::new()
     };
-    let mut out = Outputs {
-        stage1: Vec::new(),
-        candidates: Vec::new(),
-        raw: Vec::new(),
-        filtered: Vec::new(),
-        app: Vec::new(),
-    };
+    let mut out = Outputs::default();
     for (index, item) in items.iter().enumerate() {
         if mode == Mode::Romaji {
             out.app.push(support::romaji_row(proofreader, item)?);

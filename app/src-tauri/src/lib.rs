@@ -14,6 +14,7 @@ mod env;
 mod feedback;
 mod fsutil;
 mod hotkey;
+mod intent_fix_log;
 mod licenses;
 mod log;
 mod login_item;

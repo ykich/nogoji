@@ -12,6 +12,7 @@ use nogoji_model::{ProofreadError, ProofreadResult, Proofreader, SkipReason};
 use super::{Backend, Engine, Job, JobError, JobEvent, Proofread, MESSAGE_FAILED};
 use crate::diffview::{Unproofread, UnproofreadReason};
 use crate::engine_state::{self, JobPlan};
+use crate::intent_fix_log::intent_fix_fields;
 use crate::log;
 use crate::romaji_log;
 use crate::strength::Strength;
@@ -240,7 +241,7 @@ fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
         .as_ref()
         .map_or((0, 0), |romaji| (romaji.edits.len(), romaji.skipped_spans));
     log::line(&format!(
-        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} {} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
+        "model in_chars={} out_chars={} stage2_ran={} stage1_ms={:.0} {} romaji_ms={romaji_ms} romaji_edits={romaji_edits} romaji_skipped_spans={romaji_skipped} stage2_ms={:.0} filter_ms={:.0} {} {} {} total_ms={:.0} unproofread_lines={unproofread_lines} {}",
         char_count(text),
         char_count(&result.final_text),
         result.stage2_ran(),
@@ -249,6 +250,7 @@ fn log_result(text: &str, result: &ProofreadResult, unproofread_lines: usize) {
         timings.stage2_ms,
         timings.filter_ms,
         score_gate_fields(result.score_gate, timings.score_gate_ms),
+        intent_fix_fields(result.intent_fix.as_ref(), timings.intent_fix_ms),
         kana_style_fields(result.kana_style.as_ref(), timings.kana_style_ms),
         timings.total_ms,
         romaji_log::romaji_full_fields(result),

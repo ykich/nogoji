@@ -83,6 +83,16 @@ pub struct Morpheme {
     pub pos: Vec<String>,
 }
 
+/// 形態素1つに、辞書にない語（Sudachi の未知語。`is_oov()`）か・辞書形（`dictionary_form()`）を添えたもの。
+/// nogoji-model の意図どおりの直し（`intent_fix`）が使う（Python の試作は SudachiPy の同じ値を見る）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailedMorpheme {
+    pub morpheme: Morpheme,
+    pub oov: bool,
+    /// 辞書形（例: 「し」→「する」）。未知語は表記と同じ
+    pub dictionary_form: String,
+}
+
 /// 品詞のこの要素があれば固有名詞（Python の `PROPER_NOUN_POS`）
 const PROPER_NOUN_POS: &str = "固有名詞";
 
@@ -107,7 +117,7 @@ mod with_sudachi {
     use sudachi::dic::subset::InfoSubset;
     use sudachi::prelude::Mode;
 
-    use super::{Morpheme, Reading, ReadingError};
+    use super::{DetailedMorpheme, Morpheme, Reading, ReadingError};
 
     /// sudachi.rs で読みを求める。Python の `zenz_reading.Analyzer.reading` と同じ（分割単位 C）。
     ///
@@ -158,6 +168,15 @@ mod with_sudachi {
 
         /// `tokenize` と同じ形態素に、辞書にない語（未知語として切り出した語。SudachiPy の `is_oov()`）かを添えたもの。
         pub fn tokenize_with_oov(&self, text: &str) -> Result<Vec<(Morpheme, bool)>, ReadingError> {
+            Ok(self
+                .tokenize_detailed(text)?
+                .into_iter()
+                .map(|detailed| (detailed.morpheme, detailed.oov))
+                .collect())
+        }
+
+        /// `tokenize_with_oov` に、辞書形（SudachiPy の `dictionary_form()`）も添えたもの。
+        pub fn tokenize_detailed(&self, text: &str) -> Result<Vec<DetailedMorpheme>, ReadingError> {
             if text.is_empty() {
                 return Ok(Vec::new());
             }
@@ -167,16 +186,17 @@ mod with_sudachi {
                 .map_err(|error| ReadingError::with_source("形態素解析に失敗", error))?;
             Ok(morphemes
                 .iter()
-                .map(|morpheme| {
-                    let converted = Morpheme {
+                .map(|morpheme| DetailedMorpheme {
+                    morpheme: Morpheme {
                         surface: morpheme.surface().to_string(),
                         reading: morpheme.reading_form().to_string(),
                         // begin() / end() はバイト単位。文字単位は begin_c() / end_c()
                         start: morpheme.begin_c(),
                         end: morpheme.end_c(),
                         pos: morpheme.part_of_speech().to_vec(),
-                    };
-                    (converted, morpheme.is_oov())
+                    },
+                    oov: morpheme.is_oov(),
+                    dictionary_form: morpheme.dictionary_form().to_string(),
                 })
                 .collect())
         }

@@ -321,8 +321,8 @@ impl Proofreader {
         self.pipeline.score_line(line)
     }
 
-    /// 段階2 の生の出力を、アプリと同じく絞り込み、採点で戻す（`pipeline::finish_scored`。romaji の窓はない。
-    /// `run_dataset` の filtered の行用）。採点できないときは採点で戻さない。
+    /// 段階2 の生の出力を、アプリと同じく絞り込み、採点で戻す（`Pipeline::finish_stage2`。`pipeline::finish_scored` に意図どおりの直しを足した経路。
+    /// romaji の窓はない。`run_dataset` の filtered の行用）。採点できないときは採点で戻さず、意図どおりの直しも通さない。
     pub fn finish_stage2(
         &mut self,
         base: &str,
@@ -330,6 +330,17 @@ impl Proofreader {
         cancel: &AtomicBool,
     ) -> Result<Finished, ProofreadError> {
         self.pipeline.finish_stage2(base, stage2_text, cancel)
+    }
+
+    /// 意図どおりの直しだけ（Python の試作との突き合わせ用）。採点できないときは `Ok(None)`。
+    pub fn intent_fix(
+        &mut self,
+        base: &str,
+        outcome: nogoji_core::Stage2Outcome,
+        protected: &[nogoji_core::Span],
+        cancel: &AtomicBool,
+    ) -> Result<Option<(nogoji_core::Stage2Outcome, crate::intent_fix::IntentFixOutput)>, ProofreadError> {
+        self.pipeline.intent_fix(base, outcome, protected, cancel)
     }
 
     /// 段階1 だけ（突き合わせ・調査用）。

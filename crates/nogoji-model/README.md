@@ -8,10 +8,12 @@ nogoji のモデルを動かす部分です。Python の試作（`eval/nogoji_ev
 | romaji 段階 | 日本語にくっついた英字（ローマ字の打ち間違い）を、キー列の側で直す。zenz を言語モデルとして採点（余裕 6） | `romaji_candidates` / `romaji_fix`（コミット b9f04f8）/ `kana_romaji` |
 | 段階2（方式Q） | 微調整した Sarashina2.2-1B（Q8_0）。行ごと・貪欲法・繰り返しの罰則なし | `q_infer`（gguf）/ `q_format` |
 | 絞り込み | `nogoji_core::final_output`（1か所の変更は 2 文字まで） | `stage2_filter` / `pipeline.final_output` |
+| 意図どおりの直し（`intent_fix`） | 仮名1字の打ち間違いを、意図した仮名に直す（例: プリンチ → プリント、メールそ → メールを）。段階2 のモデルの採点で決める | なし（本番は Rust だけ。中身は dev で測った Python の試作と同じ） |
 | ひらがなにする処理（`kana_style`） | ふつうはひらがなで書く語をひらがなにする（例: 殆ど → ほとんど、書いて下さい → 書いてください）。語と条件は `nogoji_core::kana_style_edits` の表 | なし（Rust だけ） |
 
 流れは「段階1 → romaji 段階 → 段階2 → 絞り込み → ひらがなにする処理」です（段階1 の最初に、1字ずつに割れた漢字を直す処理（`split_kanji`）を通します。下の「Python にない処理」）。段階2 と絞り込みの基準の文は、romaji 段階の出力です（romaji 段階の直しは絞り込みで戻されません）。
-ひらがなにする処理は、ほかの段（採点で戻す処理を含む）がすべて終わった文に、最後に1回だけ通します（下の「Python にない処理」）。
+絞り込みの後は「採点で戻す処理（`score_gate`）→ 意図どおりの直し（`intent_fix`）」の順です（どちらも段階2 のモデルが採点できるときだけ）。
+ひらがなにする処理は、ほかの段（採点で戻す処理・意図どおりの直しを含む）がすべて終わった文に、最後に1回だけ通します（下の「Python にない処理」）。
 
 モデルは llama.cpp を埋め込んで動かします（`llama-cpp-2 =0.1.161`、Metal）。
 
@@ -54,11 +56,12 @@ assert!(result.stage2.is_none() && result.outcome.is_none());
 | `stage2` | `Option`。段階2 の生の出力（`text`）、`finish_reason`（`stop` / `length`）、トークン数、直さなかった行（`skipped_lines`）。段階1 だけなら `None` |
 | `outcome` | `Option`。絞り込みの結果（`nogoji_core::Stage2Outcome`）。`outcome.text` は Python の filtered の出力と同じ（ただし、漢字を足す変更を戻す処理、半分だけ残った書き換えを戻す処理、漢字の削除を戻す処理と、採点の上げ幅が小さい変更を戻す処理（どれも Rust だけ。下の「Python にない処理」）の分は違う）。段階1 だけなら `None` |
 | `final_text` | アプリに見せる文。絞り込みが失敗（出力が空・前置きの付け足しあり）なら段階2 に渡した文（`stage2_input()`。romaji 段階の出力、止めているときは段階1 の出力）。ひらがなにする処理を通したときは、その後の文（`outcome.text` はひらがなにする前のまま） |
-| `reverted()` | 絞り込みで元に戻した変更（位置は `stage2_input()` の文字の番号。差分のウィンドウの基準もこの文）。理由（`reason`）は絞り込みのもの（`kanji` など）と、Rust だけのもの（`romaji_fixed` / `kanji_added` / `partner_reverted` / `kanji_deleted` / `low_score_gain`） |
+| `reverted()` | 絞り込みで元に戻した変更（位置は `stage2_input()` の文字の番号。差分のウィンドウの基準もこの文）。理由（`reason`）は絞り込みのもの（`kanji` など）と、Rust だけのもの（`romaji_fixed` / `kanji_added` / `partner_reverted` / `kanji_deleted` / `low_score_gain` / `replaced_by_intent_fix`） |
 | `kana_style` | `Option`。ひらがなにする処理でひらがなにした箇所（`edits`。位置はこの処理に渡した文の文字の番号）と、解析できずに飛ばしたか（`failed`）。通さなかった（設定でオフ・旧経路の関数）なら `None`。`kana_style_edits()` は箇所だけ |
 | `score_gate` | `Option`。採点で戻す処理（`score_gate`）の数（上げ幅を測れた行・戻した行・測れずに残した行・想定外の採点の失敗・採点を呼んだ回数）。採点できない（段階2 がない・採点のコンテキストを作れなかった）なら `None` |
 | `unproofread_lines()` | 段階2 で直さなかった行（行番号は 1 から、理由は `too_long` / `empty_output`）。アプリは差分のウィンドウに出す |
-| `timings` | 段階ごとの時間（ミリ秒）。採点で戻す処理は `filter_ms` に含めず、`score_gate_ms` に分ける。ひらがなにする処理は `kana_style_ms`（通さなかったときは `None`）。1字ずつに割れた漢字を直す処理は `stage1_ms` に含めず、`split_kanji_ms` に分ける（通さなかったときは `None`） |
+| `intent_fix` | `Option`。意図どおりの直し（`intent_fix`）の記録（見つけた直す所と3つの行の点数・守る範囲で外したか `blocked`・当てた直す所の番号の並び `chosen`・飛ばした理由 `skipped` / `line_skips`・採点の失敗 `failed_scores`）。採点できない（段階2 がない・採点のコンテキストを作れなかった）なら `None` |
+| `timings` | 段階ごとの時間（ミリ秒）。採点で戻す処理は `filter_ms` に含めず、`score_gate_ms` に分ける。意図どおりの直しは `intent_fix_ms`（通さなかったときは `None`）。ひらがなにする処理は `kana_style_ms`（通さなかったときは `None`）。1字ずつに割れた漢字を直す処理は `stage1_ms` に含めず、`split_kanji_ms` に分ける（通さなかったときは `None`） |
 
 位置は、すべて文字（Unicode スカラー値）の番号です（`nogoji_core` と同じ）。
 
@@ -379,8 +382,40 @@ let now = proofreader.stage1_settings().threshold();
       - 1つの行に正しい直しと誤った変更があると、行全体の上げ幅でまとめて決まります（誤った変更が残るか、正しい直しも戻ります）。
       - 段階2 の誤った変更でも、採点がそちらを自然と見る（上げ幅 +2 以上）なら残ります
         （dev では正しい文での誤った変更 6 個のうち 3 個。作った文では「解けた」→「解いた」が +2.66 で残った）。
+  - 採点で戻す処理の後（`intent_fix`）: 仮名1字の打ち間違いを、意図した仮名に直します（例: 「プリンチ」→「プリント」、「メールそ」→「メールを」）。
+    段階2 は、仮名1字の打ち間違いを消したり別の語にしたりして、意図した語に戻せないことがあるためです。中身は、dev のデータで測った
+    Python の試作（2026-12-01。決めたのは Q125）と同じです。
+    - 段階2 に送る行ごと（採点で戻す処理と同じ行。行頭・行末の空白と改行は含まない）に、見つけて・採点して・1つまで当てます。
+      試作は文全体を見て1文に1つでしたが、行ごとにしたので、行が1つの文では試作と同じです（dev で、直す所と採点する行が同じことを確かめた）。
+    - 探す所は2つです（行の文の上。形態素は Sudachi の分割単位 C）。
+      - 片仮名の語: 辞書にない片仮名の語（2〜12 字）を、打ち間違い1つを逆にたどった候補に替えると、辞書の名詞1語になり、行の未知語が減る
+      - 助詞: 名詞の後ろの、仮名1〜2字の怪しい語（未知語・名詞・動詞（辞書形が する のものを除く）など）の位置の仮名1〜3字を替えると、
+        格助詞・係助詞・副助詞（は・が・を・に など）になる
+    - 打ち間違いの逆のたどり方: 仮名をキー列（ローマ字入力の打ち方。最大 8 通り）に戻し、キー1つの打ち間違い（隣のキー・入れ替え・抜け・余分）を
+      逆に当てて仮名に戻します。ッ・ー の打ち忘れと、濁点・小さい字の違いも逆に当てます。
+    - 守る範囲（コードブロック・インラインコード・URL（`nogoji_core::protected_spans`）と、romaji 段階が直した窓）に重なるか接する直す所は、
+      採点せずに外します（記録の `blocked` が `protected`）。
+    - 残りの直す所ごとに、段階2 のモデル（判定役と同じ採点）で行を3つ採点します。直した行（`lp_cand`。その行の段階2 の残した変更のうち、
+      直す所に重なるものは外し、ほかは当てる）、打ち間違いのままの行（`lp_base`）、今の出力の行（`lp_cur`）です。
+    - 当てるのは、上げ幅（`lp_cand - lp_base`）が片仮名の語で 15 以上・助詞で 8 以上、かつ `lp_cand - lp_cur` が -3 以上のものです。
+      助詞の濁点・小さい字の違いと、片仮名の語を1字消すだけの直しは当てません。満たすもののうち `lp_cand` がいちばん大きいもの
+      （同じなら先に見つけたもの）を、1行に1つだけ当てます（記録の `chosen` は当てた直す所の番号の並び）。
+    - 当てた直しは `outcome.kept` に入り、直す所に重なる段階2 の変更は戻します（理由は `RevertReason::ReplacedByIntentFix`、
+      名前は `replaced_by_intent_fix`）。`apply_edits(stage2_input, kept) == outcome.text` は前後とも成り立ちます。
+    - 文ごと飛ばすとき（理由は `intent_fix.skipped`）: 絞り込みが選り分けていない（空・付け足しあり。`not_filtered`）、残した変更を当てた文が出力と
+      合わない（`inconsistent`）、解析器が辞書形を求められない（偽の解析器など。`not_implemented`）。
+    - 行ごと飛ばすとき（`intent_fix.line_skips` に行の番号と理由）: 1つの行に収まらない段階2 の変更（改行を足す・消すものを含む）が触れる
+      （`unscorable_line`）、外していない直す所が 16 個より多い（`too_many`。dev の最大は 12 個）、形態素解析に失敗した（`analysis_error`）。
+    - 採点できない行（長すぎる・空）の直す所は当てません。ほかの採点の失敗と有限でない点数も当てず、`intent_fix.failed_scores` に数えます
+      （採点で戻す処理の `failed_scores` と同じ数え方）。
+    - 費用: 直す所がある行だけ採点します（dev の組と clean_holdout2 の 2391 文のうち 143 文。採点は1文で中央値 3 回・最大 13 回、時間は中央値 約 150ms）。
+      取り消しは、怪しい語ごと・助詞の窓ごとと、採点の前ごとに確かめます。
+    - アプリのログには時間と数だけを書きます（`intent_fix_ms` `intent_fixes` `intent_skipped` `intent_line_skips` `intent_failed`。文は書かない）。
+    - 並び順: Python の試作は、集合を回す所で並び順が起動ごとに変わります（直す所と候補の順。集合そのものは dev で変わらない）。
+      Rust は順を固定しています（隣のキーは文字の順、別の打ち方は長さ → 文字の順）。順が効くのは `lp_cand` がちょうど同じときだけです。
+    - 通すのは `Proofreader::proofread` と `Proofreader::finish_stage2` です。`finish_scored()` は通しません（形態素解析が要るため）。
   - 最後（`kana_style`）: ふつうはひらがなで書く語を、ひらがなにします（アプリの設定「ひらがなで書くのがふつうの語を、ひらがなにする」。既定でオン）。
-    - 採点で戻す処理より後に通すので、ここでの変更は戻されません。修正の強さ（段階1 の閾値）には関わりません。
+    - 採点で戻す処理・意図どおりの直しより後に通すので、ここでの変更は戻されません。修正の強さ（段階1 の閾値）には関わりません。
     - 通すのは `Pipeline::proofread`（`Proofreader::proofread`。`run_dataset --mode app` も）だけです。関数の `proofread_full` などの旧経路は通しません（Python との突き合わせのため）。
     - 形態素（Sudachi、分割単位 C）の品詞・活用の型・読み・前後の語で使い分けを見分けます。語と条件は `nogoji-core/src/kana_style/table.rs` の表です。
       ひらがなは表に書いてあり、Sudachi の読みからは作りません（読みが発音に寄せてあるため。例: 或いは → アルイワ）。活用する語は漢字の部分だけを替え、活用語尾は残します（出来なかった → できなかった）。
@@ -434,5 +469,7 @@ cd eval && uv run python -m nogoji_eval.report ../data/rust-model/rust-c-q__typo
 - `--mode romaji` は romaji 段階だけを通し、Python の `romaji_fix` の候補ファイルと同じ中身（範囲ごとの窓・候補の数・上位3件・余裕）を書きます。
   `--no-romaji` を付けると、ほかのモードで romaji 段階を止めます。
 - `--mode app` の行には、1字ずつに割れた漢字を直す処理の置き換えと数（`split_kanji`）と時間（`split_kanji_ms`）も書きます。
+  意図どおりの直しの記録（`intent_fix`: 見つけた直す所すべてと3つの行の点数・`blocked`・`chosen`・`skipped`・`line_skips`・`failed_scores`）と時間（`intent_fix_ms`）も書きます。
+- `examples/intent_fix_probe.rs` は、意図どおりの直しを Python の試作と突き合わせる例です（候補・文全体の直す所・モデルなしで行ごとに通して採点する行を出す・行の採点・この処理だけを通す、の5つのモード）。
 - `--mode stage1` は段階1 だけ、`full` は段階1 → 段階2 → 絞り込み、`q-on-py` は Python の段階1 の出力を段階2 に通します（段階2 だけを比べるため）。`app` はアプリの入口 `Proofreader::proofread()` をそのまま通し、`final_text` を `output` に書きます（`rust-app__<name>.jsonl`）。ひらがなにする処理も既定どおり通し、ひらがなにした箇所を `kana_style_edits` に書きます。
 - 出力は `data/rust-model/`（git の対象外）に書きます。非公開の評価用データの文を含むので、コミットしません。端末には件数と時間だけを出します。

@@ -48,3 +48,11 @@ required-features = ["llama"]
 [[example]]
 name = "run_romaji_full"
 required-features = ["llama"]
+
+[[example]]
+name = "intent_fix_probe"
+required-features = ["llama"]
+
+[[test]]
+name = "intent_fix_sudachi"
+required-features = ["llama"]
