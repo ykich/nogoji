@@ -9,8 +9,11 @@ publish = false
 
 [features]
 default = ["llama"]
-# llama.cpp（Metal）でモデルを動かす実装。外すと、モデルに依存しない部分（プロンプト・段取り）だけをビルドする
+# llama.cpp でモデルを動かす実装。macOS では Metal（GPU）を使う。外すと、モデルに依存しない部分（プロンプト・段取り）だけをビルドする
 llama = ["dep:llama-cpp-2", "dep:llama-cpp-sys-2", "sudachi"]
+# macOS 以外で NVIDIA の GPU を使う（CUDA Toolkit が要る）。付けなければ CPU だけで動かす。
+# macOS では付けない（Metal と一緒に llama.cpp へ渡り、組み立てが壊れる）
+cuda = ["llama", "llama-cpp-2/cuda"]
 # Sudachi（sudachi.rs）を段階1 の形態素解析として使う実装（`Analyzer for SudachiReading`）
 sudachi = ["nogoji-core/sudachi"]
 
@@ -18,9 +21,14 @@ sudachi = ["nogoji-core/sudachi"]
 nogoji-core = { path = "../nogoji-core", default-features = false }
 thiserror = "=2.0.21"
 serde = { version = "=1.0.229", features = ["derive"] }
-llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["metal"], optional = true }
+llama-cpp-2 = { version = "=0.1.161", default-features = false, optional = true }
 # flash attention の設定値（llama_flash_attn_type）は sys クレートの型で、llama-cpp-2 からは再公開されていない
 llama-cpp-sys-2 = { version = "=0.1.161", default-features = false, optional = true }
+
+# Metal は macOS のときだけ付ける（ほかの OS では組み立てられない）。
+# 版と default-features は上の [dependencies] の llama-cpp-2 とそろえる（Cargo が 1 つの依存にまとめるため）
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["metal"], optional = true }
 
 [dev-dependencies]
 serde_json = "=1.0.154"
