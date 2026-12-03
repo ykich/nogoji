@@ -14,6 +14,9 @@ llama = ["dep:llama-cpp-2", "dep:llama-cpp-sys-2", "sudachi"]
 # macOS 以外で NVIDIA の GPU を使う（CUDA Toolkit が要る）。付けなければ CPU だけで動かす。
 # macOS では付けない（Metal と一緒に llama.cpp へ渡り、組み立てが壊れる）
 cuda = ["llama", "llama-cpp-2/cuda"]
+# macOS 以外で Vulkan に対応した GPU（NVIDIA・AMD・Intel）を使う。組み立てには Vulkan SDK（glslc 付き）、
+# 動かすには Vulkan に対応した GPU のドライバが要る。macOS では付けない（Metal を使う）
+vulkan = ["llama", "llama-cpp-2/vulkan"]
 # Sudachi（sudachi.rs）を段階1 の形態素解析として使う実装（`Analyzer for SudachiReading`）
 sudachi = ["nogoji-core/sudachi"]
 
