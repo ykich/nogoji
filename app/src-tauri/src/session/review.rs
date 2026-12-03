@@ -15,7 +15,7 @@ use crate::diffview::{self, DiffView};
 use crate::engine::{Engine, Job, JobError, JobEvent, Proofread};
 use crate::engine_state::{EngineStatus, MESSAGE_STOPPED};
 use crate::log;
-use crate::platform::os::apps::AppRef;
+use crate::platform::os::apps::Target;
 use crate::state::{Effect, Event};
 use crate::textio::capture::Captured;
 use crate::textio::guard::RestoreGuard;
@@ -142,7 +142,7 @@ fn decision(receiver: &Receiver<SessionMsg>) -> Decision {
 /// reason, and close on Enter / Esc.
 fn problem(
     app: &AppHandle,
-    target: &AppRef,
+    target: &Target,
     guard: RestoreGuard,
     receiver: &Receiver<SessionMsg>,
     message: &str,
@@ -164,7 +164,7 @@ fn problem(
 
 /// A finished proofread, waiting for the user's decision.
 struct Pending {
-    target: AppRef,
+    target: Target,
     original: String,
     proofread: Proofread,
     count_after_copy: isize,
@@ -229,7 +229,7 @@ fn decide(
 fn show_result(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     context: &RecordContext<'_>,
     diff: DiffView,
     copied: (isize, RestoreGuard),
@@ -259,7 +259,7 @@ fn allow_record(app: &AppHandle, source: &str, output: &str) {
 fn unchanged(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     context: &RecordContext<'_>,
     notes: Vec<String>,
     receiver: &Receiver<SessionMsg>,
@@ -279,7 +279,7 @@ fn unchanged(
 pub(super) fn apply_and_report(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     output: &str,
     count_after_copy: isize,
     guard: RestoreGuard,

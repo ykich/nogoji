@@ -31,7 +31,7 @@ use crate::feedback;
 use crate::log;
 use crate::notices;
 use crate::onboarding;
-use crate::platform::os::apps::{self, AppRef};
+use crate::platform::os::apps::{self, Target};
 use crate::platform::os::keys;
 use crate::quit::{self, QuitState};
 use crate::select_all;
@@ -385,7 +385,7 @@ fn unavailable(app: &AppHandle, receiver: &Receiver<SessionMsg>, message: &str) 
 
 /// Hides the window, clears the text from it and returns focus to the app
 /// the text came from.
-fn leave_window(app: &AppHandle, target: &AppRef) -> bool {
+fn leave_window(app: &AppHandle, target: &Target) -> bool {
     ui_windows::hide_proofread(app);
     set_view(app, View::Idle);
     match apps::reactivate_and_wait(app, target, apps::REACTIVATE_TIMEOUT) {
@@ -426,7 +426,7 @@ fn show_message(app: &AppHandle, message: &str) {
 }
 
 /// Ends a flow without pasting.
-fn close(app: &AppHandle, target: &AppRef, outcome: Outcome) -> Outcome {
+fn close(app: &AppHandle, target: &Target, outcome: Outcome) -> Outcome {
     leave_window(app, target);
     undo_select_all(app, target);
     outcome
@@ -437,7 +437,7 @@ fn close(app: &AppHandle, target: &AppRef, outcome: Outcome) -> Outcome {
 /// Like the paste, waits `paste_delay` first: the app is frontmost again,
 /// but its text field may not have the keyboard yet, and a → sent too
 /// early would be lost.
-fn undo_select_all(app: &AppHandle, target: &AppRef) {
+fn undo_select_all(app: &AppHandle, target: &Target) {
     let selected_all = std::mem::take(&mut controller(app).lock().selected_all);
     if select_all::needs_deselect(selected_all, false) {
         sleep(app.state::<AppState>().config().paste_delay);
@@ -450,7 +450,7 @@ fn undo_select_all(app: &AppHandle, target: &AppRef) {
 fn apply(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     output: &str,
     count_after_copy: isize,
     mut guard: RestoreGuard,

@@ -17,7 +17,7 @@ use super::guard::RestoreGuard;
 use super::Outcome;
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::apps::AppRef;
+use crate::platform::os::apps::Target;
 use crate::platform::os::{focus, keys};
 use crate::platform::Shortcut;
 use crate::select_all::{self, EmptyAction, Refusal};
@@ -32,7 +32,7 @@ const SELECT_ALL_SETTLE: Duration = Duration::from_millis(50);
 pub fn copy_whole_field(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     guard: &mut RestoreGuard,
     baseline: isize,
 ) -> Result<(String, isize), Outcome> {
@@ -81,7 +81,7 @@ pub fn copy_whole_field(
 /// Undoes the whole-field selection with →, so the next keystroke cannot
 /// replace the whole text. Only if the target is still frontmost: the key
 /// must not land in another app.
-pub fn deselect(app: &AppHandle, target: &AppRef) {
+pub fn deselect(app: &AppHandle, target: &Target) {
     if ensure_still_frontmost(app, target, "before → (deselect)").is_err() {
         return;
     }

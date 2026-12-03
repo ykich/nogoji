@@ -9,7 +9,7 @@ use super::guard::RestoreGuard;
 use super::{millis, Outcome, PasteAbort};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::apps::{self, AppRef};
+use crate::platform::os::apps::{self, Target};
 use crate::platform::os::keys;
 use crate::platform::Shortcut;
 
@@ -18,13 +18,13 @@ const ABORT_MAIN_THREAD: Outcome = Outcome::PasteAborted(PasteAbort::MainThread)
 
 /// Confirms the app we copied from is still frontmost, so the paste cannot
 /// land in another app.
-fn ensure_frontmost(app: &AppHandle, target: &AppRef, stage: &'static str) -> Result<(), Outcome> {
+fn ensure_frontmost(app: &AppHandle, target: &Target, stage: &'static str) -> Result<(), Outcome> {
     match apps::frontmost(app) {
-        Ok(Some(current)) if current.pid == target.pid => Ok(()),
+        Ok(Some(current)) if current.same_as(target) => Ok(()),
         Ok(Some(current)) => {
             log::line(&format!(
-                "paste skipped ({stage}): frontmost is now {} pid={}",
-                current.bundle_id, current.pid
+                "paste skipped ({stage}): frontmost is now {}",
+                current.log_label()
             ));
             Err(ABORT_FRONTMOST_CHANGED)
         }
@@ -44,7 +44,7 @@ fn ensure_frontmost(app: &AppHandle, target: &AppRef, stage: &'static str) -> Re
 pub fn paste(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     output: &str,
     guard: &mut RestoreGuard,
 ) -> Outcome {

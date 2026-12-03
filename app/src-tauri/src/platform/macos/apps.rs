@@ -16,16 +16,34 @@ const UNKNOWN_BUNDLE_ID: &str = "<unknown>";
 const FRONTMOST_POLL: Duration = Duration::from_millis(10);
 pub const REACTIVATE_TIMEOUT: Duration = Duration::from_millis(1_000);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppRef {
+/// The app the text comes from and goes back to. On macOS an app is a
+/// process: two targets are the same when their pids are.
+#[derive(Debug, Clone)]
+pub struct Target {
     pub pid: i32,
-    pub bundle_id: String,
+    bundle_id: String,
 }
 
-impl AppRef {
+impl Target {
+    /// True when `other` is the same app (same pid; the bundle id is only
+    /// for the log).
+    pub fn same_as(&self, other: &Target) -> bool {
+        self.pid == other.pid
+    }
+
     /// True when this is nogoji's own process.
     pub fn is_self(&self) -> bool {
         u32::try_from(self.pid).is_ok_and(|pid| pid == std::process::id())
+    }
+
+    /// Short name for the log: the bundle id (`<unknown>` without one).
+    pub fn log_name(&self) -> &str {
+        &self.bundle_id
+    }
+
+    /// Full name for the log: `<bundle id> pid=<pid>`.
+    pub fn log_label(&self) -> String {
+        format!("{} pid={}", self.bundle_id, self.pid)
     }
 }
 
@@ -55,9 +73,9 @@ pub fn accessibility_trusted() -> bool {
 }
 
 /// Main thread only (enforced by the marker).
-fn frontmost_now(_mtm: MainThreadMarker) -> Option<AppRef> {
+fn frontmost_now(_mtm: MainThreadMarker) -> Option<Target> {
     let app = NSWorkspace::sharedWorkspace().frontmostApplication()?;
-    Some(AppRef {
+    Some(Target {
         pid: app.processIdentifier(),
         bundle_id: app
             .bundleIdentifier()
@@ -68,7 +86,7 @@ fn frontmost_now(_mtm: MainThreadMarker) -> Option<AppRef> {
 
 /// The frontmost app, asked on the main thread. The main run loop is free,
 /// so the answer is current (the spike had to spin the run loop by hand).
-pub fn frontmost(app: &AppHandle) -> Result<Option<AppRef>, MainThreadError> {
+pub fn frontmost(app: &AppHandle) -> Result<Option<Target>, MainThreadError> {
     on_main(app, frontmost_now)
 }
 
@@ -93,7 +111,7 @@ fn request_activation(mtm: MainThreadMarker, pid: i32) -> Option<bool> {
 /// Hands focus back to `target` and waits until it is frontmost again.
 pub fn reactivate_and_wait(
     app: &AppHandle,
-    target: &AppRef,
+    target: &Target,
     timeout: Duration,
 ) -> Result<Refocused, AppError> {
     let started = Instant::now();
@@ -113,5 +131,31 @@ pub fn reactivate_and_wait(
             return Err(AppError::FocusTimeout { activate_accepted });
         }
         sleep(FRONTMOST_POLL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(pid: i32, bundle_id: &str) -> Target {
+        Target {
+            pid,
+            bundle_id: bundle_id.to_owned(),
+        }
+    }
+
+    #[test]
+    fn targets_are_the_same_app_when_their_pids_match() {
+        let a = target(42, "com.example.editor");
+        assert!(a.same_as(&target(42, UNKNOWN_BUNDLE_ID)));
+        assert!(!a.same_as(&target(43, "com.example.editor")));
+    }
+
+    #[test]
+    fn the_log_names_keep_the_old_line_format() {
+        let a = target(42, "com.example.editor");
+        assert_eq!(a.log_name(), "com.example.editor");
+        assert_eq!(a.log_label(), "com.example.editor pid=42");
     }
 }

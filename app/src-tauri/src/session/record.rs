@@ -22,7 +22,7 @@ use crate::feedback::{
 };
 use crate::fsutil;
 use crate::log;
-use crate::platform::os::apps::AppRef;
+use crate::platform::os::apps::Target;
 use crate::textio::clipboard::Clipboard;
 use crate::textio::guard::RestoreGuard;
 use crate::textio::{Outcome, PasteAbort};
@@ -52,7 +52,7 @@ pub fn feedback_path(app: &AppHandle) -> PathBuf {
 pub(super) fn record_and_paste(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     context: &RecordContext<'_>,
     gold: &str,
     recording: Recording,

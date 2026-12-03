@@ -10,7 +10,7 @@ use super::guard::RestoreGuard;
 use super::{millis, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::apps::{self, AppRef};
+use crate::platform::os::apps::{self, Target};
 use crate::platform::os::keys;
 use crate::platform::os::main_thread::MainThreadError;
 use crate::platform::Shortcut;
@@ -36,7 +36,7 @@ const ABORT_MAIN_THREAD: Outcome = Outcome::Aborted("main thread unavailable");
 /// The selected text, plus what is needed to paste back and clean up.
 pub struct Captured {
     /// The app the text was copied from.
-    pub target: AppRef,
+    pub target: Target,
     pub text: String,
     /// changeCount right after the copy settled.
     pub change_count: isize,
@@ -123,7 +123,7 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
 fn copy_text(
     app: &AppHandle,
     config: &Config,
-    target: &AppRef,
+    target: &Target,
     guard: &mut RestoreGuard,
     baseline: isize,
 ) -> Result<(String, isize, bool), Outcome> {
@@ -175,15 +175,15 @@ fn arm_after_failed_wait(guard: &mut RestoreGuard, baseline: isize) {
 /// Aborts the capture if another app came to the front.
 pub(super) fn ensure_still_frontmost(
     app: &AppHandle,
-    target: &AppRef,
+    target: &Target,
     stage: &str,
 ) -> Result<(), Outcome> {
     match apps::frontmost(app) {
-        Ok(Some(current)) if current.pid == target.pid => Ok(()),
+        Ok(Some(current)) if current.same_as(target) => Ok(()),
         Ok(current) => {
             log::line(&format!(
                 "copy aborted ({stage}): frontmost is now {}",
-                current.map_or_else(|| "<unknown>".to_owned(), |app| app.bundle_id)
+                current.map_or_else(|| "<unknown>".to_owned(), |app| app.log_name().to_owned())
             ));
             Err(Outcome::Aborted("frontmost app changed during copy"))
         }
@@ -212,14 +212,11 @@ fn selection_from(waited: CopyWait, guard: &mut RestoreGuard) -> Result<(String,
 }
 
 /// The app in front, unless it is nogoji itself.
-pub fn frontmost_target(app: &AppHandle) -> Result<AppRef, Outcome> {
+pub fn frontmost_target(app: &AppHandle) -> Result<Target, Outcome> {
     let Some(target) = apps::frontmost(app).map_err(main_thread_failed)? else {
         return Err(Outcome::Aborted("frontmost app unknown"));
     };
-    log::line(&format!(
-        "hotkey frontmost={} pid={}",
-        target.bundle_id, target.pid
-    ));
+    log::line(&format!("hotkey frontmost={}", target.log_label()));
     if target.is_self() {
         // e.g. the hotkey was pressed in nogoji's own settings window.
         return Err(Outcome::Aborted("frontmost app is nogoji itself"));
