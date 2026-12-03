@@ -13,7 +13,7 @@ use crate::app_state::AppState;
 use crate::licenses;
 use crate::log;
 use crate::onboarding;
-use crate::platform::os::window::place_window;
+use crate::platform::os::place_window;
 use crate::platform::PlaceError;
 use crate::session;
 use crate::window_size::{self, WindowSize};

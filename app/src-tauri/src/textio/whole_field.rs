@@ -17,8 +17,7 @@ use super::guard::RestoreGuard;
 use super::Outcome;
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::apps::Target;
-use crate::platform::os::{focus, keys};
+use crate::platform::os::{self, Target};
 use crate::platform::Shortcut;
 use crate::select_all::{self, EmptyAction, Refusal};
 use crate::transform::char_count;
@@ -36,12 +35,12 @@ pub fn copy_whole_field(
     guard: &mut RestoreGuard,
     baseline: isize,
 ) -> Result<(String, isize), Outcome> {
-    let focus = focus::focused_element(target);
+    let focus = os::focused_element(target);
     let kind = select_all::classify_focus(&focus);
     // The role names a kind of element (e.g. AXTextArea), never its text.
     log::line(&format!(
         "select-all: focused role={} secure_input={} kind={kind:?}",
-        focus::loggable_role(focus.platform_role.as_deref()),
+        os::loggable_role(focus.platform_role.as_deref()),
         focus.secure_input
     ));
     match select_all::after_no_selection(true, kind) {
@@ -50,7 +49,7 @@ pub fn copy_whole_field(
         EmptyAction::NoSelection => return Err(Outcome::NoSelection),
     }
     ensure_still_frontmost(app, target, "before Cmd+A")?;
-    if let Err(error) = keys::send(Shortcut::SelectAll) {
+    if let Err(error) = os::send(Shortcut::SelectAll) {
         log::line(&format!("select-all skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+A"));
     }
@@ -85,7 +84,7 @@ pub fn deselect(app: &AppHandle, target: &Target) {
     if ensure_still_frontmost(app, target, "before → (deselect)").is_err() {
         return;
     }
-    match keys::send(Shortcut::Collapse) {
+    match os::send(Shortcut::Collapse) {
         Ok(()) => log::line("select-all: selection undone (→)"),
         Err(error) => log::line(&format!("select-all: deselect failed: {error}")),
     }

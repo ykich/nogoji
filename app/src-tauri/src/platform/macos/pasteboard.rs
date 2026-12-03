@@ -1,7 +1,7 @@
 //! Pasteboard: full snapshot, restore, and transient writes.
 //!
 //! Every function taking `&NSPasteboard` must be called on the main thread
-//! (see the table in `textio`); [`super::clipboard`] wraps them accordingly.
+//! (see the table in [`super`]); [`super::clipboard`] wraps them accordingly.
 //! The snapshot itself is plain Rust data and may be held on any thread.
 
 use objc2::rc::Retained;

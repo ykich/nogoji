@@ -13,7 +13,7 @@ use crate::download::progress::Snapshot;
 use crate::engine::Engine;
 use crate::engine_state::EngineStatus;
 use crate::notices;
-use crate::platform::os::apps;
+use crate::platform::os;
 
 /// What the consent part says. Mirrors `Status` in onboarding-choice.ts.
 #[derive(Debug, Serialize)]
@@ -88,7 +88,7 @@ pub fn onboarding_cancel(app: AppHandle) -> Result<(), CommandError> {
 /// Whether macOS trusts nogoji for Accessibility now.
 #[tauri::command]
 pub fn onboarding_accessibility() -> bool {
-    apps::input_permitted()
+    os::input_permitted()
 }
 
 /// 「システム設定を開く」. `async`: it waits for `open` to return, which must

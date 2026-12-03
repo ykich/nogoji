@@ -7,22 +7,8 @@
 //! The flow runs on a background thread (one per hotkey press), because it
 //! sleeps and polls for up to several seconds and must not freeze the UI.
 //!
-//! | Call | Thread | Why |
-//! |---|---|---|
-//! | `NSPasteboard` (changeCount, read, write, restore) | main | AppKit; Apple documents no thread-safety guarantee for it, and `Retained<NSPasteboard>` is not `Send`. |
-//! | `NSWorkspace.frontmostApplication`, `NSRunningApplication` activation, `NSApplication.yieldActivation…` | main | `NSApplication` is main-thread-only; `NSRunningApplication` properties only update while the main run loop turns, which it now does freely because the flow no longer blocks it. |
-//! | `CGEventSource` key/flag state, `CGEvent` create/post | background | Core Graphics (Quartz Event Services) is plain C with no main-thread requirement in its documentation; the objc2 bindings ask for no `MainThreadMarker`. |
-//! | `AXIsProcessTrusted` | background | Plain C query, no main-thread requirement. |
-//! | every `sleep` and poll loop | background | Never block the main thread. |
-//!
-//! Main-thread calls go through [`main_thread::on_main`]: one short closure
-//! per call, result sent back over a channel. Data crossing threads is plain
-//! Rust (`String`, `Vec<u8>`, `isize`); Objective-C objects never leave the
-//! main closure. That is why [`pasteboard::Snapshot`] owns its bytes instead
-//! of holding `NSData` as the spike did.
-//!
-//! [`main_thread::on_main`]: crate::platform::macos::main_thread::on_main
-//! [`pasteboard::Snapshot`]: crate::platform::macos::pasteboard::Snapshot
+//! Which OS call runs on which thread is listed in the OS module
+//! (`crate::platform::os`; macOS: the table in `crate::platform::macos`).
 //!
 //! # Privacy
 //!
@@ -48,7 +34,7 @@ pub enum Outcome {
     /// Nothing was selected and the whole field was not taken; told why.
     WholeFieldRefused(crate::select_all::Refusal),
     /// The OS said this app cannot be driven; nothing was copied. Told why.
-    TargetRefused(crate::platform::os::apps::TargetRefusal),
+    TargetRefused(crate::platform::os::TargetRefusal),
 }
 
 /// Why a confirmed paste was dropped. Each has a short Japanese message for

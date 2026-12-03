@@ -8,9 +8,7 @@ use tauri::AppHandle;
 
 use super::millis;
 use crate::log;
-use crate::platform::os::clipboard;
-use crate::platform::os::main_thread::MainThreadError;
-use crate::platform::os::pasteboard::Snapshot;
+use crate::platform::os::{clipboard, CallError, ClipboardSnapshot};
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
 
 #[derive(Clone)]
@@ -23,16 +21,16 @@ impl Clipboard {
         Self { app: app.clone() }
     }
 
-    pub fn change_count(&self) -> Result<ChangeCount, MainThreadError> {
+    pub fn change_count(&self) -> Result<ChangeCount, CallError> {
         clipboard::change_count(&self.app)
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot, MainThreadError> {
+    pub fn snapshot(&self) -> Result<ClipboardSnapshot, CallError> {
         clipboard::snapshot(&self.app)
     }
 
     /// The text belongs to the change count read with it.
-    pub fn read_text(&self) -> Result<TextRead, MainThreadError> {
+    pub fn read_text(&self) -> Result<TextRead, CallError> {
         clipboard::read_text(&self.app)
     }
 
@@ -41,7 +39,7 @@ impl Clipboard {
     pub fn write_transient(
         &self,
         text: String,
-    ) -> Result<Result<ChangeCount, WriteFailed>, MainThreadError> {
+    ) -> Result<Result<ChangeCount, WriteFailed>, CallError> {
         clipboard::write_transient(&self.app, text)
     }
 
@@ -49,14 +47,14 @@ impl Clipboard {
     /// since `expected` (then the newer content wins).
     pub fn restore_if_unchanged(
         &self,
-        snapshot: Snapshot,
+        snapshot: ClipboardSnapshot,
         expected: ChangeCount,
-    ) -> Result<RestoreReport, MainThreadError> {
+    ) -> Result<RestoreReport, CallError> {
         clipboard::restore_if_unchanged(&self.app, snapshot, expected)
     }
 
     /// Restores and logs what happened. Used by the guard.
-    pub fn restore_and_log(&self, snapshot: Snapshot, expected: ChangeCount) {
+    pub fn restore_and_log(&self, snapshot: ClipboardSnapshot, expected: ChangeCount) {
         let step = Instant::now();
         match self.restore_if_unchanged(snapshot, expected) {
             Ok(RestoreReport::Restored(restored)) => log::line(&format!(

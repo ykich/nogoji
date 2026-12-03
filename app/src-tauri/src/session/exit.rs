@@ -10,7 +10,7 @@ use crate::app_state::AppState;
 use crate::engine::Engine;
 use crate::log;
 use crate::onboarding;
-use crate::platform::os::{apps, keys};
+use crate::platform::os;
 use crate::quit::{self, ExitDecision, FlowLimits, QuitState};
 use crate::textio::{capture, millis};
 
@@ -83,9 +83,9 @@ fn stop_late_download(app: &AppHandle, code: i32, first_request: bool) -> bool {
 fn flow_wait_limit(app: &AppHandle) -> Duration {
     let config = app.state::<AppState>().config();
     quit::wait_limit(&FlowLimits {
-        key_release: keys::KEY_RELEASE_TIMEOUT,
+        key_release: os::KEY_RELEASE_TIMEOUT,
         copy_wait: capture::copy_wait_limit(config.copy_timeout),
-        refocus: apps::REFOCUS_TIMEOUT,
+        refocus: os::REFOCUS_TIMEOUT,
         paste_delay: config.paste_delay,
         restore_delay: config.restore_delay,
         notice: NOTICE_DURATION,

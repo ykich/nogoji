@@ -22,7 +22,7 @@ use crate::feedback::{
 };
 use crate::fsutil;
 use crate::log;
-use crate::platform::os::apps::Target;
+use crate::platform::os::Target;
 use crate::textio::clipboard::Clipboard;
 use crate::textio::guard::RestoreGuard;
 use crate::textio::{Outcome, PasteAbort};

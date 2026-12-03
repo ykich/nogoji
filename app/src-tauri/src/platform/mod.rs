@@ -49,7 +49,7 @@ pub struct TextRead {
 
 /// A transient write that failed; the clipboard may already be cleared.
 pub struct WriteFailed {
-    pub error: os::pasteboard::PasteboardError,
+    pub error: os::ClipboardError,
     /// Change count right after the failed attempt.
     pub change_count: ChangeCount,
 }
@@ -73,7 +73,7 @@ pub enum RestoreReport {
         current: ChangeCount,
         expected: ChangeCount,
     },
-    Failed(os::pasteboard::PasteboardError),
+    Failed(os::ClipboardError),
 }
 
 /// Why the proofread window could not be placed (see `os::place_window`).
@@ -81,5 +81,5 @@ pub enum PlaceError {
     /// Tauri has no native window for it.
     NoNativeWindow(tauri::Error),
     /// The OS call itself failed (macOS: the main thread did not answer).
-    Call(os::main_thread::MainThreadError),
+    Call(os::CallError),
 }

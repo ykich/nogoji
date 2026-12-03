@@ -31,8 +31,7 @@ use crate::feedback;
 use crate::log;
 use crate::notices;
 use crate::onboarding;
-use crate::platform::os::apps::{self, Target};
-use crate::platform::os::keys;
+use crate::platform::os::{self, Target};
 use crate::quit::{self, QuitState};
 use crate::select_all;
 use crate::state::{transition, Effect, Event, Phase};
@@ -328,7 +327,7 @@ fn session_steps(
     if let JobPlan::Unavailable(message) = plan_job(&app.state::<Engine>().status()) {
         return unavailable(app, receiver, &message);
     }
-    if !apps::input_permitted() {
+    if !os::input_permitted() {
         notices::accessibility_missing(app);
         controller(app).dispatch(Event::CaptureFailed);
         return Outcome::Aborted("accessibility permission missing");
@@ -390,7 +389,7 @@ fn unavailable(app: &AppHandle, receiver: &Receiver<SessionMsg>, message: &str) 
 fn leave_window(app: &AppHandle, target: &Target) -> bool {
     ui_windows::hide_proofread(app);
     set_view(app, View::Idle);
-    match apps::return_focus(app, target) {
+    match os::return_focus(app, target) {
         Ok(refocus) => {
             log::line(&format!(
                 "refocus ms={} activate_accepted={}",
@@ -471,7 +470,7 @@ fn apply(
         }
     }
     // The Enter key that confirmed may still be down.
-    if let Err(error) = keys::wait_keys_released(keys::KEY_RELEASE_TIMEOUT) {
+    if let Err(error) = os::wait_keys_released(os::KEY_RELEASE_TIMEOUT) {
         log::line(&format!("paste skipped: {error}"));
         return Outcome::PasteAborted(PasteAbort::KeysHeld);
     }

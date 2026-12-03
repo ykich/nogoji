@@ -10,9 +10,7 @@ use super::guard::RestoreGuard;
 use super::{millis, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::apps::{self, Target};
-use crate::platform::os::keys;
-use crate::platform::os::main_thread::MainThreadError;
+use crate::platform::os::{self, CallError, Target};
 use crate::platform::Shortcut;
 use crate::transform::char_count;
 
@@ -66,7 +64,7 @@ fn expectation_after_failed_wait(baseline: isize, current: isize) -> Option<isiz
     (current != baseline).then_some(current)
 }
 
-pub(super) fn main_thread_failed(error: MainThreadError) -> Outcome {
+pub(super) fn main_thread_failed(error: CallError) -> Outcome {
     log::line(&format!("flow aborted: {error}"));
     ABORT_MAIN_THREAD
 }
@@ -76,8 +74,8 @@ pub(super) fn main_thread_failed(error: MainThreadError) -> Outcome {
 pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
     let target = frontmost_target(app)?;
     // Before the clipboard is touched or a key is sent.
-    apps::can_drive(&target).map_err(Outcome::TargetRefused)?;
-    match keys::wait_keys_released(keys::KEY_RELEASE_TIMEOUT) {
+    os::can_drive(&target).map_err(Outcome::TargetRefused)?;
+    match os::wait_keys_released(os::KEY_RELEASE_TIMEOUT) {
         Ok(waited) => log::line(&format!("keys-released ms={}", millis(waited))),
         Err(error) => {
             log::line(&format!("copy skipped: {error}"));
@@ -147,7 +145,7 @@ pub(super) fn copy_into(
     guard: &mut RestoreGuard,
     baseline: isize,
 ) -> Result<(String, isize), Outcome> {
-    if let Err(error) = keys::send(Shortcut::Copy) {
+    if let Err(error) = os::send(Shortcut::Copy) {
         log::line(&format!("copy skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+C"));
     }
@@ -180,7 +178,7 @@ pub(super) fn ensure_still_frontmost(
     target: &Target,
     stage: &str,
 ) -> Result<(), Outcome> {
-    match apps::frontmost(app) {
+    match os::frontmost(app) {
         Ok(Some(current)) if current.same_as(target) => Ok(()),
         Ok(current) => {
             log::line(&format!(
@@ -215,7 +213,7 @@ fn selection_from(waited: CopyWait, guard: &mut RestoreGuard) -> Result<(String,
 
 /// The app in front, unless it is nogoji itself.
 pub fn frontmost_target(app: &AppHandle) -> Result<Target, Outcome> {
-    let Some(target) = apps::frontmost(app).map_err(main_thread_failed)? else {
+    let Some(target) = os::frontmost(app).map_err(main_thread_failed)? else {
         return Err(Outcome::Aborted("frontmost app unknown"));
     };
     log::line(&format!("hotkey frontmost={}", target.log_label()));
@@ -227,7 +225,7 @@ pub fn frontmost_target(app: &AppHandle) -> Result<Target, Outcome> {
 }
 
 /// Waits until changeCount has stopped moving and returns it.
-fn settle_change_count(clipboard: &Clipboard) -> Result<isize, MainThreadError> {
+fn settle_change_count(clipboard: &Clipboard) -> Result<isize, CallError> {
     let mut count = clipboard.change_count()?;
     for _ in 0..COPY_SETTLE_MAX_ROUNDS {
         sleep(COPY_SETTLE);
@@ -247,7 +245,7 @@ fn wait_for_copy(
     clipboard: &Clipboard,
     baseline: isize,
     timeout: Duration,
-) -> Result<CopyWait, MainThreadError> {
+) -> Result<CopyWait, CallError> {
     let started = Instant::now();
     let mut changed = false;
     loop {
@@ -281,7 +279,7 @@ fn wait_for_late_copy(
     baseline: isize,
     timeout: Duration,
     started: Instant,
-) -> Result<CopyWait, MainThreadError> {
+) -> Result<CopyWait, CallError> {
     sleep(COPY_LATE_GRACE);
     if clipboard.change_count()? != baseline {
         let count = settle_change_count(clipboard)?;

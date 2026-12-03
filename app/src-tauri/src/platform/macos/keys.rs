@@ -1,7 +1,7 @@
 //! Synthetic Cmd+C / Cmd+V via CGEvent, and waiting for physical key release.
 //! Requires the Accessibility permission; without it posting silently no-ops.
 //!
-//! Runs on the flow's background thread (see the table in `textio`).
+//! Runs on the flow's background thread (see the table in [`super`]).
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};

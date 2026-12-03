@@ -1,7 +1,7 @@
 //! Puts the user's clipboard back on every exit path.
 
 use super::clipboard::Clipboard;
-use crate::platform::os::pasteboard::Snapshot;
+use crate::platform::os::ClipboardSnapshot;
 use crate::platform::ChangeCount;
 
 /// Restores the snapshot when dropped, so every exit path (including a
@@ -14,13 +14,13 @@ use crate::platform::ChangeCount;
 /// answers, the failure is logged and the drop returns.
 pub struct RestoreGuard {
     clipboard: Clipboard,
-    snapshot: Option<Snapshot>,
+    snapshot: Option<ClipboardSnapshot>,
     /// The changeCount we last saw or produced ourselves.
     expected_count: Option<ChangeCount>,
 }
 
 impl RestoreGuard {
-    pub fn new(clipboard: Clipboard, snapshot: Snapshot) -> Self {
+    pub fn new(clipboard: Clipboard, snapshot: ClipboardSnapshot) -> Self {
         Self {
             clipboard,
             snapshot: Some(snapshot),
