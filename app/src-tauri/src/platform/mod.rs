@@ -75,3 +75,11 @@ pub enum RestoreReport {
     },
     Failed(os::pasteboard::PasteboardError),
 }
+
+/// Why the proofread window could not be placed (see `os::place_window`).
+pub enum PlaceError {
+    /// Tauri has no native window for it.
+    NoNativeWindow(tauri::Error),
+    /// The OS call itself failed (macOS: the main thread did not answer).
+    Call(os::main_thread::MainThreadError),
+}

@@ -8,3 +8,4 @@ pub mod focus;
 pub mod keys;
 pub mod main_thread;
 pub mod pasteboard;
+pub mod window;
