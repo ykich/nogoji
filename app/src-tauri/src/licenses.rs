@@ -5,7 +5,7 @@
 //! The file is also in `bundle.resources` in tauri.conf.json, for anyone
 //! looking in the bundle.
 //!
-//! The window is not in tauri.conf.json: `windows::show_licenses` creates it
+//! The window is not in tauri.conf.json: `ui_windows::show_licenses` creates it
 //! on the first press of 「ライセンスの全文を開く」, so a start of the app
 //! never pays for its webview.
 
@@ -59,7 +59,7 @@ mod tests {
         let windows = conf["app"]["windows"].as_array().expect("windows list");
         assert!(windows
             .iter()
-            .all(|window| window["label"] != crate::windows::LICENSES_LABEL));
+            .all(|window| window["label"] != crate::ui_windows::LICENSES_LABEL));
     }
 
     #[test]
@@ -80,7 +80,7 @@ mod tests {
                 .expect("capabilities/licenses.json");
         assert_eq!(
             capability["windows"],
-            serde_json::json!([crate::windows::LICENSES_LABEL])
+            serde_json::json!([crate::ui_windows::LICENSES_LABEL])
         );
         assert_eq!(
             capability["permissions"],

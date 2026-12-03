@@ -9,7 +9,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use crate::config::ConfigError;
 use crate::env;
 use crate::log;
-use crate::windows;
+use crate::ui_windows;
 
 const TITLE: &str = "nogoji";
 /// With this set to `1`, dialogs are written to the log instead of shown.
@@ -73,7 +73,7 @@ pub fn shortcut_unavailable(app: &AppHandle, label: &str) {
         ))
         .show(move |open_settings| {
             if open_settings {
-                windows::show_settings(&handle);
+                ui_windows::show_settings(&handle);
             }
         });
 }

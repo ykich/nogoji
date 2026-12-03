@@ -33,9 +33,9 @@ mod strength;
 mod textio;
 mod transform;
 mod tray;
+mod ui_windows;
 mod user_words;
 mod window_size;
-mod windows;
 
 use std::process::ExitCode;
 
@@ -59,7 +59,7 @@ pub fn run() -> ExitCode {
         .manage(session::Controller::default())
         .menu(app_menu::build);
     let builder = with_commands(builder)
-        .on_window_event(windows::on_window_event)
+        .on_window_event(ui_windows::on_window_event)
         .setup(|app| setup(app));
     match builder.build(tauri::generate_context!()) {
         Ok(app) => {
@@ -133,7 +133,7 @@ fn single_instance(builder: Builder<Wry>) -> Builder<Wry> {
         // or logged. Opening the app again shows the settings window.
         log::line("second launch: showing the settings window");
         let handle = app.clone();
-        let shown = app.run_on_main_thread(move || windows::show_settings(&handle));
+        let shown = app.run_on_main_thread(move || ui_windows::show_settings(&handle));
         if let Err(error) = shown {
             log::line(&format!("second launch: could not show settings: {error}"));
         }
@@ -194,7 +194,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let start_now = onboarding::manage(handle, targets, spec, startup);
 
     create_tray(handle, startup)?;
-    windows::prepare_proofread(handle);
+    ui_windows::prepare_proofread(handle);
     if let Some(problem) = &loaded.problem {
         log::line(&format!("config problem: {problem}"));
         notices::config_problem(handle, &config_file, problem);

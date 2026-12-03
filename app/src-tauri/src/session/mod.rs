@@ -40,7 +40,7 @@ use crate::textio::guard::RestoreGuard;
 use crate::textio::whole_field;
 use crate::textio::{keys, millis, paste, Outcome, PasteAbort};
 use crate::transform::char_count;
-use crate::windows::{self, PROOFREAD_LABEL};
+use crate::ui_windows::{self, PROOFREAD_LABEL};
 
 /// Mirrors `EVENT.proofreadView` in ipc.ts.
 const EVENT_VIEW: &str = "proofread:view";
@@ -220,7 +220,7 @@ pub fn on_hotkey(app: &AppHandle) {
     }
     match state.dispatch(Event::HotkeyPressed) {
         Effect::StartCapture => start_session(app),
-        Effect::FocusWindow => windows::focus_proofread(app),
+        Effect::FocusWindow => ui_windows::focus_proofread(app),
         _ => log::line("hotkey ignored: a flow is already running"),
     }
 }
@@ -299,7 +299,7 @@ impl Drop for SessionEnd<'_> {
     fn drop(&mut self) {
         if thread::panicking() {
             log::line("flow panicked; closing the window");
-            windows::hide_proofread(self.app);
+            ui_windows::hide_proofread(self.app);
             set_view(self.app, View::Idle);
         }
         end_session(self.app);
@@ -353,7 +353,7 @@ fn session_steps(
         return Outcome::Cancelled;
     }
     set_view(app, review::waiting_view(app));
-    windows::show_proofread(app);
+    ui_windows::show_proofread(app);
     review::review(app, &config, captured, receiver, sender)
 }
 
@@ -377,7 +377,7 @@ fn unavailable(app: &AppHandle, receiver: &Receiver<SessionMsg>, message: &str) 
             message: message.to_owned(),
         },
     );
-    windows::show_proofread(app);
+    ui_windows::show_proofread(app);
     review::wait_for_decision(receiver);
     close(app, &target, outcome)
 }
@@ -385,7 +385,7 @@ fn unavailable(app: &AppHandle, receiver: &Receiver<SessionMsg>, message: &str) 
 /// Hides the window, clears the text from it and returns focus to the app
 /// the text came from.
 fn leave_window(app: &AppHandle, target: &AppRef) -> bool {
-    windows::hide_proofread(app);
+    ui_windows::hide_proofread(app);
     set_view(app, View::Idle);
     match apps::reactivate_and_wait(app, target, apps::REACTIVATE_TIMEOUT) {
         Ok(refocus) => {
@@ -418,9 +418,9 @@ fn show_message(app: &AppHandle, message: &str) {
             message: message.to_owned(),
         },
     );
-    windows::show_notice(app);
+    ui_windows::show_notice(app);
     sleep(NOTICE_DURATION);
-    windows::hide_notice(app);
+    ui_windows::hide_notice(app);
     set_view(app, View::Idle);
 }
 

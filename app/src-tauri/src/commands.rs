@@ -19,9 +19,9 @@ use crate::login_item::{self, LoginItemSetting};
 use crate::session::{self, Controller, Recording, View};
 use crate::shortcut;
 use crate::strength::Strength;
+use crate::ui_windows;
 use crate::user_words::edit::{EditError, WordList};
 use crate::user_words::store;
-use crate::windows;
 
 const MESSAGE_FEEDBACK_DISABLED: &str = "この設定は使えません。";
 
@@ -242,7 +242,7 @@ pub fn settings_remove_user_word(
 /// a plain function; its error still reaches the button.
 #[tauri::command(async)]
 pub fn settings_show_licenses(app: AppHandle) -> Result<(), String> {
-    windows::show_licenses(&app)
+    ui_windows::show_licenses(&app)
 }
 
 /// The 「ライセンス」 window's text, built into the binary (licenses.rs).
@@ -252,15 +252,15 @@ pub fn licenses_text() -> &'static str {
 }
 
 /// Esc in the 「ライセンス」 window (the close button and Cmd+W go through
-/// `windows::on_window_event`).
+/// `ui_windows::on_window_event`).
 #[tauri::command]
 pub fn licenses_close(app: AppHandle) {
-    windows::hide_licenses(&app);
+    ui_windows::hide_licenses(&app);
 }
 
 #[tauri::command]
 pub fn settings_close(app: AppHandle) {
-    windows::hide_settings(&app);
+    ui_windows::hide_settings(&app);
 }
 
 #[cfg(test)]

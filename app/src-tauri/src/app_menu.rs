@@ -35,7 +35,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &PredefinedMenuItem::select_all(app, None)?,
         ],
     )?;
-    // Cmd+W asks the window to close, which `windows::on_window_event` turns
+    // Cmd+W asks the window to close, which `ui_windows::on_window_event` turns
     // into cancel (proofread) or hide (settings, licenses).
     let window_menu = Submenu::with_items(
         app,

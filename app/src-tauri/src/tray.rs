@@ -12,7 +12,7 @@ use crate::log;
 use crate::notices;
 use crate::onboarding;
 use crate::session;
-use crate::windows;
+use crate::ui_windows;
 
 const TRAY_ID: &str = "nogoji-tray";
 const MENU_STATUS_ID: &str = "status";
@@ -160,7 +160,7 @@ fn reveal_feedback(app: &AppHandle) {
 
 fn on_menu_item(app: &AppHandle, id: &str) {
     match id {
-        MENU_SETTINGS_ID => windows::show_settings(app),
+        MENU_SETTINGS_ID => ui_windows::show_settings(app),
         MENU_DOWNLOAD_ID => onboarding::window::open(app),
         MENU_FEEDBACK_ID => reveal_feedback(app),
         MENU_QUIT_ID => {
