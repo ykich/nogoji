@@ -1,5 +1,5 @@
 // Names shared with the Rust side (src-tauri/src/commands.rs, onboarding/commands.rs,
-// session.rs, windows.rs).
+// session/mod.rs, ui_windows.rs).
 
 export const COMMAND = {
   proofreadView: "proofread_view",
