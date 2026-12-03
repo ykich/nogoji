@@ -85,7 +85,7 @@ fn flow_wait_limit(app: &AppHandle) -> Duration {
     quit::wait_limit(&FlowLimits {
         key_release: keys::KEY_RELEASE_TIMEOUT,
         copy_wait: capture::copy_wait_limit(config.copy_timeout),
-        refocus: apps::REACTIVATE_TIMEOUT,
+        refocus: apps::REFOCUS_TIMEOUT,
         paste_delay: config.paste_delay,
         restore_delay: config.restore_delay,
         notice: NOTICE_DURATION,

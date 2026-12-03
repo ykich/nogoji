@@ -10,11 +10,13 @@ use objc2_app_kit::{
 use tauri::AppHandle;
 
 use super::main_thread::{on_main, MainThreadError};
+use crate::platform::Refocused;
 
 const UNKNOWN_BUNDLE_ID: &str = "<unknown>";
 /// Pause between frontmost checks while waiting for a focus change.
 const FRONTMOST_POLL: Duration = Duration::from_millis(10);
-pub const REACTIVATE_TIMEOUT: Duration = Duration::from_millis(1_000);
+/// Longest [`return_focus`] waits for the target to be frontmost again.
+pub const REFOCUS_TIMEOUT: Duration = Duration::from_millis(1_000);
 
 /// The app the text comes from and goes back to. On macOS an app is a
 /// process: two targets are the same when their pids are.
@@ -48,13 +50,13 @@ impl Target {
 }
 
 #[derive(Debug)]
-pub enum AppError {
+pub enum RefocusError {
     NotRunning,
     FocusTimeout { activate_accepted: bool },
     MainThread(MainThreadError),
 }
 
-impl std::fmt::Display for AppError {
+impl std::fmt::Display for RefocusError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotRunning => write!(f, "original app is no longer running"),
@@ -90,13 +92,6 @@ pub fn frontmost(app: &AppHandle) -> Result<Option<Target>, MainThreadError> {
     on_main(app, frontmost_now)
 }
 
-pub struct Refocused {
-    pub waited: Duration,
-    /// Return value of the activate request. Informational only: the
-    /// frontmost poll is what decides success.
-    pub activate_accepted: bool,
-}
-
 /// Asks `target` to activate. Cooperative activation (macOS 14+): we yield,
 /// then the target activates. `None` when the target is gone.
 fn request_activation(mtm: MainThreadMarker, pid: i32) -> Option<bool> {
@@ -108,19 +103,24 @@ fn request_activation(mtm: MainThreadMarker, pid: i32) -> Option<bool> {
     ))
 }
 
-/// Hands focus back to `target` and waits until it is frontmost again.
-pub fn reactivate_and_wait(
+/// Hands focus back to `target` and waits (up to [`REFOCUS_TIMEOUT`]) until
+/// it is frontmost again. The caller hides nogoji's window first.
+pub fn return_focus(app: &AppHandle, target: &Target) -> Result<Refocused, RefocusError> {
+    reactivate_and_wait(app, target, REFOCUS_TIMEOUT)
+}
+
+fn reactivate_and_wait(
     app: &AppHandle,
     target: &Target,
     timeout: Duration,
-) -> Result<Refocused, AppError> {
+) -> Result<Refocused, RefocusError> {
     let started = Instant::now();
     let pid = target.pid;
     let activate_accepted = on_main(app, move |mtm| request_activation(mtm, pid))
-        .map_err(AppError::MainThread)?
-        .ok_or(AppError::NotRunning)?;
+        .map_err(RefocusError::MainThread)?
+        .ok_or(RefocusError::NotRunning)?;
     loop {
-        let current = frontmost(app).map_err(AppError::MainThread)?;
+        let current = frontmost(app).map_err(RefocusError::MainThread)?;
         if current.is_some_and(|current| current.pid == pid) {
             return Ok(Refocused {
                 waited: started.elapsed(),
@@ -128,7 +128,7 @@ pub fn reactivate_and_wait(
             });
         }
         if started.elapsed() >= timeout {
-            return Err(AppError::FocusTimeout { activate_accepted });
+            return Err(RefocusError::FocusTimeout { activate_accepted });
         }
         sleep(FRONTMOST_POLL);
     }

@@ -388,7 +388,7 @@ fn unavailable(app: &AppHandle, receiver: &Receiver<SessionMsg>, message: &str) 
 fn leave_window(app: &AppHandle, target: &Target) -> bool {
     ui_windows::hide_proofread(app);
     set_view(app, View::Idle);
-    match apps::reactivate_and_wait(app, target, apps::REACTIVATE_TIMEOUT) {
+    match apps::return_focus(app, target) {
         Ok(refocus) => {
             log::line(&format!(
                 "refocus ms={} activate_accepted={}",

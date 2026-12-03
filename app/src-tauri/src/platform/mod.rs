@@ -6,11 +6,21 @@
 //! directly: each OS module offers the same functions and types under the
 //! same names (no trait objects), and `os` is the one built for this target.
 
+use std::time::Duration;
+
 #[cfg(target_os = "macos")]
 pub mod macos;
 
 #[cfg(target_os = "macos")]
 pub use macos as os;
+
+/// Focus is back on the target (see `os::return_focus`).
+pub struct Refocused {
+    pub waited: Duration,
+    /// Return value of the activate request. Informational only: the
+    /// frontmost poll is what decides success.
+    pub activate_accepted: bool,
+}
 
 /// A key combination nogoji sends to the app the text comes from. Each OS
 /// maps it to its own keys (macOS: Cmd+C, Cmd+V, Cmd+A, →).
