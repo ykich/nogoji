@@ -469,7 +469,7 @@ fn apply(
         }
     }
     // The Enter key that confirmed may still be down.
-    if let Err(error) = keys::wait_for_keys_released(keys::KEY_RELEASE_TIMEOUT) {
+    if let Err(error) = keys::wait_keys_released(keys::KEY_RELEASE_TIMEOUT) {
         log::line(&format!("paste skipped: {error}"));
         return Outcome::PasteAborted(PasteAbort::KeysHeld);
     }

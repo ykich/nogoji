@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::log;
 use crate::platform::os::apps::{self, AppRef};
 use crate::platform::os::keys;
+use crate::platform::Shortcut;
 
 const ABORT_FRONTMOST_CHANGED: Outcome = Outcome::PasteAborted(PasteAbort::FrontmostChanged);
 const ABORT_MAIN_THREAD: Outcome = Outcome::PasteAborted(PasteAbort::MainThread);
@@ -70,7 +71,7 @@ pub fn paste(
     if let Err(outcome) = ensure_frontmost(app, target, "before Cmd+V") {
         return outcome;
     }
-    if let Err(error) = keys::post_cmd_key(keys::KEYCODE_V) {
+    if let Err(error) = keys::send(Shortcut::Paste) {
         log::line(&format!("paste skipped: {error}"));
         return Outcome::PasteAborted(PasteAbort::KeyPostFailed);
     }

@@ -10,14 +10,16 @@ use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGKeyCode,
 };
 
+use crate::platform::Shortcut;
+
 /// Virtual keycodes are physical key positions (ANSI "C" and "V" positions).
 /// On non-QWERTY layouts (e.g. Dvorak) these positions produce other letters.
 /// Cmd+A (select all), for the select-all option.
-pub const KEYCODE_A: CGKeyCode = 0;
-pub const KEYCODE_C: CGKeyCode = 8;
-pub const KEYCODE_V: CGKeyCode = 9;
+const KEYCODE_A: CGKeyCode = 0;
+const KEYCODE_C: CGKeyCode = 8;
+const KEYCODE_V: CGKeyCode = 9;
 /// → (moves the caret to the end of a selection, which undoes it).
-pub const KEYCODE_RIGHT_ARROW: CGKeyCode = 124;
+const KEYCODE_RIGHT_ARROW: CGKeyCode = 124;
 
 const KEY_RELEASE_POLL: Duration = Duration::from_millis(10);
 pub const KEY_RELEASE_TIMEOUT: Duration = Duration::from_millis(2_000);
@@ -64,7 +66,7 @@ fn any_plain_key_held() -> bool {
 /// Blocks until no modifier and no ordinary key is physically held, so the
 /// synthetic Cmd+C is not merged with the hotkey's Ctrl+Option, and a still
 /// held hotkey letter cannot auto-repeat into the target app.
-pub fn wait_for_keys_released(timeout: Duration) -> Result<Duration, KeyError> {
+pub fn wait_keys_released(timeout: Duration) -> Result<Duration, KeyError> {
     let started = Instant::now();
     loop {
         if held_modifiers().is_empty() && !any_plain_key_held() {
@@ -77,13 +79,24 @@ pub fn wait_for_keys_released(timeout: Duration) -> Result<Duration, KeyError> {
     }
 }
 
+/// Sends `shortcut` to the frontmost app: Cmd+C / Cmd+V / Cmd+A, or a plain
+/// → for [`Shortcut::Collapse`].
+pub fn send(shortcut: Shortcut) -> Result<(), KeyError> {
+    match shortcut {
+        Shortcut::Copy => post_cmd_key(KEYCODE_C),
+        Shortcut::Paste => post_cmd_key(KEYCODE_V),
+        Shortcut::SelectAll => post_cmd_key(KEYCODE_A),
+        Shortcut::Collapse => post_plain_key(KEYCODE_RIGHT_ARROW),
+    }
+}
+
 /// Posts Cmd+<keycode> (key-down then key-up) with the flags set to Command only.
-pub fn post_cmd_key(keycode: CGKeyCode) -> Result<(), KeyError> {
+fn post_cmd_key(keycode: CGKeyCode) -> Result<(), KeyError> {
     post_key(keycode, CGEventFlags::MaskCommand)
 }
 
 /// Posts <keycode> with no modifier (key-down then key-up).
-pub fn post_plain_key(keycode: CGKeyCode) -> Result<(), KeyError> {
+fn post_plain_key(keycode: CGKeyCode) -> Result<(), KeyError> {
     post_key(keycode, CGEventFlags::empty())
 }
 

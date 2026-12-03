@@ -19,6 +19,7 @@ use crate::config::Config;
 use crate::log;
 use crate::platform::os::apps::AppRef;
 use crate::platform::os::{focus, keys};
+use crate::platform::Shortcut;
 use crate::select_all::{self, EmptyAction, Refusal};
 use crate::transform::char_count;
 
@@ -49,7 +50,7 @@ pub fn copy_whole_field(
         EmptyAction::NoSelection => return Err(Outcome::NoSelection),
     }
     ensure_still_frontmost(app, target, "before Cmd+A")?;
-    if let Err(error) = keys::post_cmd_key(keys::KEYCODE_A) {
+    if let Err(error) = keys::send(Shortcut::SelectAll) {
         log::line(&format!("select-all skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+A"));
     }
@@ -84,7 +85,7 @@ pub fn deselect(app: &AppHandle, target: &AppRef) {
     if ensure_still_frontmost(app, target, "before → (deselect)").is_err() {
         return;
     }
-    match keys::post_plain_key(keys::KEYCODE_RIGHT_ARROW) {
+    match keys::send(Shortcut::Collapse) {
         Ok(()) => log::line("select-all: selection undone (→)"),
         Err(error) => log::line(&format!("select-all: deselect failed: {error}")),
     }

@@ -13,6 +13,7 @@ use crate::log;
 use crate::platform::os::apps::{self, AppRef};
 use crate::platform::os::keys;
 use crate::platform::os::main_thread::MainThreadError;
+use crate::platform::Shortcut;
 use crate::transform::char_count;
 
 const COPY_POLL: Duration = Duration::from_millis(10);
@@ -74,7 +75,7 @@ pub(super) fn main_thread_failed(error: MainThreadError) -> Outcome {
 /// is nothing to proofread; the clipboard is already back to normal then.
 pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
     let target = frontmost_target(app)?;
-    match keys::wait_for_keys_released(keys::KEY_RELEASE_TIMEOUT) {
+    match keys::wait_keys_released(keys::KEY_RELEASE_TIMEOUT) {
         Ok(waited) => log::line(&format!("keys-released ms={}", millis(waited))),
         Err(error) => {
             log::line(&format!("copy skipped: {error}"));
@@ -144,7 +145,7 @@ pub(super) fn copy_into(
     guard: &mut RestoreGuard,
     baseline: isize,
 ) -> Result<(String, isize), Outcome> {
-    if let Err(error) = keys::post_cmd_key(keys::KEYCODE_C) {
+    if let Err(error) = keys::send(Shortcut::Copy) {
         log::line(&format!("copy skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+C"));
     }
