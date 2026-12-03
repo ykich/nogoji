@@ -75,6 +75,8 @@ pub(super) fn main_thread_failed(error: MainThreadError) -> Outcome {
 /// is nothing to proofread; the clipboard is already back to normal then.
 pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
     let target = frontmost_target(app)?;
+    // Before the clipboard is touched or a key is sent.
+    apps::can_drive(&target).map_err(Outcome::TargetRefused)?;
     match keys::wait_keys_released(keys::KEY_RELEASE_TIMEOUT) {
         Ok(waited) => log::line(&format!("keys-released ms={}", millis(waited))),
         Err(error) => {

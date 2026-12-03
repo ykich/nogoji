@@ -69,9 +69,29 @@ impl std::fmt::Display for RefocusError {
     }
 }
 
-/// Accessibility trust: required for synthetic key events to reach other apps.
-pub fn accessibility_trusted() -> bool {
+/// Whether nogoji may send keys to other apps at all, before any target is
+/// known. macOS: Accessibility trust, without which synthetic key events
+/// silently go nowhere.
+pub fn input_permitted() -> bool {
     unsafe { objc2_application_services::AXIsProcessTrusted() }
+}
+
+/// Why one target cannot be driven. macOS has no such reason (the one
+/// permission is checked by [`input_permitted`]), so this has no values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetRefusal {}
+
+impl TargetRefusal {
+    /// The message for the window.
+    pub fn message(self) -> &'static str {
+        match self {}
+    }
+}
+
+/// Whether `target` can be driven, checked before the clipboard is touched
+/// or a key is sent. Always yes on macOS: nothing is asked, nothing logged.
+pub fn can_drive(_target: &Target) -> Result<(), TargetRefusal> {
+    Ok(())
 }
 
 /// Main thread only (enforced by the marker).

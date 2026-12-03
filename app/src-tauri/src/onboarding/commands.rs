@@ -88,7 +88,7 @@ pub fn onboarding_cancel(app: AppHandle) -> Result<(), CommandError> {
 /// Whether macOS trusts nogoji for Accessibility now.
 #[tauri::command]
 pub fn onboarding_accessibility() -> bool {
-    apps::accessibility_trusted()
+    apps::input_permitted()
 }
 
 /// 「システム設定を開く」. `async`: it waits for `open` to return, which must

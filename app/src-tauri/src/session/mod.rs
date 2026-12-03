@@ -328,7 +328,7 @@ fn session_steps(
     if let JobPlan::Unavailable(message) = plan_job(&app.state::<Engine>().status()) {
         return unavailable(app, receiver, &message);
     }
-    if !apps::accessibility_trusted() {
+    if !apps::input_permitted() {
         notices::accessibility_missing(app);
         controller(app).dispatch(Event::CaptureFailed);
         return Outcome::Aborted("accessibility permission missing");
@@ -337,9 +337,11 @@ fn session_steps(
         Ok(captured) => captured,
         Err(outcome) => {
             controller(app).dispatch(Event::CaptureFailed);
-            if let Outcome::WholeFieldRefused(refusal) = outcome {
+            match outcome {
                 // The user asked for the whole field: say why it was not taken.
-                show_message(app, &refusal.message());
+                Outcome::WholeFieldRefused(refusal) => show_message(app, &refusal.message()),
+                Outcome::TargetRefused(refusal) => show_message(app, refusal.message()),
+                _ => {}
             }
             return outcome;
         }

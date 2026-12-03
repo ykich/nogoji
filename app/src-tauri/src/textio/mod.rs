@@ -47,6 +47,8 @@ pub enum Outcome {
     PasteAborted(PasteAbort),
     /// Nothing was selected and the whole field was not taken; told why.
     WholeFieldRefused(crate::select_all::Refusal),
+    /// The OS said this app cannot be driven; nothing was copied. Told why.
+    TargetRefused(crate::platform::os::apps::TargetRefusal),
 }
 
 /// Why a confirmed paste was dropped. Each has a short Japanese message for
