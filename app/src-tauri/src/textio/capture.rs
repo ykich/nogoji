@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
 
-use super::apps::{self, AppRef};
 use super::clipboard::Clipboard;
 use super::guard::RestoreGuard;
-use super::main_thread::MainThreadError;
-use super::{keys, millis, whole_field, Outcome};
+use super::{millis, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
+use crate::platform::macos::apps::{self, AppRef};
+use crate::platform::macos::keys;
+use crate::platform::macos::main_thread::MainThreadError;
 use crate::transform::char_count;
 
 const COPY_POLL: Duration = Duration::from_millis(10);

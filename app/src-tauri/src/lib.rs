@@ -23,6 +23,7 @@ mod notices;
 mod onboarding;
 mod paths;
 mod placement;
+mod platform;
 mod quit;
 mod romaji_log;
 mod select_all;
@@ -266,6 +267,6 @@ fn log_ready(app: &tauri::AppHandle) {
         config.kana_style,
         config.select_all_when_empty,
         config.feedback_enabled,
-        textio::apps::accessibility_trusted()
+        platform::macos::apps::accessibility_trusted()
     ));
 }

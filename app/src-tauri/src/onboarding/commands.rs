@@ -13,7 +13,7 @@ use crate::download::progress::Snapshot;
 use crate::engine::Engine;
 use crate::engine_state::EngineStatus;
 use crate::notices;
-use crate::textio::apps;
+use crate::platform::macos::apps;
 
 /// What the consent part says. Mirrors `Status` in onboarding-choice.ts.
 #[derive(Debug, Serialize)]

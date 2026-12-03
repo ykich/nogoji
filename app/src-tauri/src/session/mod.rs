@@ -31,14 +31,15 @@ use crate::feedback;
 use crate::log;
 use crate::notices;
 use crate::onboarding;
+use crate::platform::macos::apps::{self, AppRef};
+use crate::platform::macos::keys;
 use crate::quit::{self, QuitState};
 use crate::select_all;
 use crate::state::{transition, Effect, Event, Phase};
-use crate::textio::apps::{self, AppRef};
 use crate::textio::capture;
 use crate::textio::guard::RestoreGuard;
 use crate::textio::whole_field;
-use crate::textio::{keys, millis, paste, Outcome, PasteAbort};
+use crate::textio::{millis, paste, Outcome, PasteAbort};
 use crate::transform::char_count;
 use crate::ui_windows::{self, PROOFREAD_LABEL};
 

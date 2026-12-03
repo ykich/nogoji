@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 
-use super::main_thread::{on_main, MainThreadError};
 use super::millis;
-use super::pasteboard::{self, PasteboardError, Restored, Snapshot};
 use crate::log;
+use crate::platform::macos::main_thread::{on_main, MainThreadError};
+use crate::platform::macos::pasteboard::{self, PasteboardError, Restored, Snapshot};
 
 /// Plain text read together with the changeCount it was read at.
 pub struct TextRead {

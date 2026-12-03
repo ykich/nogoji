@@ -1,6 +1,6 @@
 //! 「何も選んでいないときは、入力欄の全文を修正する」: what to do when Cmd+C
 //! found no selection. Pure and OS-independent: the facts about the
-//! focused element come from the OS layer (`textio::focus`, macOS
+//! focused element come from the OS layer (`platform::macos::focus`, macOS
 //! Accessibility; later UI Automation on Windows), already translated to
 //! [`ElementRole`]; the decision is made here.
 //!

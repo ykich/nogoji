@@ -10,8 +10,9 @@ use crate::app_state::AppState;
 use crate::engine::Engine;
 use crate::log;
 use crate::onboarding;
+use crate::platform::macos::{apps, keys};
 use crate::quit::{self, ExitDecision, FlowLimits, QuitState};
-use crate::textio::{apps, capture, keys, millis};
+use crate::textio::{capture, millis};
 
 /// Called for every exit request with a code (menu 「終了」, Cmd+Q).
 /// Returns true when the exit must be prevented for now: a running flow is

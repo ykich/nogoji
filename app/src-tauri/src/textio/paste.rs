@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 
-use super::apps::{self, AppRef};
 use super::guard::RestoreGuard;
-use super::{keys, millis, Outcome, PasteAbort};
+use super::{millis, Outcome, PasteAbort};
 use crate::config::Config;
 use crate::log;
+use crate::platform::macos::apps::{self, AppRef};
+use crate::platform::macos::keys;
 
 const ABORT_FRONTMOST_CHANGED: Outcome = Outcome::PasteAborted(PasteAbort::FrontmostChanged);
 const ABORT_MAIN_THREAD: Outcome = Outcome::PasteAborted(PasteAbort::MainThread);

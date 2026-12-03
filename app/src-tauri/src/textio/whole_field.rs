@@ -12,12 +12,13 @@ use std::time::Duration;
 
 use tauri::AppHandle;
 
-use super::apps::AppRef;
 use super::capture::{copy_into, ensure_still_frontmost};
 use super::guard::RestoreGuard;
-use super::{focus, keys, Outcome};
+use super::Outcome;
 use crate::config::Config;
 use crate::log;
+use crate::platform::macos::apps::AppRef;
+use crate::platform::macos::{focus, keys};
 use crate::select_all::{self, EmptyAction, Refusal};
 use crate::transform::char_count;
 

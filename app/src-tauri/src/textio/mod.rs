@@ -21,19 +21,17 @@
 //! main closure. That is why [`pasteboard::Snapshot`] owns its bytes instead
 //! of holding `NSData` as the spike did.
 //!
+//! [`main_thread::on_main`]: crate::platform::macos::main_thread::on_main
+//! [`pasteboard::Snapshot`]: crate::platform::macos::pasteboard::Snapshot
+//!
 //! # Privacy
 //!
 //! Text content is never logged. See `crate::log`.
 
-pub mod apps;
 pub mod capture;
 pub mod clipboard;
-pub mod focus;
 pub mod guard;
-pub mod keys;
-pub mod main_thread;
 pub mod paste;
-pub mod pasteboard;
 pub mod whole_field;
 
 /// How one flow ended. Logged as `outcome=...`.
