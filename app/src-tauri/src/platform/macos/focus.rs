@@ -9,6 +9,7 @@ use std::ptr::NonNull;
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString, CFType};
 
+use super::apps::Target;
 use crate::select_all::{ElementRole, FocusInfo};
 
 const ATTRIBUTE_FOCUSED: &str = "AXFocusedUIElement";
@@ -46,13 +47,13 @@ pub fn loggable_role(role: Option<&str>) -> String {
 /// Seconds an Accessibility request may take before it gives up.
 const MESSAGING_TIMEOUT_SECONDS: f32 = 0.5;
 
-/// AXRole of the focused element of the app `pid`. `role: None` when it
+/// AXRole of the focused element of `target`. `role: None` when it
 /// cannot be told (no focused element, no permission, a timeout, or an app
 /// that does not expose its accessibility tree).
-pub fn focused_element(pid: i32) -> FocusInfo {
+pub fn focused_element(target: &Target) -> FocusInfo {
     // SAFETY: `pid` is a plain process id; the element is a CF object owned
     // by `CFRetained` and released on drop.
-    let app = unsafe { AXUIElement::new_application(pid) };
+    let app = unsafe { AXUIElement::new_application(target.pid) };
     set_timeout(&app);
     let focused = copy_attribute(&app, ATTRIBUTE_FOCUSED)
         .and_then(|value| value.downcast::<AXUIElement>().ok());

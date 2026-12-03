@@ -36,7 +36,7 @@ pub fn copy_whole_field(
     guard: &mut RestoreGuard,
     baseline: isize,
 ) -> Result<(String, isize), Outcome> {
-    let focus = focus::focused_element(target.pid);
+    let focus = focus::focused_element(target);
     let kind = select_all::classify_focus(&focus);
     // The role names a kind of element (e.g. AXTextArea), never its text.
     log::line(&format!(

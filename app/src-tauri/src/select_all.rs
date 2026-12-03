@@ -1,8 +1,8 @@
 //! 「何も選んでいないときは、入力欄の全文を修正する」: what to do when Cmd+C
 //! found no selection. Pure and OS-independent: the facts about the
-//! focused element come from the OS layer (`platform::macos::focus`, macOS
-//! Accessibility; later UI Automation on Windows), already translated to
-//! [`ElementRole`]; the decision is made here.
+//! focused element come from the OS layer (`platform::os::focused_element`,
+//! macOS Accessibility; later UI Automation on Windows), already translated
+//! to [`ElementRole`]; the decision is made here.
 //!
 //! Cmd+A only makes sense in a text field: elsewhere it selects the whole
 //! page or the whole list. So it is sent only when the focused element is

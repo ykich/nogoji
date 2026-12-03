@@ -20,7 +20,7 @@ pub const REACTIVATE_TIMEOUT: Duration = Duration::from_millis(1_000);
 /// process: two targets are the same when their pids are.
 #[derive(Debug, Clone)]
 pub struct Target {
-    pub pid: i32,
+    pub(super) pid: i32,
     bundle_id: String,
 }
 
