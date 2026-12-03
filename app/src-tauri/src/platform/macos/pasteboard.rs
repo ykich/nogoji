@@ -1,13 +1,15 @@
 //! Pasteboard: full snapshot, restore, and transient writes.
 //!
 //! Every function taking `&NSPasteboard` must be called on the main thread
-//! (see the table in `textio`); `clipboard` wraps them accordingly. The
-//! snapshot itself is plain Rust data and may be held on any thread.
+//! (see the table in `textio`); [`super::clipboard`] wraps them accordingly.
+//! The snapshot itself is plain Rust data and may be held on any thread.
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString};
+
+use crate::platform::{ChangeCount, Restored};
 
 /// Marker types that ask clipboard managers not to record an entry.
 /// See http://nspasteboard.org. The data is empty; only presence matters.
@@ -51,10 +53,15 @@ struct SnapshotEntry {
 /// Deliberately not `Debug`: it may hold the user's clipboard text.
 pub struct Snapshot {
     items: Vec<Vec<SnapshotEntry>>,
-    pub change_count: isize,
+    change_count: ChangeCount,
 }
 
 impl Snapshot {
+    /// The changeCount the snapshot was taken at.
+    pub fn change_count(&self) -> ChangeCount {
+        self.change_count
+    }
+
     /// Type names and byte sizes only, never content.
     pub fn describe(&self) -> String {
         let items: Vec<String> = self
@@ -100,18 +107,6 @@ fn snapshot_item(item: &NSPasteboardItem) -> Vec<SnapshotEntry> {
             type_name: type_name.to_string(),
         })
         .collect()
-}
-
-/// Outcome of a restore.
-#[derive(Debug)]
-pub struct Restored {
-    pub change_count: isize,
-    /// How many clear + writeObjects attempts were needed (1 = first try).
-    pub attempts: u32,
-    /// Types the snapshot could not capture (no data); they are absent now.
-    pub types_without_data: usize,
-    /// Types that had data but could not be put on a new item.
-    pub failed_types: Vec<String>,
 }
 
 /// Fresh pasteboard items rebuilt from a snapshot, before anything is written.

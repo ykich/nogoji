@@ -3,6 +3,7 @@
 //! the threading rules.
 
 pub mod apps;
+pub mod clipboard;
 pub mod focus;
 pub mod keys;
 pub mod main_thread;

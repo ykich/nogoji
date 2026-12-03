@@ -90,7 +90,7 @@ fn fresh_guard(app: &AppHandle) -> Result<(isize, RestoreGuard), PasteAbort> {
     let clipboard = Clipboard::new(app);
     match clipboard.snapshot() {
         Ok(snapshot) => Ok((
-            snapshot.change_count,
+            snapshot.change_count(),
             RestoreGuard::new(clipboard, snapshot),
         )),
         Err(error) => {

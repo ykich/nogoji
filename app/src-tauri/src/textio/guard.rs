@@ -2,6 +2,7 @@
 
 use super::clipboard::Clipboard;
 use crate::platform::os::pasteboard::Snapshot;
+use crate::platform::ChangeCount;
 
 /// Restores the snapshot when dropped, so every exit path (including a
 /// panic) puts the user's clipboard back. Stays inert until `expect` is
@@ -15,7 +16,7 @@ pub struct RestoreGuard {
     clipboard: Clipboard,
     snapshot: Option<Snapshot>,
     /// The changeCount we last saw or produced ourselves.
-    expected_count: Option<isize>,
+    expected_count: Option<ChangeCount>,
 }
 
 impl RestoreGuard {
@@ -28,7 +29,7 @@ impl RestoreGuard {
     }
 
     /// Records the changeCount the pasteboard has because of this flow.
-    pub fn expect(&mut self, change_count: isize) {
+    pub fn expect(&mut self, change_count: ChangeCount) {
         self.expected_count = Some(change_count);
     }
 

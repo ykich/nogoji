@@ -93,12 +93,12 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
     log::line(&format!(
         "snapshot ms={} change_count={} {}",
         millis(step.elapsed()),
-        snapshot.change_count,
+        snapshot.change_count(),
         snapshot.describe()
     ));
     // Cmd+C goes to whatever is frontmost: make sure it is still the target.
     ensure_still_frontmost(app, &target, "before Cmd+C")?;
-    let baseline = snapshot.change_count;
+    let baseline = snapshot.change_count();
     // Returning `Err` from here on drops the guard, which restores the
     // clipboard (only if it was changed).
     let mut guard = RestoreGuard::new(clipboard, snapshot);

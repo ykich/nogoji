@@ -35,3 +35,43 @@ pub enum Shortcut {
     /// Move the caret to the end of the selection, which undoes it.
     Collapse,
 }
+
+/// The clipboard's change counter: it moves on every write by anyone.
+/// macOS: `NSPasteboard.changeCount`.
+pub type ChangeCount = isize;
+
+/// Plain text read together with the change count it was read at.
+pub struct TextRead {
+    /// `None` when the clipboard holds no plain text.
+    pub text: Option<String>,
+    pub change_count: ChangeCount,
+}
+
+/// A transient write that failed; the clipboard may already be cleared.
+pub struct WriteFailed {
+    pub error: os::pasteboard::PasteboardError,
+    /// Change count right after the failed attempt.
+    pub change_count: ChangeCount,
+}
+
+/// Outcome of a restore.
+#[derive(Debug)]
+pub struct Restored {
+    pub change_count: ChangeCount,
+    /// How many clear + write attempts were needed (1 = first try).
+    pub attempts: u32,
+    /// Types the snapshot could not capture (no data); they are absent now.
+    pub types_without_data: usize,
+    /// Types that had data but could not be put on a new item.
+    pub failed_types: Vec<String>,
+}
+
+pub enum RestoreReport {
+    Restored(Restored),
+    /// Someone else wrote after us; their content is left alone.
+    Skipped {
+        current: ChangeCount,
+        expected: ChangeCount,
+    },
+    Failed(os::pasteboard::PasteboardError),
+}
