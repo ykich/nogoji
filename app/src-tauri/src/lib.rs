@@ -267,6 +267,6 @@ fn log_ready(app: &tauri::AppHandle) {
         config.kana_style,
         config.select_all_when_empty,
         config.feedback_enabled,
-        platform::macos::apps::accessibility_trusted()
+        platform::os::apps::accessibility_trusted()
     ));
 }

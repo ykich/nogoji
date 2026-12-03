@@ -1,7 +1,7 @@
 //! Puts the user's clipboard back on every exit path.
 
 use super::clipboard::Clipboard;
-use crate::platform::macos::pasteboard::Snapshot;
+use crate::platform::os::pasteboard::Snapshot;
 
 /// Restores the snapshot when dropped, so every exit path (including a
 /// panic) puts the user's clipboard back. Stays inert until `expect` is

@@ -10,7 +10,7 @@ use crate::app_state::AppState;
 use crate::engine::Engine;
 use crate::log;
 use crate::onboarding;
-use crate::platform::macos::{apps, keys};
+use crate::platform::os::{apps, keys};
 use crate::quit::{self, ExitDecision, FlowLimits, QuitState};
 use crate::textio::{capture, millis};
 

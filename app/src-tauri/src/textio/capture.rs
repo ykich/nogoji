@@ -10,9 +10,9 @@ use super::guard::RestoreGuard;
 use super::{millis, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
-use crate::platform::macos::apps::{self, AppRef};
-use crate::platform::macos::keys;
-use crate::platform::macos::main_thread::MainThreadError;
+use crate::platform::os::apps::{self, AppRef};
+use crate::platform::os::keys;
+use crate::platform::os::main_thread::MainThreadError;
 use crate::transform::char_count;
 
 const COPY_POLL: Duration = Duration::from_millis(10);

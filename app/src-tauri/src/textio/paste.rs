@@ -9,8 +9,8 @@ use super::guard::RestoreGuard;
 use super::{millis, Outcome, PasteAbort};
 use crate::config::Config;
 use crate::log;
-use crate::platform::macos::apps::{self, AppRef};
-use crate::platform::macos::keys;
+use crate::platform::os::apps::{self, AppRef};
+use crate::platform::os::keys;
 
 const ABORT_FRONTMOST_CHANGED: Outcome = Outcome::PasteAborted(PasteAbort::FrontmostChanged);
 const ABORT_MAIN_THREAD: Outcome = Outcome::PasteAborted(PasteAbort::MainThread);

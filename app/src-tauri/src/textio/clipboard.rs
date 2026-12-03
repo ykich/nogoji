@@ -7,8 +7,8 @@ use tauri::AppHandle;
 
 use super::millis;
 use crate::log;
-use crate::platform::macos::main_thread::{on_main, MainThreadError};
-use crate::platform::macos::pasteboard::{self, PasteboardError, Restored, Snapshot};
+use crate::platform::os::main_thread::{on_main, MainThreadError};
+use crate::platform::os::pasteboard::{self, PasteboardError, Restored, Snapshot};
 
 /// Plain text read together with the changeCount it was read at.
 pub struct TextRead {

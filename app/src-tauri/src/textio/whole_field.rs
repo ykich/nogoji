@@ -17,8 +17,8 @@ use super::guard::RestoreGuard;
 use super::Outcome;
 use crate::config::Config;
 use crate::log;
-use crate::platform::macos::apps::AppRef;
-use crate::platform::macos::{focus, keys};
+use crate::platform::os::apps::AppRef;
+use crate::platform::os::{focus, keys};
 use crate::select_all::{self, EmptyAction, Refusal};
 use crate::transform::char_count;
 

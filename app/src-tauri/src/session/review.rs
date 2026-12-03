@@ -15,7 +15,7 @@ use crate::diffview::{self, DiffView};
 use crate::engine::{Engine, Job, JobError, JobEvent, Proofread};
 use crate::engine_state::{EngineStatus, MESSAGE_STOPPED};
 use crate::log;
-use crate::platform::macos::apps::AppRef;
+use crate::platform::os::apps::AppRef;
 use crate::state::{Effect, Event};
 use crate::textio::capture::Captured;
 use crate::textio::guard::RestoreGuard;

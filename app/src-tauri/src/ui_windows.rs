@@ -14,7 +14,7 @@ use crate::licenses;
 use crate::log;
 use crate::onboarding;
 use crate::placement::{self, Point, Rect, Screen};
-use crate::platform::macos::main_thread::on_main;
+use crate::platform::os::main_thread::on_main;
 use crate::session;
 use crate::window_size::{self, WindowSize};
 
