@@ -88,3 +88,23 @@ pub enum PlaceError {
     /// The OS call itself failed (macOS: the main thread did not answer).
     Call(os::CallError),
 }
+
+/// Values that pass between the common flow and the OS module must be plain
+/// Rust data, owned and free of OS handles that are tied to one thread (an
+/// Objective-C object, a COM pointer, a raw window handle). The flow runs on
+/// its own thread and an OS module may hop to another one (macOS: the main
+/// thread), so each OS module is checked here when it is built.
+const _: () = {
+    const fn plain_data<T: Send + Sync>() {}
+    plain_data::<os::Target>();
+    plain_data::<os::TargetRefusal>();
+    plain_data::<os::ClipboardSnapshot>();
+    plain_data::<os::ClipboardError>();
+    plain_data::<os::CallError>();
+    plain_data::<crate::select_all::FocusInfo>();
+    plain_data::<Refocused>();
+    plain_data::<TextRead>();
+    plain_data::<WriteFailed>();
+    plain_data::<Restored>();
+    plain_data::<RestoreReport>();
+};
