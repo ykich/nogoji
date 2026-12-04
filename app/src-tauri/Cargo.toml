@@ -20,8 +20,7 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "=2.7.6", features = [] }
 
-# Exact pins. The objc2 family matches what tauri 2.12.7 resolves to on macOS
-# and what spikes/textio validated on the real machine (2026-11-23).
+# Exact pins.
 [dependencies]
 tauri = { version = "=2.12.7", features = ["tray-icon", "image-png"] }
 tauri-plugin-global-shortcut = "=2.4.1"
@@ -34,15 +33,6 @@ serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 toml = "=1.2.2"
 toml_edit = "=0.25.20"
-objc2 = "=0.6.5"
-objc2-foundation = "=0.3.2"
-objc2-app-kit = { version = "=0.3.2", features = ["libc"] }
-objc2-core-graphics = "=0.3.2"
-objc2-application-services = "=0.3.2"
-# CFString / CFRetained for the Accessibility calls (already in the tree).
-objc2-core-foundation = "=0.3.2"
-# O_NOFOLLOW for appending to feedback.jsonl (already in the tree via tauri).
-libc = "=0.2.191"
 # First-run model download (src/download). ureq over the system TLS
 # (Security.framework via native-tls, system trust store): no rustls, ring or
 # webpki roots, and no async runtime. No gzip/brotli features, so the hashed
@@ -56,3 +46,21 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 # The model pipeline and the diff model (this repository; see their READMEs).
 nogoji-core = { path = "../../crates/nogoji-core" }
 nogoji-model = { path = "../../crates/nogoji-model" }
+
+# Only src/platform/macos uses these. The objc2 family matches what tauri
+# 2.12.7 resolves to on macOS and what spikes/textio validated on the real
+# machine (2026-11-23). Same versions and features as when they were in
+# [dependencies], so Cargo.lock is unchanged.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = "=0.3.2"
+objc2-app-kit = { version = "=0.3.2", features = ["libc"] }
+objc2-core-graphics = "=0.3.2"
+objc2-application-services = "=0.3.2"
+# CFString / CFRetained for the Accessibility calls (already in the tree).
+objc2-core-foundation = "=0.3.2"
+
+# O_NOFOLLOW, statfs and geteuid in src/platform/macos/fs.rs, and the
+# unix-only tests (already in the tree via tauri).
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
