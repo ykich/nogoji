@@ -125,7 +125,8 @@ pub(super) fn save_verified(
     remove_if_present(&part)?;
     let result = write_part(reader, expected, &part, streaming, read_error).and_then(|file| {
         check_destination(dest)?;
-        std::fs::rename(&part, dest).map_err(DownloadError::io(IoOp::Rename))?;
+        // While still open: Windows renames the `.part` through its handle.
+        os_fs::rename_open(&file, &part, dest).map_err(DownloadError::io(IoOp::Rename))?;
         sync_folder(dest);
         Ok(file)
     });

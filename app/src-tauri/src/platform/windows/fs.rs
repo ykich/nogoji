@@ -468,3 +468,13 @@ pub fn tighten_file(file: &File, _metadata: &Metadata) -> std::io::Result<Option
         unprotected,
     }))
 }
+
+/// Renames `from`, which the caller holds open as `file`, to `to` (over a
+/// file already there).
+// TODO(windows batch 2): rename by handle (SetFileInformationByHandle
+// FileRenameInfoEx with FILE_RENAME_FLAG_REPLACE_IF_EXISTS |
+// FILE_RENAME_FLAG_POSIX_SEMANTICS), so the file renamed is the one held
+// open. Until then, a rename by path.
+pub fn rename_open(_file: &File, from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}

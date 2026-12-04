@@ -135,6 +135,14 @@ pub fn sync_dir(folder: &Path) -> std::io::Result<()> {
     File::open(folder).and_then(|folder| folder.sync_all())
 }
 
+/// Renames `from`, which the caller holds open as `file`, to `to` (over
+/// a file already there). macOS: one `rename` by path, as the caller made
+/// before; POSIX renames an open file without trouble, so `file` is unused
+/// (it is for OSes that rename through the handle).
+pub fn rename_open(_file: &File, from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// Creates `path` (and missing parents) with mode `0700` for the new
 /// directories. An existing directory keeps its mode.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
