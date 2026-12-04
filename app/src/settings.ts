@@ -5,6 +5,7 @@ import { CAPTURE_TEXTS, START, afterBlur, afterKeyDown, afterKeyUp, heldSymbols,
 import { COMMAND, EVENT, errorMessage, requireElement, type HotkeySetting, type Settings } from "./ipc";
 import { initKanaStyle, showKanaStyle } from "./kana-style-setting";
 import { initLoginItem, loadLoginItem } from "./login-item-setting";
+import { NO_GPU_LINE } from "./onboarding-choice";
 import { KEY_LABELS, osFrom } from "./os";
 import { initSelectAll, showSelectAll } from "./select-all-setting";
 import { initStrength, showStrength } from "./strength-setting";
@@ -20,6 +21,7 @@ const display = requireElement<HTMLOutputElement>("hotkey-current");
 const recordButton = requireElement<HTMLButtonElement>("hotkey-record");
 const guide = requireElement<HTMLElement>("hotkey-guide");
 const errorBox = requireElement<HTMLElement>("hotkey-error");
+const gpuNote = requireElement<HTMLElement>("gpu-note");
 
 let current: HotkeySetting | null = null;
 let recording = false;
@@ -123,6 +125,9 @@ async function load(): Promise<void> {
   showStrength(settings.strength);
   showSelectAll(settings.select_all_when_empty);
   showKanaStyle(settings.kana_style);
+  // Q129: on Windows without a GPU, say why a correction is slow.
+  gpuNote.hidden = settings.cpu_only !== true;
+  gpuNote.textContent = gpuNote.hidden ? "" : NO_GPU_LINE;
   setRecording(false);
   // Both show their own errors in their sections; neither throws.
   await Promise.all([loadLoginItem(), loadUserWords()]);

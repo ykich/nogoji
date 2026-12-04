@@ -40,6 +40,8 @@ pub struct Status {
 pub struct Progress {
     download: Snapshot,
     engine: EngineStatus,
+    /// The models run on the CPU (no GPU found; Windows only).
+    cpu_only: bool,
 }
 
 /// Plans again from the files on disk now (so a retry shows only what is
@@ -73,9 +75,11 @@ pub fn onboarding_start(app: AppHandle) -> Result<Snapshot, CommandError> {
 
 #[tauri::command]
 pub fn onboarding_progress(app: AppHandle) -> Progress {
+    let engine = app.state::<Engine>();
     Progress {
         download: super::snapshot(&app),
-        engine: app.state::<Engine>().status(),
+        engine: engine.status(),
+        cpu_only: engine.cpu_only(),
     }
 }
 

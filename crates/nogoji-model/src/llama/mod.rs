@@ -17,6 +17,7 @@ use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::token::LlamaToken;
 
 pub(crate) use backend::backend;
+pub use backend::gpu_found;
 pub(crate) use session::ModelSession;
 
 /// すべての層を GPU（Metal）に載せる

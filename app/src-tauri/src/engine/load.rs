@@ -84,6 +84,25 @@ pub(super) fn load_backend(spec: &LoadSpec) -> Result<Backend, String> {
     }
 }
 
+/// Whether the loaded models run on the CPU because llama.cpp sees no GPU.
+/// Windows only (Q129: say that a correction takes seconds). macOS always
+/// has Metal; it is not asked there, so its log stays as it was.
+pub(super) fn runs_on_cpu_only() -> bool {
+    if !cfg!(windows) {
+        return false;
+    }
+    match nogoji_model::gpu_found() {
+        Ok(found) => {
+            log::line(&format!("engine: gpu_found={found}"));
+            !found
+        }
+        Err(error) => {
+            log::line(&format!("engine: gpu check failed: {error}"));
+            false
+        }
+    }
+}
+
 fn failure_message(reason: &str, models: &ModelSettings, config_file: &Path) -> String {
     let file = |what, path: &PathBuf| (what, path.clone());
     let mut wanted = vec![

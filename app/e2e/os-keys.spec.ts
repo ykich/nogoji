@@ -101,3 +101,13 @@ test.describe("Windows", () => {
     expect(await backend.count("onboarding_open_accessibility")).toBe(0);
   });
 });
+
+test("the no-GPU note shows only when Rust says the models run on the CPU", async ({ page, openWithFake }) => {
+  await openWithFake("/settings.html", onboardingState({ replies: SETTINGS_REPLIES }));
+  await expect(page.locator("#hotkey-current")).toHaveText("Ctrl+Alt+X");
+  await expect(page.locator("#gpu-note")).toBeHidden();
+
+  const cpuOnly = { ...SETTINGS_REPLIES, settings_get: { ...SETTINGS_REPLIES.settings_get, cpu_only: true } };
+  await openWithFake("/settings.html", onboardingState({ replies: cpuOnly }));
+  await expect(page.locator("#gpu-note")).toHaveText("GPU が見つからないため、直しに数秒かかります。");
+});

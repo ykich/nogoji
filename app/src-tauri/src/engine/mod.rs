@@ -32,7 +32,7 @@ mod load;
 mod model_probe;
 mod serve;
 
-use load::load_backend;
+use load::{load_backend, runs_on_cpu_only};
 use serve::{serve, Served};
 
 const WORKER_THREAD_NAME: &str = "nogoji-model";
@@ -102,6 +102,8 @@ struct Inner {
     /// Wanted 「ひらがなで書くのがふつうの語を、ひらがなにする」; applied
     /// before each job like the strength.
     kana_style: bool,
+    /// The loaded models run on the CPU: no GPU was found (Windows only).
+    cpu_only: bool,
 }
 
 /// Shared handle to the worker; managed by Tauri.
@@ -122,6 +124,7 @@ impl Engine {
                 busy: false,
                 strength,
                 kana_style,
+                cpu_only: false,
             }),
             changed: Condvar::new(),
             commands: Mutex::new(None),
@@ -161,6 +164,12 @@ impl Engine {
 
     pub fn status(&self) -> EngineStatus {
         self.lock().status.clone()
+    }
+
+    /// The models run on the CPU because no GPU was found, so a correction
+    /// takes seconds. Never on macOS.
+    pub fn cpu_only(&self) -> bool {
+        self.lock().cpu_only
     }
 
     /// At startup, when the worker waits for the first-run download.
@@ -289,6 +298,8 @@ fn worker_main(app: &AppHandle, spec: &LoadSpec, receiver: &Receiver<Command>) {
 fn load(app: &AppHandle, state: &Engine, spec: &LoadSpec) -> Option<Backend> {
     match panic::catch_unwind(AssertUnwindSafe(|| load_backend(spec))) {
         Ok(Ok(backend)) => {
+            // Before Ready, so whoever sees Ready sees this too.
+            state.lock().cpu_only = matches!(backend, Backend::Model(_)) && runs_on_cpu_only();
             state.set_status(app, EngineStatus::Ready);
             Some(backend)
         }

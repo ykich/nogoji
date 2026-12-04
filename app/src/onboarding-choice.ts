@@ -48,6 +48,8 @@ export interface Status {
 export interface Progress {
   download: Snapshot;
   engine: EngineStatus;
+  /** The models run on the CPU: no GPU was found (Windows only). Absent counts as false. */
+  cpu_only?: boolean;
 }
 
 /** Short names, for the progress line. */
@@ -135,6 +137,14 @@ export function engineLine(engine: EngineStatus, hotkey: string): string {
   }
 }
 
+/** Q129: without a GPU the models run on the CPU, and a correction is slow. */
+export const NO_GPU_LINE = "GPU が見つからないため、直しに数秒かかります。";
+
+/** The no-GPU line once the models are ready on the CPU; none otherwise. */
+export function noGpuLines(progress: Progress): string[] {
+  return progress.cpu_only === true && progress.engine.kind === "ready" ? [NO_GPU_LINE] : [];
+}
+
 export const ACCESSIBILITY_LINES = [
   "nogoji には、アクセシビリティの許可が必要です。",
   "選んだ文章をコピーして、修正した文章を貼り付けるためです。",
@@ -201,7 +211,7 @@ export function pageView(status: Status, progress: Progress, os: Os): PageView {
     return {
       ...base,
       phase: "done",
-      lines: [DONE_LINE, engineLine(progress.engine, status.hotkey)],
+      lines: [DONE_LINE, engineLine(progress.engine, status.hotkey), ...noGpuLines(progress)],
       buttons: { ...NO_BUTTONS, close: true },
     };
   }

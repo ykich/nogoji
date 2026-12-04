@@ -126,16 +126,19 @@ pub struct Settings {
     strength: &'static str,
     select_all_when_empty: bool,
     kana_style: bool,
+    /// The models run on the CPU (no GPU found; Windows only).
+    cpu_only: bool,
 }
 
 #[tauri::command]
-pub fn settings_get(state: State<'_, AppState>) -> Settings {
+pub fn settings_get(state: State<'_, AppState>, engine: State<'_, Engine>) -> Settings {
     let config = state.config();
     Settings {
         hotkey: config.hotkey.into(),
         strength: config.strength.as_str(),
         select_all_when_empty: config.select_all_when_empty,
         kana_style: config.kana_style,
+        cpu_only: engine.cpu_only(),
     }
 }
 

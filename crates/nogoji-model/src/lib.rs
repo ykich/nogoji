@@ -50,6 +50,6 @@ pub use stage2::{FinishReason, Generation, SkipReason, SkippedLine, Stage2Output
 #[cfg(feature = "llama")]
 pub use llama::sarashina::{JudgeDisabled, JudgeStatus};
 #[cfg(feature = "llama")]
-pub use llama::{FlashAttention, QModelOptions, ZenzOptions};
+pub use llama::{gpu_found, FlashAttention, QModelOptions, ZenzOptions};
 #[cfg(feature = "llama")]
 pub use proofreader::{LoadTimings, Proofreader, ProofreaderConfig};

@@ -7,6 +7,7 @@ import {
   currentFile,
   engineLine,
   nextPoll,
+  noGpuLines,
   pageView,
   replaceLines,
   percent,
@@ -15,6 +16,7 @@ import {
   statusIsStale,
   CANCELLED_LINE,
   DONE_LINE,
+  NO_GPU_LINE,
   RETRY_NOTE,
   RUNNING_LINE,
   BACKGROUND_POLL_MS,
@@ -172,6 +174,22 @@ test("the engine lines cover every status", () => {
   assert.equal(engineLine({ kind: "failed", message: "理由" }, "⌃⌥X"), "モデルを読み込めませんでした。\n理由");
   assert.ok(engineLine({ kind: "broken" }, "⌃⌥X").includes("再起動"));
   assert.equal(engineLine({ kind: "stopped" }, "⌃⌥X"), "nogoji を終了しています。");
+});
+
+test("models ready on the CPU: the done part says a correction takes seconds", () => {
+  const ready = progress({ state: "done" }, { kind: "ready" });
+  const cpu = pageView(status({ needed: false }), { ...ready, cpu_only: true }, "windows");
+  assert.deepEqual(cpu.lines, [DONE_LINE, "準備できました。文章を選んで ⌃⌥X を押すと、修正できます。", NO_GPU_LINE]);
+  assert.equal(NO_GPU_LINE, "GPU が見つからないため、直しに数秒かかります。");
+  // With a GPU, or when the field is absent (macOS never sets it), nothing.
+  for (const view of [
+    pageView(status({ needed: false }), { ...ready, cpu_only: false }, "windows"),
+    pageView(status({ needed: false }), ready, "mac"),
+  ]) {
+    assert.equal(view.lines.includes(NO_GPU_LINE), false);
+  }
+  // Only once the models are ready: before that it is not known.
+  assert.deepEqual(noGpuLines({ ...progress({ state: "done" }, { kind: "loading" }), cpu_only: true }), []);
 });
 
 test("Windows never shows the accessibility part, in any phase", () => {

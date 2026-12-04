@@ -11,6 +11,7 @@ use std::os::raw::{c_char, c_void};
 use std::sync::OnceLock;
 
 use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::{list_llama_ggml_backend_devices, LlamaBackendDeviceType};
 
 use crate::error::ModelError;
 
@@ -72,9 +73,43 @@ pub(crate) fn backend() -> Result<&'static LlamaBackend, ModelError> {
     }
 }
 
+/// llama.cpp に GPU（内蔵 GPU を含む）の装置が見えているか。
+///
+/// 見えていなければ、モデルは CPU で動く（`n_gpu_layers` を指定しても、黙って CPU に載る）。
+/// GPU の組み立て（Metal・Vulkan・CUDA）をしていない版では、いつも `false` になる。
+pub fn gpu_found() -> Result<bool, ModelError> {
+    backend()?;
+    Ok(list_llama_ggml_backend_devices()
+        .iter()
+        .any(|device| is_gpu(device.device_type)))
+}
+
+fn is_gpu(device_type: LlamaBackendDeviceType) -> bool {
+    matches!(
+        device_type,
+        LlamaBackendDeviceType::Gpu | LlamaBackendDeviceType::IntegratedGpu
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_gpu_devices_count_as_a_gpu() {
+        assert!(is_gpu(LlamaBackendDeviceType::Gpu));
+        assert!(is_gpu(LlamaBackendDeviceType::IntegratedGpu));
+        assert!(!is_gpu(LlamaBackendDeviceType::Cpu));
+        assert!(!is_gpu(LlamaBackendDeviceType::Accelerator));
+        assert!(!is_gpu(LlamaBackendDeviceType::Unknown));
+    }
+
+    /// macOS は Metal 付きで組み立てるので、GPU が見える。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_is_found_on_macos() {
+        assert!(gpu_found().expect("backend"));
+    }
 
     #[test]
     fn logs_are_silent_unless_explicitly_enabled() {

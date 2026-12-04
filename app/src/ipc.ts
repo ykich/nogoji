@@ -86,6 +86,8 @@ export interface Settings {
   select_all_when_empty: boolean;
   /** 「ひらがなで書くのがふつうの語を、ひらがなにする」. */
   kana_style: boolean;
+  /** The models run on the CPU: no GPU was found (Windows only). Absent counts as false. */
+  cpu_only?: boolean;
 }
 
 /** Mirrors `commands::HotkeySetting`. */
