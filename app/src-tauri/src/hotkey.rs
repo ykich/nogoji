@@ -35,19 +35,46 @@ pub enum HotkeyError {
     Reserved,
 }
 
+/// The words of the hotkey messages that differ by OS.
+struct ErrorWords {
+    /// The modifiers a hotkey must include one of.
+    no_modifier: &'static str,
+    /// The combinations nogoji sends itself (see `RESERVED`).
+    reserved: &'static str,
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_WORDS: ErrorWords = ErrorWords {
+    no_modifier: "Control / Option / Command のどれかを含めてください",
+    reserved: "⌘C と ⌘V は nogoji がコピーと貼り付けに使うため指定できません",
+};
+
+#[cfg(any(windows, test))]
+const WINDOWS_WORDS: ErrorWords = ErrorWords {
+    no_modifier: "Ctrl / Alt / Win のどれかを含めてください",
+    reserved: "Ctrl+C と Ctrl+V は nogoji がコピーと貼り付けに使うため指定できません",
+};
+
+#[cfg(target_os = "macos")]
+const THIS_OS_WORDS: &ErrorWords = &MACOS_WORDS;
+#[cfg(windows)]
+const THIS_OS_WORDS: &ErrorWords = &WINDOWS_WORDS;
+
+impl HotkeyError {
+    /// The message with `words` for the OS.
+    fn message(&self, words: &ErrorWords) -> String {
+        match self {
+            Self::Empty => "ショートカットが空です".to_owned(),
+            Self::Unparsable(detail) => format!("ショートカットとして解釈できません ({detail})"),
+            Self::NoModifier => words.no_modifier.to_owned(),
+            Self::Reserved => words.reserved.to_owned(),
+        }
+    }
+}
+
 impl std::fmt::Display for HotkeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty => write!(f, "ショートカットが空です"),
-            Self::Unparsable(detail) => {
-                write!(f, "ショートカットとして解釈できません ({detail})")
-            }
-            Self::NoModifier => write!(f, "Control / Option / Command のどれかを含めてください"),
-            Self::Reserved => write!(
-                f,
-                "⌘C と ⌘V は nogoji がコピーと貼り付けに使うため指定できません"
-            ),
-        }
+        f.write_str(&self.message(THIS_OS_WORDS))
     }
 }
 
@@ -292,8 +319,45 @@ mod tests {
 
     #[test]
     fn error_messages_are_japanese_and_keep_the_detail() {
-        assert!(HotkeyError::NoModifier.to_string().contains("Control"));
         let message = HotkeyError::Unparsable("detail-xyz".to_owned()).to_string();
         assert!(message.contains("detail-xyz"));
+    }
+
+    #[test]
+    fn the_macos_messages_name_the_mac_keys() {
+        assert_eq!(
+            HotkeyError::NoModifier.message(&MACOS_WORDS),
+            "Control / Option / Command のどれかを含めてください"
+        );
+        assert_eq!(
+            HotkeyError::Reserved.message(&MACOS_WORDS),
+            "⌘C と ⌘V は nogoji がコピーと貼り付けに使うため指定できません"
+        );
+    }
+
+    #[test]
+    fn the_windows_messages_name_ctrl_alt_and_win() {
+        assert_eq!(
+            HotkeyError::NoModifier.message(&WINDOWS_WORDS),
+            "Ctrl / Alt / Win のどれかを含めてください"
+        );
+        assert_eq!(
+            HotkeyError::Reserved.message(&WINDOWS_WORDS),
+            "Ctrl+C と Ctrl+V は nogoji がコピーと貼り付けに使うため指定できません"
+        );
+        for error in [HotkeyError::NoModifier, HotkeyError::Reserved] {
+            let message = error.message(&WINDOWS_WORDS);
+            for mac in ["⌘", "Option", "Command"] {
+                assert!(!message.contains(mac), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_shown_message_uses_this_os_words() {
+        assert_eq!(
+            HotkeyError::NoModifier.to_string(),
+            HotkeyError::NoModifier.message(THIS_OS_WORDS)
+        );
     }
 }

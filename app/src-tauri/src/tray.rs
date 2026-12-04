@@ -18,7 +18,15 @@ const TRAY_ID: &str = "nogoji-tray";
 const MENU_STATUS_ID: &str = "status";
 const MENU_SETTINGS_ID: &str = "settings";
 const MENU_FEEDBACK_ID: &str = "feedback";
-const MENU_FEEDBACK_TEXT: &str = "記録を Finder で表示";
+/// The record item names the OS's file manager.
+#[cfg(any(target_os = "macos", test))]
+const MACOS_FEEDBACK_TEXT: &str = "記録を Finder で表示";
+#[cfg(any(windows, test))]
+const WINDOWS_FEEDBACK_TEXT: &str = "記録をエクスプローラーで表示";
+#[cfg(target_os = "macos")]
+const MENU_FEEDBACK_TEXT: &str = MACOS_FEEDBACK_TEXT;
+#[cfg(windows)]
+const MENU_FEEDBACK_TEXT: &str = WINDOWS_FEEDBACK_TEXT;
 const MENU_DOWNLOAD_ID: &str = "download";
 const MENU_DOWNLOAD_TEXT: &str = "モデルをダウンロード…";
 /// Also used by the app menu's Cmd+Q item (`app_menu`).
@@ -189,8 +197,14 @@ mod tests {
 
     #[test]
     fn with_feedback_the_record_item_sits_between_settings_and_quit() {
-        assert_eq!(texts(true), ["設定…", "記録を Finder で表示", "終了"]);
+        assert_eq!(texts(true), ["設定…", MENU_FEEDBACK_TEXT, "終了"]);
         let ids: Vec<&str> = action_items(true).iter().map(|item| item.id).collect();
         assert_eq!(ids, [MENU_SETTINGS_ID, MENU_FEEDBACK_ID, MENU_QUIT_ID]);
+    }
+
+    #[test]
+    fn the_record_item_names_each_os_file_manager() {
+        assert_eq!(MACOS_FEEDBACK_TEXT, "記録を Finder で表示");
+        assert_eq!(WINDOWS_FEEDBACK_TEXT, "記録をエクスプローラーで表示");
     }
 }

@@ -168,6 +168,24 @@ pub enum ConfigError {
     },
 }
 
+/// How an absolute `models_dir` starts, as the message for a relative one
+/// says it. `~` is taken on every OS (see `resolve_models_dir`).
+#[cfg(any(target_os = "macos", test))]
+const MACOS_ABSOLUTE_PATH: &str = "/ か ~ で始まるパス";
+/// A TOML string takes `C:/` as written; `C:\\` must be doubled there.
+#[cfg(any(windows, test))]
+const WINDOWS_ABSOLUTE_PATH: &str =
+    "C:\\ や C:/ のようにドライブから始まるパス（または \\\\server で始まるパス）か、~ で始まるパス";
+
+#[cfg(target_os = "macos")]
+const THIS_OS_ABSOLUTE_PATH: &str = MACOS_ABSOLUTE_PATH;
+#[cfg(windows)]
+const THIS_OS_ABSOLUTE_PATH: &str = WINDOWS_ABSOLUTE_PATH;
+
+fn relative_models_dir_message(value: &str, absolute_path: &str) -> String {
+    format!("models_dir の値 \"{value}\" は相対パスです。{absolute_path}を指定してください。")
+}
+
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -191,10 +209,9 @@ impl std::fmt::Display for ConfigError {
                 "{KEY_STRENGTH} の値 \"{value}\" が正しくありません。{} のどちらかにしてください。",
                 strength::ALLOWED.map(|name| format!("\"{name}\"")).join(" か ")
             ),
-            Self::RelativeModelsDir(value) => write!(
-                f,
-                "models_dir の値 \"{value}\" は相対パスです。/ か ~ で始まるパスを指定してください。"
-            ),
+            Self::RelativeModelsDir(value) => {
+                f.write_str(&relative_models_dir_message(value, THIS_OS_ABSOLUTE_PATH))
+            }
             Self::InvalidForSave => write!(
                 f,
                 "config.toml に誤りがあるため、この設定は保存できません。"
@@ -557,3 +574,35 @@ fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod relative_models_dir_tests {
+    use super::*;
+
+    #[test]
+    fn the_macos_message_names_slash_and_tilde() {
+        assert_eq!(
+            relative_models_dir_message("models", MACOS_ABSOLUTE_PATH),
+            "models_dir の値 \"models\" は相対パスです。/ か ~ で始まるパスを指定してください。"
+        );
+    }
+
+    #[test]
+    fn the_windows_message_names_a_drive_a_share_and_tilde() {
+        assert_eq!(
+            relative_models_dir_message("models", WINDOWS_ABSOLUTE_PATH),
+            "models_dir の値 \"models\" は相対パスです。\
+             C:\\ や C:/ のようにドライブから始まるパス（または \\\\server で始まるパス）か、\
+             ~ で始まるパスを指定してください。"
+        );
+    }
+
+    #[test]
+    fn the_shown_message_uses_this_os_words() {
+        let error = ConfigError::RelativeModelsDir("models".to_owned());
+        assert_eq!(
+            error.to_string(),
+            relative_models_dir_message("models", THIS_OS_ABSOLUTE_PATH)
+        );
+    }
+}
