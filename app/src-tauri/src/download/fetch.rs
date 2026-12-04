@@ -125,7 +125,8 @@ pub(super) fn save_verified(
     remove_if_present(&part)?;
     let result = write_part(reader, expected, &part, streaming, read_error).and_then(|file| {
         check_destination(dest)?;
-        // While still open: Windows renames the `.part` through its handle.
+        // While still open, so that Windows will rename the `.part` through
+        // its handle (for now it renames by path, as macOS does).
         os_fs::rename_open(&file, &part, dest).map_err(DownloadError::io(IoOp::Rename))?;
         sync_folder(dest);
         Ok(file)
@@ -151,6 +152,7 @@ fn write_part(
     // create_new: a file or link planted after the removal above is refused.
     let mut file = os_fs::create_private_file(part, PrivateFile::DownloadPart)
         .map_err(DownloadError::of_write(IoOp::Create))?;
+    refuse_unsupported_volume(&file)?;
     let (written, sha256) = copy_verified(reader, &mut file, expected, streaming, read_error)?;
     stop_if_cancelled(streaming.control)?;
     file.sync_all()
@@ -212,6 +214,16 @@ fn stop_if_cancelled(control: &JobControl) -> Result<(), DownloadError> {
     if control.is_cancelled() {
         return Err(DownloadError::Cancelled);
     }
+    Ok(())
+}
+
+/// Before any byte is fetched: a volume that cannot tell files apart
+/// (Windows: FAT32, exFAT) would only be refused by [`still_the_file_at`],
+/// after the whole download. macOS: one `fstat` (the metadata), and the
+/// identity is taken from it with no further call.
+fn refuse_unsupported_volume(file: &File) -> Result<(), DownloadError> {
+    let metadata = file.metadata().map_err(DownloadError::io(IoOp::Stat))?;
+    os_fs::opened_identity(file, &metadata).map_err(DownloadError::of_look(IoOp::Stat))?;
     Ok(())
 }
 

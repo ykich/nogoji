@@ -288,8 +288,10 @@ fn check_folder(folder: &Path) -> Result<(), DownloadError> {
     let unsafe_folder = DownloadError::UnsafeDestination {
         reason: UnsafeReason::Folder,
     };
-    // One look at the folder, in the OS module (a failed look is an I/O
-    // error, as before).
+    // One look at the folder, in the OS module. A failed look is an I/O
+    // error, or `UnsupportedFileSystem` if the OS says the volume cannot
+    // answer (Windows reads only security info here, so in practice that
+    // comes from the `.part` check in `fetch`).
     let private = os_fs::folder_is_private(folder).map_err(DownloadError::of_look(IoOp::Stat))?;
     if !private {
         return Err(unsafe_folder);
