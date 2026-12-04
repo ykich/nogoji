@@ -4,6 +4,8 @@
 //! read, never text.
 
 use std::mem::size_of;
+use std::thread::sleep;
+use std::time::Duration;
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -13,6 +15,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::apps::class_name;
 use super::focus::FocusUnknown;
+
+/// How often, and how far apart, [`caret_in_soon`] looks for the caret.
+const CARET_TRIES: u32 = 3;
+const CARET_RETRY: Duration = Duration::from_millis(50);
 
 /// The GUI state of the thread that owns `window`, or `None` when it
 /// cannot be read (the window is gone).
@@ -32,8 +38,30 @@ fn thread_info(window: HWND) -> Option<GUITHREADINFO> {
     }
 }
 
+/// [`caret_in`], asked once, or for a program known to show its Win32
+/// caret only now and then (LibreOffice: `patient`) up to [`CARET_TRIES`]
+/// times [`CARET_RETRY`] apart.
+pub(super) fn caret_in_soon(window: HWND, patient: bool) -> bool {
+    let tries = if patient { CARET_TRIES } else { 1 };
+    retry(tries, || caret_in(window), || sleep(CARET_RETRY))
+}
+
+/// Up to `tries` calls of `probe`, with `pause` between them; true at the
+/// first true answer.
+fn retry(tries: u32, mut probe: impl FnMut() -> bool, mut pause: impl FnMut()) -> bool {
+    for attempt in 1..=tries {
+        if probe() {
+            return true;
+        }
+        if attempt < tries {
+            pause();
+        }
+    }
+    false
+}
+
 /// True when the thread of `window` shows a caret inside `window`.
-pub(super) fn caret_in(window: HWND) -> bool {
+fn caret_in(window: HWND) -> bool {
     let Some(info) = thread_info(window) else {
         return false;
     };
@@ -88,5 +116,39 @@ mod tests {
     fn no_window_has_no_caret_and_an_unknown_focus() {
         assert!(!caret_in(HWND::default()));
         assert_eq!(password_edit_focused(HWND::default()), Err(FocusUnknown));
+    }
+
+    #[test]
+    fn retry_stops_at_the_first_yes_and_pauses_only_between_tries() {
+        let (mut probes, mut pauses) = (0, 0);
+        assert!(!retry(
+            CARET_TRIES,
+            || {
+                probes += 1;
+                false
+            },
+            || pauses += 1
+        ));
+        assert_eq!((probes, pauses), (3, 2));
+        let (mut probes, mut pauses) = (0, 0);
+        assert!(retry(
+            CARET_TRIES,
+            || {
+                probes += 1;
+                probes == 2
+            },
+            || pauses += 1
+        ));
+        assert_eq!((probes, pauses), (2, 1));
+        let (mut probes, mut pauses) = (0, 0);
+        assert!(!retry(
+            1,
+            || {
+                probes += 1;
+                false
+            },
+            || pauses += 1
+        ));
+        assert_eq!((probes, pauses), (1, 0));
     }
 }

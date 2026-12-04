@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::apps::Target;
-use super::winfocus::caret_in;
+use super::winfocus::caret_in_soon;
 use crate::log;
 use crate::select_all::{ElementRole, FocusInfo};
 use windows::core::Interface;
@@ -34,6 +34,13 @@ use windows::Win32::UI::Accessibility::{
 const UIA_TIMEOUT_MS: u32 = 500;
 /// Appended to the control-type name when the caret made it a text area.
 const CARET_SUFFIX: &str = "+caret";
+/// Appended when the program made it one ([`KNOWN_TEXT_AREAS`]).
+const APP_SUFFIX: &str = "+app";
+/// Programs (lowercased file name) whose text area UI Automation reports
+/// as this control type, and whose Win32 caret is not always there to be
+/// found: LibreOffice's documents are `Custom`.
+const KNOWN_TEXT_AREAS: [(&str, UIA_CONTROLTYPE_ID); 1] =
+    [("soffice.bin", UIA_CustomControlTypeId)];
 
 /// Control types logged by name; any other is logged as its number,
 /// quoted.
@@ -80,7 +87,10 @@ pub fn loggable_role(role: Option<&str>) -> String {
 }
 
 fn is_known_role(name: &str) -> bool {
-    let base = name.strip_suffix(CARET_SUFFIX).unwrap_or(name);
+    let base = [CARET_SUFFIX, APP_SUFFIX]
+        .into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
     CONTROL_TYPE_NAMES.iter().any(|(_, known)| *known == base)
 }
 
@@ -123,12 +133,17 @@ pub(super) fn query(target: &Target) -> Result<FocusInfo, FocusUnknown> {
     };
     let role = element_role(control_type, focused.is_password);
     let mut name = control_type_name(control_type);
-    let by_caret = caret_promotes(role, control_type, || caret_in(target.window()));
-    let role = if by_caret {
-        name.push_str(CARET_SUFFIX);
-        ElementRole::TextArea
-    } else {
-        role
+    let program = target.program_key.as_deref();
+    let patient = is_known_text_area(program, control_type);
+    let suffix = text_area_suffix(role, control_type, program, || {
+        caret_in_soon(target.window(), patient)
+    });
+    let role = match suffix {
+        Some(suffix) => {
+            name.push_str(suffix);
+            ElementRole::TextArea
+        }
+        None => role,
     };
     Ok(FocusInfo {
         role: Some(role),
@@ -198,15 +213,28 @@ fn log_once(message: &str) {
     }
 }
 
-/// True when an element of `role` and `control_type` counts as a text area
-/// because the target shows a caret (`has_caret`, asked only then). Never
-/// for a password field (its role is not `Other`).
-fn caret_promotes(
+/// Whether an element of `role` and `control_type` counts as a text area,
+/// and why (the suffix for its platform role): the target shows a caret
+/// (`has_caret`, asked only for a caret control type), or it is a known
+/// program's text area ([`KNOWN_TEXT_AREAS`]). Never for a password field
+/// or a role UI Automation already names (they are not `Other`).
+fn text_area_suffix(
     role: ElementRole,
     control_type: UIA_CONTROLTYPE_ID,
+    program: Option<&str>,
     has_caret: impl FnOnce() -> bool,
-) -> bool {
-    role == ElementRole::Other && CARET_CONTROL_TYPES.contains(&control_type) && has_caret()
+) -> Option<&'static str> {
+    if role != ElementRole::Other || !CARET_CONTROL_TYPES.contains(&control_type) {
+        return None;
+    }
+    if has_caret() {
+        return Some(CARET_SUFFIX);
+    }
+    is_known_text_area(program, control_type).then_some(APP_SUFFIX)
+}
+
+fn is_known_text_area(program: Option<&str>, control_type: UIA_CONTROLTYPE_ID) -> bool {
+    program.is_some_and(|program| KNOWN_TEXT_AREAS.contains(&(program, control_type)))
 }
 
 fn control_type_name(control_type: UIA_CONTROLTYPE_ID) -> String {
@@ -327,28 +355,73 @@ mod tests {
         assert_eq!(loggable_role(Some("Weird\nrole=x")), "\"Weird\\nrole=x\"");
     }
 
+    fn unasked() -> bool {
+        panic!("caret must not be asked")
+    }
+
     #[test]
     fn a_caret_makes_a_pane_or_custom_element_a_text_area() {
         for control_type in CARET_CONTROL_TYPES {
-            assert!(caret_promotes(ElementRole::Other, control_type, || true));
-            assert!(!caret_promotes(ElementRole::Other, control_type, || false));
+            let other = ElementRole::Other;
+            assert_eq!(
+                text_area_suffix(other, control_type, None, || true),
+                Some(CARET_SUFFIX)
+            );
+            assert_eq!(text_area_suffix(other, control_type, None, || false), None);
         }
-        let unasked = || -> bool { panic!("caret must not be asked") };
-        // Not for other control types, a password field or a known role.
-        assert!(!caret_promotes(
-            ElementRole::Other,
-            UIA_ButtonControlTypeId,
-            unasked
-        ));
-        assert!(!caret_promotes(
-            ElementRole::SecureTextField,
-            UIA_PaneControlTypeId,
-            unasked
-        ));
-        assert!(!caret_promotes(
-            ElementRole::TextField,
-            UIA_EditControlTypeId,
-            unasked
-        ));
+    }
+
+    #[test]
+    fn writer_custom_is_a_text_area_without_a_caret() {
+        let soffice = Some("soffice.bin");
+        assert_eq!(
+            text_area_suffix(ElementRole::Other, UIA_CustomControlTypeId, soffice, || {
+                false
+            }),
+            Some(APP_SUFFIX)
+        );
+        // Not its panes (unless they show a caret), and not another
+        // program's Custom element.
+        assert_eq!(
+            text_area_suffix(ElementRole::Other, UIA_PaneControlTypeId, soffice, || false),
+            None
+        );
+        assert_eq!(
+            text_area_suffix(ElementRole::Other, UIA_PaneControlTypeId, soffice, || true),
+            Some(CARET_SUFFIX)
+        );
+        assert!(is_known_text_area(soffice, UIA_CustomControlTypeId));
+        assert!(!is_known_text_area(None, UIA_CustomControlTypeId));
+        assert_eq!(
+            text_area_suffix(
+                ElementRole::Other,
+                UIA_CustomControlTypeId,
+                Some("other.exe"),
+                || false
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn no_text_area_for_other_types_a_password_field_or_a_known_role() {
+        let soffice = Some("soffice.bin");
+        for (role, control_type) in [
+            (ElementRole::Other, UIA_ButtonControlTypeId),
+            (ElementRole::SecureTextField, UIA_CustomControlTypeId),
+            (ElementRole::TextField, UIA_EditControlTypeId),
+        ] {
+            assert_eq!(
+                text_area_suffix(role, control_type, soffice, unasked),
+                None,
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_app_suffix_reaches_the_log_verbatim() {
+        assert_eq!(loggable_role(Some("Custom+app")), "Custom+app");
+        assert_eq!(loggable_role(Some("x+app")), "\"x+app\"");
     }
 }
