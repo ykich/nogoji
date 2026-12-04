@@ -151,6 +151,29 @@ mod tests {
         assert_eq!(dests(&text), dests(&config::default_text()));
     }
 
+    /// With the models root apart from the data root (Windows:
+    /// `%LOCALAPPDATA%` and `%APPDATA%`), naming the default models folder
+    /// is still not an override.
+    #[test]
+    fn the_default_folder_under_its_own_root_is_not_an_override() {
+        let paths = AppPaths::new(
+            Path::new(&absolute_for_test("Roaming")),
+            Path::new(&absolute_for_test("Local")),
+            Path::new("/Users/u"),
+        );
+        let dests = |text: &str| {
+            let models = config::parse(text, &paths).expect("valid").models;
+            download_targets(&models, &paths.default_models_dir)
+                .into_iter()
+                .map(|target| target.dest)
+                .collect::<Vec<_>>()
+        };
+        // A TOML literal string: a Windows path keeps its `\` as is.
+        let text = format!("models_dir = '{}'", paths.default_models_dir.display());
+        assert_eq!(dests(&text), dests(""));
+        assert!(dests("").iter().all(Option::is_some), "{text}");
+    }
+
     #[test]
     fn a_file_key_with_another_name_or_place_is_not_downloaded() {
         let found = dests("zenz_model = \"my-zenz.gguf\"\nsudachi_dict = \"/opt/dict/system.dic\"");

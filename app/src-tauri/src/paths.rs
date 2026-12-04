@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::user_words;
 
-/// Directory name under `~/Library/Application Support/`. Fixed by the
+/// Directory name under `~/Library/Application Support/` (Windows: under
+/// `%APPDATA%`, and under `%LOCALAPPDATA%` for the models). Fixed by the
 /// project, so it is not derived from the bundle identifier.
 pub const APP_DIR_NAME: &str = "nogoji";
 const CONFIG_FILE_NAME: &str = "config.toml";
@@ -16,10 +17,13 @@ pub const DATA_DIR_ENV: &str = "NOGOJI_DATA_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
-    /// `~/Library/Application Support/nogoji`
+    /// `~/Library/Application Support/nogoji` (Windows:
+    /// `%APPDATA%\nogoji`)
     pub data_dir: PathBuf,
     pub config_file: PathBuf,
-    /// Used when config.toml does not set `models_dir`.
+    /// Used when config.toml does not set `models_dir`. `<data_dir>/models`,
+    /// except on Windows: `%LOCALAPPDATA%\nogoji\models`, so that several
+    /// GB never roam with the profile.
     pub default_models_dir: PathBuf,
     pub window_state_file: PathBuf,
     /// The user dictionary (`words.txt`, see `user_words`).
@@ -29,9 +33,15 @@ pub struct AppPaths {
 
 impl AppPaths {
     /// `data_root` is the per-user data directory
-    /// (`~/Library/Application Support` on macOS).
-    pub fn new(data_root: &Path, home_dir: &Path) -> Self {
-        Self::in_data_dir(&data_root.join(APP_DIR_NAME), home_dir)
+    /// (`~/Library/Application Support` on macOS, the roaming `%APPDATA%`
+    /// on Windows). `local_root` is the one that stays on this computer
+    /// (Windows: `%LOCALAPPDATA%`); only Windows uses it, for the models.
+    pub fn new(data_root: &Path, local_root: &Path, home_dir: &Path) -> Self {
+        let models_root = models_root(data_root, local_root);
+        Self {
+            default_models_dir: models_root.join(APP_DIR_NAME).join(MODELS_DIR_NAME),
+            ..Self::in_data_dir(&data_root.join(APP_DIR_NAME), home_dir)
+        }
     }
 
     /// Every file directly under `data_dir`.
@@ -46,6 +56,19 @@ impl AppPaths {
             home_dir: home_dir.to_path_buf(),
         }
     }
+}
+
+/// The root the default models folder goes under: the data root.
+#[cfg(not(windows))]
+fn models_root<'a>(data_root: &'a Path, _local_root: &'a Path) -> &'a Path {
+    data_root
+}
+
+/// The root the default models folder goes under: the local one, so the
+/// models never roam with the profile.
+#[cfg(windows)]
+fn models_root<'a>(_data_root: &'a Path, local_root: &'a Path) -> &'a Path {
+    local_root
 }
 
 /// The value of [`DATA_DIR_ENV`] if it is a usable absolute path.
@@ -102,6 +125,7 @@ mod tests {
     fn files_live_under_the_nogoji_directory() {
         let paths = AppPaths::new(
             Path::new("/Users/u/Library/Application Support"),
+            Path::new("/Users/u/Library/Application Support"),
             Path::new("/Users/u"),
         );
         let base = Path::new("/Users/u/Library/Application Support/nogoji");
@@ -110,5 +134,52 @@ mod tests {
         assert_eq!(paths.default_models_dir, base.join("models"));
         assert_eq!(paths.window_state_file, base.join("window-state.json"));
         assert_eq!(paths.home_dir, Path::new("/Users/u"));
+    }
+
+    /// Made-up roots that differ, as `%APPDATA%` and `%LOCALAPPDATA%` do.
+    fn two_roots() -> AppPaths {
+        AppPaths::new(
+            Path::new("/u/Roaming"),
+            Path::new("/u/Local"),
+            Path::new("/u"),
+        )
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn the_models_stay_in_the_data_folder() {
+        let paths = two_roots();
+        assert_eq!(
+            paths.default_models_dir,
+            Path::new("/u/Roaming/nogoji/models")
+        );
+        assert_eq!(
+            paths.config_file,
+            Path::new("/u/Roaming/nogoji/config.toml")
+        );
+    }
+
+    /// Windows: only the models go to the local root; the rest roams.
+    #[cfg(windows)]
+    #[test]
+    fn the_models_go_to_the_local_root_and_the_rest_roams() {
+        let paths = two_roots();
+        assert_eq!(
+            paths.default_models_dir,
+            Path::new("/u/Local/nogoji/models")
+        );
+        assert_eq!(paths.data_dir, Path::new("/u/Roaming/nogoji"));
+        assert_eq!(
+            paths.config_file,
+            Path::new("/u/Roaming/nogoji/config.toml")
+        );
+        assert_eq!(
+            paths.user_words_file,
+            Path::new("/u/Roaming/nogoji/words.txt")
+        );
+        assert_eq!(
+            paths.window_state_file,
+            Path::new("/u/Roaming/nogoji/window-state.json")
+        );
     }
 }

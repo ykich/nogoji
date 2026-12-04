@@ -18,9 +18,9 @@ pub(super) struct OsWords {
     pub copy: &'static str,
     pub paste: &'static str,
     pub select_all: &'static str,
-    /// The commented-out `models_dir` example (one or more lines, no final
+    /// The comment on `models_dir`, with a commented-out example (no final
     /// newline).
-    pub models_dir_example: &'static str,
+    pub models_dir_lines: &'static str,
 }
 
 /// macOS: the text written before the template had OS words, unchanged.
@@ -30,19 +30,24 @@ pub(super) const MACOS: OsWords = OsWords {
     copy: "⌘C",
     paste: "⌘V",
     select_all: "⌘A",
-    models_dir_example: "# models_dir = \"~/Library/Application Support/nogoji/models\"",
+    models_dir_lines: "\
+# モデルを置くフォルダ。指定しなければ、設定ファイルと同じ場所の models を使います。
+# models_dir = \"~/Library/Application Support/nogoji/models\"",
 };
 
 /// Windows: no Ctrl+Alt example (it is AltGr on some layouts). The models
-/// folder is the default one (`%APPDATA%\nogoji\models`); a `\` in a TOML
-/// string starts an escape, so the examples use `/`.
+/// folder is the default one (`%LOCALAPPDATA%\nogoji\models`, see
+/// `AppPaths`); a `\` in a TOML string starts an escape, so the examples
+/// use `/`.
 #[cfg(any(windows, test))]
 pub(super) const WINDOWS: OsWords = OsWords {
     hotkey_examples: ["Ctrl+Shift+J", "Ctrl+Shift+F9"],
     copy: "Ctrl+C",
     paste: "Ctrl+V",
     select_all: "Ctrl+A",
-    models_dir_example: "# models_dir = \"~/AppData/Roaming/nogoji/models\"
+    models_dir_lines: "\
+# モデルを置くフォルダ。指定しなければ、%LOCALAPPDATA%\\nogoji\\models を使います（設定ファイルとは別の場所です）。
+# models_dir = \"~/AppData/Local/nogoji/models\"
 # 区切りは / で書きます（例: \"D:/nogoji-models\"）。",
 };
 
@@ -65,7 +70,7 @@ pub(super) fn text_for(words: &OsWords) -> String {
         copy,
         paste,
         select_all,
-        models_dir_example,
+        models_dir_lines,
     } = words;
     format!(
         "\
@@ -84,8 +89,7 @@ pub(super) fn text_for(words: &OsWords) -> String {
 # 元のアプリが前面に戻ってから、貼り付けを送るまでの追加の待ち (ミリ秒)。
 {KEY_PASTE_DELAY} = {DEFAULT_PASTE_DELAY_MS}
 
-# モデルを置くフォルダ。指定しなければ、設定ファイルと同じ場所の models を使います。
-{models_dir_example}
+{models_dir_lines}
 
 # モデルと辞書のファイル。models_dir からの相対名か、絶対パスで書きます。
 {KEY_ZENZ_MODEL} = \"{DEFAULT_ZENZ_MODEL}\"
@@ -123,7 +127,8 @@ mod tests {
     use crate::paths::AppPaths;
 
     fn paths() -> AppPaths {
-        AppPaths::new(Path::new("/Users/u/Data"), Path::new("/Users/u"))
+        let data = Path::new("/Users/u/Data");
+        AppPaths::new(data, data, Path::new("/Users/u"))
     }
 
     fn fields(words: &OsWords) -> [&'static str; 6] {
@@ -134,7 +139,7 @@ mod tests {
             words.copy,
             words.paste,
             words.select_all,
-            words.models_dir_example,
+            words.models_dir_lines,
         ]
     }
 
@@ -159,6 +164,10 @@ mod tests {
                 assert!(!field.contains(mac), "{field}");
             }
         }
+        // The default folder is the local one, not the roaming data folder.
+        assert!(WINDOWS
+            .models_dir_lines
+            .contains("~/AppData/Local/nogoji/models"));
     }
 
     #[cfg(target_os = "macos")]

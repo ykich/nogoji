@@ -239,7 +239,7 @@ fn demo_enabled() -> bool {
 }
 
 /// The real data folder, or the one in `NOGOJI_DATA_DIR` (for trying
-/// nogoji without touching the real config).
+/// nogoji without touching the real config; it then holds the models too).
 fn app_paths(app: &App) -> Result<AppPaths, tauri::Error> {
     let resolver = app.path();
     let home = resolver.home_dir()?;
@@ -249,7 +249,9 @@ fn app_paths(app: &App) -> Result<AppPaths, tauri::Error> {
             log::line(&format!("data dir overridden by {}", paths::DATA_DIR_ENV));
             AppPaths::in_data_dir(&data_dir, &home)
         }
-        None => AppPaths::new(&resolver.data_dir()?, &home),
+        // Windows keeps the default models folder in the local root
+        // (%LOCALAPPDATA%); on macOS both roots are Application Support.
+        None => AppPaths::new(&resolver.data_dir()?, &resolver.local_data_dir()?, &home),
     })
 }
 

@@ -2,10 +2,8 @@ use super::*;
 use crate::paths::absolute_for_test;
 
 fn paths() -> AppPaths {
-    AppPaths::new(
-        Path::new("/Users/u/Library/Application Support"),
-        Path::new("/Users/u"),
-    )
+    let data = Path::new("/Users/u/Library/Application Support");
+    AppPaths::new(data, data, Path::new("/Users/u"))
 }
 
 /// Paths under a fresh temporary directory, for the file tests.
@@ -15,7 +13,7 @@ fn temp_paths(name: &str) -> AppPaths {
     if root.exists() {
         std::fs::remove_dir_all(&root).expect("clean old test dir");
     }
-    AppPaths::new(&root, &root.join("home"))
+    AppPaths::new(&root, &root, &root.join("home"))
 }
 
 fn cleanup(paths: &AppPaths) {
