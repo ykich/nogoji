@@ -108,15 +108,42 @@ pub fn write_private_atomically_if(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(as_error(error)),
     }
-    let mut file = os_fs::create_private_file(&temp, PrivateFile::Temp).map_err(as_error)?;
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(as_error)?;
-    if !still_current() {
-        std::fs::remove_file(&temp).map_err(as_error)?;
-        return Err(WriteError::Changed(path.to_path_buf()));
+    let file = os_fs::create_private_file(&temp, PrivateFile::Temp).map_err(as_error)?;
+    // The temp file is ours from here: on any failure it is closed, then
+    // removed, and the first error is returned.
+    let outcome = write_and_close(file, bytes)
+        .map_err(as_error)
+        .and_then(|()| {
+            if still_current() {
+                Ok(())
+            } else {
+                Err(WriteError::Changed(path.to_path_buf()))
+            }
+        })
+        .and_then(|()| std::fs::rename(&temp, path).map_err(as_error));
+    if outcome.is_err() {
+        discard_temp(&temp);
     }
-    std::fs::rename(&temp, path).map_err(as_error)
+    outcome
+}
+
+/// Writes and syncs `bytes`, and closes the file either way (it is dropped
+/// here), so the rename or removal that follows never meets an open handle.
+fn write_and_close(mut file: std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    file.write_all(bytes).and_then(|()| file.sync_all())
+}
+
+/// Removes the temp file of a write that failed. A failed removal is only
+/// logged: the caller returns the error that stopped the write.
+fn discard_temp(temp: &Path) {
+    match std::fs::remove_file(temp) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => log::line(&format!(
+            "{} could not be removed after a failed write: {error}",
+            temp.display()
+        )),
+    }
 }
 
 /// Appends `line` (which should end in `\n`) to a `0600` file, creating it.
@@ -277,6 +304,20 @@ mod tests {
         assert!(!temp_path(&path).exists());
         write_private_atomically_if(&path, b"new", || true).expect("write");
         assert_eq!(std::fs::read(&path).expect("read"), b"new");
+    }
+
+    /// The rename fails (a folder is at the target): the error is the
+    /// rename's, and the temp file is gone.
+    #[test]
+    fn a_failed_rename_removes_the_temp_file() {
+        let dir = TempDir::new("rename-fails");
+        let path = dir.0.join("config.toml");
+        std::fs::create_dir(&path).expect("mkdir");
+        std::fs::write(path.join("inside"), b"keep").expect("seed");
+        let error = write_private_atomically(&path, b"new").expect_err("refused");
+        assert!(matches!(error, WriteError::Io { .. }), "{error}");
+        assert!(!temp_path(&path).exists());
+        assert_eq!(std::fs::read(path.join("inside")).expect("read"), b"keep");
     }
 
     #[cfg(unix)]
