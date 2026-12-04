@@ -125,8 +125,9 @@ pub(super) fn save_verified(
     remove_if_present(&part)?;
     let result = write_part(reader, expected, &part, streaming, read_error).and_then(|file| {
         check_destination(dest)?;
-        // While still open, so that Windows will rename the `.part` through
-        // its handle (for now it renames by path, as macOS does).
+        // While still open: Windows renames the `.part` through this handle,
+        // so the file that moves is the one just written and checked; macOS
+        // renames by path.
         os_fs::rename_open(&file, &part, dest).map_err(DownloadError::io(IoOp::Rename))?;
         sync_folder(dest);
         Ok(file)
