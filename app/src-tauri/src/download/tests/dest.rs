@@ -181,6 +181,9 @@ fn a_part_file_planted_during_the_job_is_removed_not_followed() {
     );
 }
 
+/// Unix lets anyone with write access unlink an open file, so the swap
+/// happens and the check after the download must catch it.
+#[cfg(unix)]
 #[test]
 fn a_part_file_swapped_during_the_download_is_not_renamed_into_place() {
     let dir = TempDir::new("dest-swapped-part");
@@ -204,6 +207,31 @@ fn a_part_file_swapped_during_the_download_is_not_renamed_into_place() {
         })
     );
     assert!(!dest.exists());
+}
+
+/// Windows holds the `.part` open without sharing delete, so the swap
+/// cannot happen at all (sharing violation) and the download completes.
+#[cfg(windows)]
+#[test]
+fn a_part_file_held_during_the_download_cannot_be_swapped() {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    let dir = TempDir::new("dest-held-part");
+    let body = b"zenz model";
+    let asset = plain_asset(AssetId::Zenz, body);
+    let dest = dir.join("zenz");
+    let held = part(&dest);
+    let mut reply = Reply::body(body, 4);
+    reply.hook = Some(Box::new(move |served| {
+        if served == 1 {
+            let error = std::fs::remove_file(&held).expect_err("the held .part was removed");
+            assert_eq!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION));
+        }
+    }));
+    let transport = FakeTransport::new().reply(asset.url, Ok(reply));
+    run_with(&one(asset, &dest), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(std::fs::read(&dest).expect("read"), body);
 }
 
 #[cfg(unix)]
