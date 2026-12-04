@@ -15,6 +15,10 @@ use crate::hotkey::{Hotkey, HotkeyError};
 use crate::paths::AppPaths;
 use crate::strength::{self, Strength};
 
+mod template;
+
+pub use template::default_text;
+
 /// The OS's default (macOS: `Ctrl+Option+X`).
 pub const DEFAULT_HOTKEY: &str = crate::platform::os::hotkey::DEFAULT;
 pub const DEFAULT_COPY_TIMEOUT_MS: u64 = 500;
@@ -231,56 +235,6 @@ impl Config {
     pub fn defaults(paths: &AppPaths) -> Result<Self, ConfigError> {
         parse("", paths)
     }
-}
-
-/// The file created on first launch. `feedback_enabled` and `record_edits`
-/// are left out on purpose: recording is a developer option (TESTING.md),
-/// and both keys fall back to their defaults when absent.
-pub fn default_text() -> String {
-    format!(
-        "\
-# nogoji の設定ファイルです。書き換えたら nogoji を起動し直してください。
-
-# 文章を修正するショートカット。設定画面からも変更できます。
-# 書き方の例: \"Ctrl+Option+X\"、\"Cmd+Shift+J\"
-{KEY_HOTKEY} = \"{DEFAULT_HOTKEY}\"
-
-# コピー (⌘C) を送ってから、選択した文章が届くのを待つ上限 (ミリ秒)。
-{KEY_COPY_TIMEOUT} = {DEFAULT_COPY_TIMEOUT_MS}
-
-# 貼り付け (⌘V) を送ってから、元のクリップボードへ戻すまでの待ち (ミリ秒)。
-{KEY_RESTORE_DELAY} = {DEFAULT_RESTORE_DELAY_MS}
-
-# 元のアプリが前面に戻ってから、貼り付けを送るまでの追加の待ち (ミリ秒)。
-{KEY_PASTE_DELAY} = {DEFAULT_PASTE_DELAY_MS}
-
-# モデルを置くフォルダ。指定しなければ、設定ファイルと同じ場所の models を使います。
-# models_dir = \"~/Library/Application Support/nogoji/models\"
-
-# モデルと辞書のファイル。models_dir からの相対名か、絶対パスで書きます。
-{KEY_ZENZ_MODEL} = \"{DEFAULT_ZENZ_MODEL}\"
-{KEY_Q_MODEL} = \"{DEFAULT_Q_MODEL}\"
-{KEY_SUDACHI_DICT} = \"{DEFAULT_SUDACHI_DICT}\"
-
-# 段階2（小さな言語モデルでの見直し）を使うか。false にすると段階1 だけで修正します。
-{KEY_STAGE2_ENABLED} = {DEFAULT_STAGE2_ENABLED}
-
-# 英字のまま残った打ち間違い（例: 詳細はmール → メール）を、ローマ字に戻して修正するか。
-{KEY_ROMAJI_ENABLED} = {DEFAULT_ROMAJI_ENABLED}
-
-# 修正の強さ。\"conservative\"（控えめ。正しい文をなるべく変えない）か \"strong\"（強め。同じ読みの漢字の
-# 取り違えをもっと修正する。正しい文を変えることも少し増える）。設定画面からも変えられます。
-{KEY_STRENGTH} = \"{DEFAULT_STRENGTH}\"
-
-# 何も選んでいないときに、カーソルのある入力欄の全文を修正するか（⌘A を送ってから読み取ります）。
-# 設定画面からも変えられます。やめた（Esc）ときは選択を解き、カーソルは文の末尾に移ります。
-{KEY_SELECT_ALL_WHEN_EMPTY} = {DEFAULT_SELECT_ALL_WHEN_EMPTY}
-
-# ひらがなで書くのがふつうの語を、最後にひらがなにするか（例: 殆ど → ほとんど、書いて下さい → 書いてください）。
-# 修正の強さには関わりません。設定画面からも変えられます。
-{KEY_KANA_STYLE} = {DEFAULT_KANA_STYLE}
-"
-    )
 }
 
 /// Parses and validates the text of config.toml. Missing keys get defaults.
