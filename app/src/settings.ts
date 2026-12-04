@@ -1,21 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { clearAboutError, initAbout } from "./about-setting";
-import { START, afterBlur, afterKeyDown, afterKeyUp, heldSymbols, type Capture } from "./hotkey-capture";
+import { CAPTURE_TEXTS, START, afterBlur, afterKeyDown, afterKeyUp, heldSymbols, type Capture } from "./hotkey-capture";
 import { COMMAND, EVENT, errorMessage, requireElement, type HotkeySetting, type Settings } from "./ipc";
 import { initKanaStyle, showKanaStyle } from "./kana-style-setting";
 import { initLoginItem, loadLoginItem } from "./login-item-setting";
+import { KEY_LABELS, osFrom } from "./os";
 import { initSelectAll, showSelectAll } from "./select-all-setting";
 import { initStrength, showStrength } from "./strength-setting";
 import { initUserWords, loadUserWords } from "./user-words-setting";
 
+const OS = osFrom(navigator.userAgent);
 const GUIDE_IDLE = "「変更」を押してから、新しい組み合わせを押します。";
-const GUIDE_RECORDING =
-  "Control / Option / Command のどれかと、ほかのキー（文字・数字・スペース・Tab・Enter・矢印・F キーなど）を同時に押してください。Esc でやめます。";
+const GUIDE_RECORDING = CAPTURE_TEXTS[OS].recording;
 const RECORDING_PLACEHOLDER = "キーを押してください…";
-const NOTHING_RECEIVED =
-  "キーを受け取れませんでした。macOS かほかのアプリが、この組み合わせを先に使っている可能性があります" +
-  "（システム設定 > キーボード > キーボードショートカット… で確かめられます）。別の組み合わせを選んでください。";
+const NOTHING_RECEIVED = CAPTURE_TEXTS[OS].nothingReceived;
 
 const display = requireElement<HTMLOutputElement>("hotkey-current");
 const recordButton = requireElement<HTMLButtonElement>("hotkey-record");
@@ -84,7 +83,7 @@ function onKeyDown(event: KeyboardEvent): void {
   capture = next.capture;
   if (next.hotkey === null) {
     // Only modifiers so far: show them while the user looks for the key.
-    display.textContent = `${heldSymbols(event)}…`;
+    display.textContent = `${heldSymbols(event, OS)}…`;
     return;
   }
   void saveHotkey(next.hotkey);
@@ -101,7 +100,7 @@ function onKeyUp(event: KeyboardEvent): void {
     showError(NOTHING_RECEIVED);
     render();
   } else if (capture.maxHeld > 0) {
-    const held = heldSymbols(event);
+    const held = heldSymbols(event, OS);
     display.textContent = held === "" ? RECORDING_PLACEHOLDER : `${held}…`;
   }
 }
@@ -130,6 +129,8 @@ async function load(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  // settings.html names the macOS key; the same words with this OS's key.
+  requireElement<HTMLElement>("select-all-key").textContent = KEY_LABELS[OS].selectAll;
   window.addEventListener("keydown", onKeyDown);
   initStrength();
   initSelectAll();

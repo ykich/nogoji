@@ -1,6 +1,8 @@
 // Turns key events in the settings window into hotkey text. Pure: no DOM,
 // so it runs under `node --test`.
 
+import type { Os } from "./os.ts";
+
 /** The parts of a `KeyboardEvent` this module reads. */
 export interface KeyInput {
   code: string;
@@ -13,8 +15,8 @@ export interface KeyInput {
 }
 
 /**
- * Recording state: the most Ctrl / Option / Shift / Cmd held at the same
- * time since the last real key (Caps Lock and Fn do not count).
+ * Recording state: the most Ctrl / Option (Alt) / Shift / Cmd (Win) held at
+ * the same time since the last real key (Caps Lock and Fn do not count).
  */
 export interface Capture {
   readonly maxHeld: number;
@@ -46,13 +48,44 @@ const MODIFIER_CODES: ReadonlySet<string> = new Set([
   "Fn",
 ]);
 
-/** (flag, name sent to Rust, symbol shown), in macOS display order. */
-const MODIFIERS: ReadonlyArray<[keyof Omit<KeyInput, "code">, string, string]> = [
-  ["ctrlKey", "Ctrl", "⌃"],
-  ["altKey", "Option", "⌥"],
-  ["shiftKey", "Shift", "⇧"],
-  ["metaKey", "Cmd", "⌘"],
+/**
+ * (flag, name sent to Rust, shown on macOS, shown on Windows), in display
+ * order (the same on both). The names sent are the config.toml form, which
+ * Rust parses on every OS; what is shown follows `platform::os::hotkey`.
+ */
+const MODIFIERS: ReadonlyArray<[keyof Omit<KeyInput, "code">, string, string, string]> = [
+  ["ctrlKey", "Ctrl", "⌃", "Ctrl+"],
+  ["altKey", "Option", "⌥", "Alt+"],
+  ["shiftKey", "Shift", "⇧", "Shift+"],
+  ["metaKey", "Cmd", "⌘", "Win+"],
 ];
+
+/** What the settings window says while it records a hotkey. */
+export interface CaptureTexts {
+  /** The guide while recording. */
+  recording: string;
+  /** The combination was taken before it reached the window. */
+  nothingReceived: string;
+}
+
+const KEYS_ALLOWED = "ほかのキー（文字・数字・スペース・Tab・Enter・矢印・F キーなど）を同時に押してください。Esc でやめます。";
+const NOTHING_RECEIVED_START = "キーを受け取れませんでした。";
+const CHOOSE_ANOTHER = "別の組み合わせを選んでください。";
+
+export const CAPTURE_TEXTS: Readonly<Record<Os, CaptureTexts>> = {
+  mac: {
+    recording: `Control / Option / Command のどれかと、${KEYS_ALLOWED}`,
+    nothingReceived:
+      `${NOTHING_RECEIVED_START}macOS かほかのアプリが、この組み合わせを先に使っている可能性があります` +
+      `（システム設定 > キーボード > キーボードショートカット… で確かめられます）。${CHOOSE_ANOTHER}`,
+  },
+  windows: {
+    recording: `Ctrl / Alt / Win のどれかと、${KEYS_ALLOWED}`,
+    nothingReceived:
+      `${NOTHING_RECEIVED_START}Windows かほかのアプリが、この組み合わせを先に使っている可能性があります。` +
+      CHOOSE_ANOTHER,
+  },
+};
 
 function isModifierOnly(input: KeyInput): boolean {
   return input.code === "" || MODIFIER_CODES.has(input.code);
@@ -75,10 +108,13 @@ export function hotkeyText(input: KeyInput): string | null {
   return [...names, input.code].join(SEPARATOR);
 }
 
-/** The modifiers held right now, e.g. "⌃⇧", for live feedback. */
-export function heldSymbols(input: KeyInput): string {
+/**
+ * The modifiers held right now, for live feedback: "⌃⇧" on macOS,
+ * "Ctrl+Shift+" on Windows.
+ */
+export function heldSymbols(input: KeyInput, os: Os): string {
   return MODIFIERS.filter(([flag]) => input[flag])
-    .map(([, , symbol]) => symbol)
+    .map(([, , mac, windows]) => (os === "windows" ? windows : mac))
     .join("");
 }
 
@@ -95,7 +131,7 @@ export function afterKeyDown(capture: Capture, input: KeyInput): { capture: Capt
 /**
  * All modifiers released after at least `MIN_HELD_TO_REPORT` were held,
  * and no other key came in between: the key was taken before it reached
- * the window (typically by a macOS or another app's shortcut). Reported once.
+ * the window (typically by an OS or another app's shortcut). Reported once.
  */
 export function afterKeyUp(capture: Capture, input: KeyInput): { capture: Capture; nothingReceived: boolean } {
   if (heldCount(input) > 0) {

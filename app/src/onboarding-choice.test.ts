@@ -110,7 +110,7 @@ test("the current file names the file and the stage", () => {
 });
 
 test("before the button nothing downloads: consent with 「ダウンロードする」 and 「あとで」", () => {
-  const view = pageView(status(), progress({}));
+  const view = pageView(status(), progress({}), "mac");
   assert.equal(view.phase, "consent");
   assert.deepEqual(view.buttons, { download: true, cancel: false, retry: false, later: true, close: false });
   assert.equal(view.accessibility, false);
@@ -121,6 +121,7 @@ test("while running: one bar, the current file, 「中止」, and the accessibil
   const view = pageView(
     status(),
     progress({ state: "running", asset: "zenz", stage: "downloading", overall_done: 50, overall_total: 200 }),
+    "mac",
   );
   assert.equal(view.phase, "running");
   assert.deepEqual(view.bar, { percent: 25, file: "いまのファイル: zenz-v3.2-small（ダウンロード中）" });
@@ -134,6 +135,7 @@ test("a failure shows its message and 「もう一度」, keeping the finished f
   const view = pageView(
     status({ assets: ["proofread"], download_bytes: 1_498_332_544 }),
     progress({ state: "failed", error: { kind: "network", cause: "timeout" } }),
+    "mac",
   );
   assert.equal(view.phase, "stopped");
   assert.equal(view.error, messageFor({ kind: "network", cause: "timeout" }, DIR));
@@ -143,24 +145,24 @@ test("a failure shows its message and 「もう一度」, keeping the finished f
 });
 
 test("after 「中止」 the page says so, with 「もう一度」 and no error", () => {
-  const view = pageView(status(), progress({ state: "cancelled" }));
+  const view = pageView(status(), progress({ state: "cancelled" }), "mac");
   assert.equal(view.lines[0], CANCELLED_LINE);
   assert.equal(view.error, null);
   assert.equal(view.buttons.retry, true);
 });
 
 test("a finished job while files are still missing offers the download again", () => {
-  const view = pageView(status(), progress({ state: "done" }, { kind: "missing" }));
+  const view = pageView(status(), progress({ state: "done" }, { kind: "missing" }), "mac");
   assert.equal(view.phase, "consent");
   assert.equal(view.buttons.download, true);
 });
 
 test("when done the engine's state is shown with 「閉じる」", () => {
-  const loading = pageView(status({ needed: false }), progress({ state: "done" }, { kind: "loading" }));
+  const loading = pageView(status({ needed: false }), progress({ state: "done" }, { kind: "loading" }), "mac");
   assert.equal(loading.phase, "done");
   assert.deepEqual(loading.lines, [DONE_LINE, "モデルを読み込んでいます…"]);
   assert.deepEqual(loading.buttons, { download: false, cancel: false, retry: false, later: false, close: true });
-  const ready = pageView(status({ needed: false }), progress({ state: "done" }, { kind: "ready" }));
+  const ready = pageView(status({ needed: false }), progress({ state: "done" }, { kind: "ready" }), "mac");
   assert.equal(ready.lines[1], "準備できました。文章を選んで ⌃⌥X を押すと、修正できます。");
 });
 
@@ -170,6 +172,22 @@ test("the engine lines cover every status", () => {
   assert.equal(engineLine({ kind: "failed", message: "理由" }, "⌃⌥X"), "モデルを読み込めませんでした。\n理由");
   assert.ok(engineLine({ kind: "broken" }, "⌃⌥X").includes("再起動"));
   assert.equal(engineLine({ kind: "stopped" }, "⌃⌥X"), "nogoji を終了しています。");
+});
+
+test("Windows never shows the accessibility part, in any phase", () => {
+  const running = progress({ state: "running", asset: "zenz", stage: "downloading", overall_done: 1, overall_total: 2 });
+  const views = [
+    pageView(status(), progress({}), "windows"),
+    pageView(status(), running, "windows"),
+    pageView(status(), progress({ state: "cancelled" }), "windows"),
+    pageView(status({ needed: false }), progress({ state: "done" }, { kind: "ready" }), "windows"),
+  ];
+  assert.deepEqual(
+    views.map((view) => view.accessibility),
+    [false, false, false, false],
+  );
+  // Everything else is the same as on macOS.
+  assert.deepEqual({ ...views[1], accessibility: true }, pageView(status(), running, "mac"));
 });
 
 test("the accessibility status reads 許可されています or まだ", () => {

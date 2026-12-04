@@ -2,7 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { renderNotes, renderRows } from "./diff";
 import { COMMAND, EVENT, errorMessage, requireElement, type ProofreadView } from "./ipc";
-import { editorTexts } from "./editor-texts";
+import { editorTexts, recordButtonLabel } from "./editor-texts";
+import { osFrom } from "./os";
 import { keyAction, type KeyAction } from "./proofread-keys";
 import { recordRequest } from "./record-choice";
 import { initRecordToggle, recordToggle, toggleProblem } from "./record-toggle";
@@ -33,6 +34,8 @@ const resultNotes = requireElement<HTMLElement>("result-notes");
 const unchangedNotes = requireElement<HTMLElement>("unchanged-notes");
 const hint = requireElement<HTMLElement>("hint");
 
+const OS = osFrom(navigator.userAgent);
+
 let view: ProofreadView = { kind: "idle" };
 let editing = false;
 let recording = false;
@@ -58,7 +61,7 @@ function render(next: ProofreadView): void {
   noticeText.textContent = next.kind === "notice" ? next.message : "";
   problemText.textContent = next.kind === "problem" ? next.message : "";
   recordButton.hidden = editing || recordableOutput(next) === null;
-  const texts = editorTexts(recordToggle());
+  const texts = editorTexts(recordToggle(), OS);
   editorGuide.textContent = texts.guide;
   hint.textContent = editing ? texts.hint : hintFor(next);
 }
@@ -111,7 +114,7 @@ function leaveEditor(): void {
 }
 
 /**
- * ⌘Enter: paste, recording first if 「この修正を記録する」 is shown and checked.
+ * ⌘Enter (Windows: Ctrl+Enter): paste, recording first if 「この修正を記録する」 is shown and checked.
  * Errors (e.g. too long) keep the editor open.
  */
 function record(): void {
@@ -154,7 +157,7 @@ function perform(action: KeyAction): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
-  const action = keyAction({ editing, recordable: recordableOutput(view) !== null }, event);
+  const action = keyAction({ editing, recordable: recordableOutput(view) !== null }, event, OS);
   if (action === null) {
     return;
   }
@@ -163,6 +166,7 @@ function onKeyDown(event: KeyboardEvent): void {
 }
 
 async function start(): Promise<void> {
+  recordButton.textContent = recordButtonLabel(OS);
   window.addEventListener("keydown", onKeyDown);
   recordButton.addEventListener("click", () => {
     recordButton.blur();

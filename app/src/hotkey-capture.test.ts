@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  CAPTURE_TEXTS,
   START,
   afterBlur,
   afterKeyDown,
@@ -46,9 +47,46 @@ test("a modifier key on its own is not a hotkey yet", () => {
 });
 
 test("held modifiers are shown as symbols in macOS order", () => {
-  assert.equal(heldSymbols(key("ShiftLeft", { shiftKey: true, ctrlKey: true })), "⌃⇧");
-  assert.equal(heldSymbols(key("MetaLeft", { metaKey: true, altKey: true })), "⌥⌘");
-  assert.equal(heldSymbols(key("ShiftLeft")), "");
+  assert.equal(heldSymbols(key("ShiftLeft", { shiftKey: true, ctrlKey: true }), "mac"), "⌃⇧");
+  assert.equal(heldSymbols(key("MetaLeft", { metaKey: true, altKey: true }), "mac"), "⌥⌘");
+  assert.equal(heldSymbols(key("ShiftLeft"), "mac"), "");
+});
+
+test("on Windows held modifiers are written out, as the hotkey label is", () => {
+  assert.equal(heldSymbols(key("ShiftLeft", { shiftKey: true, ctrlKey: true }), "windows"), "Ctrl+Shift+");
+  assert.equal(heldSymbols(key("AltLeft", { ctrlKey: true, altKey: true }), "windows"), "Ctrl+Alt+");
+  assert.equal(heldSymbols(key("MetaLeft", { metaKey: true }), "windows"), "Win+");
+  assert.equal(heldSymbols(key("ShiftLeft"), "windows"), "");
+});
+
+test("the names sent to Rust are the same on every OS", () => {
+  // Only what is shown differs; config.toml keeps one form.
+  assert.equal(hotkeyText(key("KeyX", { ctrlKey: true, altKey: true })), "Ctrl+Option+KeyX");
+});
+
+test("the recording texts name each OS's own keys and settings", () => {
+  assert.equal(
+    CAPTURE_TEXTS.mac.recording,
+    "Control / Option / Command のどれかと、ほかのキー（文字・数字・スペース・Tab・Enter・矢印・F キーなど）を同時に押してください。Esc でやめます。",
+  );
+  assert.equal(
+    CAPTURE_TEXTS.mac.nothingReceived,
+    "キーを受け取れませんでした。macOS かほかのアプリが、この組み合わせを先に使っている可能性があります" +
+      "（システム設定 > キーボード > キーボードショートカット… で確かめられます）。別の組み合わせを選んでください。",
+  );
+  assert.equal(
+    CAPTURE_TEXTS.windows.recording,
+    "Ctrl / Alt / Win のどれかと、ほかのキー（文字・数字・スペース・Tab・Enter・矢印・F キーなど）を同時に押してください。Esc でやめます。",
+  );
+  assert.equal(
+    CAPTURE_TEXTS.windows.nothingReceived,
+    "キーを受け取れませんでした。Windows かほかのアプリが、この組み合わせを先に使っている可能性があります。別の組み合わせを選んでください。",
+  );
+  for (const text of Object.values(CAPTURE_TEXTS.windows)) {
+    for (const mac of ["Option", "Command", "macOS", "システム設定", "⌘", "⌥"]) {
+      assert.equal(text.includes(mac), false, `${mac} in ${text}`);
+    }
+  }
 });
 
 test("a key that arrives is captured and nothing is reported afterwards", () => {

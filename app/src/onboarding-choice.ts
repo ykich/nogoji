@@ -3,6 +3,7 @@
 // only asks for its state and turns it into Japanese text and buttons.
 
 import { gb, messageFor, type DownloadError } from "./onboarding-messages.ts";
+import { needsInputPermission, type Os } from "./os.ts";
 
 /** Mirrors `download::assets::AssetId`. */
 export type AssetId = "zenz" | "proofread" | "sudachi-dict";
@@ -177,7 +178,10 @@ export interface PageView {
   bar: { percent: number; file: string } | null;
   error: string | null;
   buttons: Buttons;
-  /** Part 2 (Accessibility): shown once a download has been started. */
+  /**
+   * Part 2 (Accessibility): shown once a download has been started, on an
+   * OS that has the permission (never on Windows).
+   */
   accessibility: boolean;
 }
 
@@ -188,9 +192,9 @@ function remainingLine(status: Status): string[] {
 }
 
 /** What the page shows for the last status and progress it got. */
-export function pageView(status: Status, progress: Progress): PageView {
+export function pageView(status: Status, progress: Progress, os: Os): PageView {
   const download = progress.download;
-  const base = { bar: null, error: null, accessibility: true };
+  const base = { bar: null, error: null, accessibility: needsInputPermission(os) };
   // Done only once the worker has been started (Rust shows a finished job
   // with files still missing as not started, and so does this page).
   if (progress.engine.kind !== "missing" || !status.needed) {

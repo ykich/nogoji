@@ -28,11 +28,13 @@ import {
   type Progress,
   type Status,
 } from "./onboarding-choice";
+import { needsInputPermission, osFrom } from "./os";
 import { messageFor } from "./onboarding-messages";
 import { settle } from "./outcome";
 
 /** The permission is read on every second round (once a second). */
 const ACCESSIBILITY_EVERY = 2;
+const OS = osFrom(navigator.userAgent);
 
 const el = {
   consent: requireElement<HTMLElement>("consent"),
@@ -71,7 +73,8 @@ let actionError: string | null = null;
 /** A failed poll or status; cleared by the next one that works. */
 let pollError: string | null = null;
 let failures = 0;
-let trusted: boolean | null = null;
+/** Already true where the OS has no such permission (Windows). */
+let trusted: boolean | null = needsInputPermission(OS) ? null : true;
 let rounds = 0;
 /** False while the window is hidden: no polling. */
 let visible = !document.hidden;
@@ -157,6 +160,10 @@ async function loadStatus(round: number): Promise<boolean> {
 }
 
 async function readAccessibility(): Promise<void> {
+  if (!needsInputPermission(OS)) {
+    // Nothing to allow (Windows): never ask.
+    return;
+  }
   const result = await settle(() => invoke<boolean>(COMMAND.onboardingAccessibility));
   trusted = result.ok ? result.value : null;
   el.accessibilityState.textContent = accessibilityLine(trusted);
@@ -205,7 +212,7 @@ async function poll(round: number, withStatus: boolean): Promise<Seen | null> {
     actionError = null;
   }
   lastState = state;
-  const view = pageView(status, result.value);
+  const view = pageView(status, result.value, OS);
   render(view);
   return { phase: view.phase, settled: engineSettled(result.value.engine) };
 }
