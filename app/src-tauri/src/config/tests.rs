@@ -395,6 +395,51 @@ fn created_files_and_folders_are_owner_only() {
     cleanup(&paths);
 }
 
+/// The paths of `temp_paths(name)`, with the default models folder under
+/// a root of its own, as on Windows (`%LOCALAPPDATA%\nogoji\models`).
+fn models_apart(name: &str) -> AppPaths {
+    let paths = temp_paths(name);
+    let root = paths.data_dir.parent().expect("test root");
+    AppPaths {
+        default_models_dir: root.join("local").join("nogoji").join("models"),
+        ..paths
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_parent_of_a_default_models_folder_apart_is_tightened_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let paths = models_apart("models-apart");
+    let parent = paths.default_models_dir.parent().expect("parent");
+    std::fs::create_dir_all(parent).expect("dirs");
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    load_or_create(&paths).expect("load");
+    for dir in [parent, &paths.default_models_dir] {
+        let mode = std::fs::metadata(dir)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+    }
+    cleanup(&paths);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_parent_of_a_default_models_folder_apart_is_made_owner_only_too() {
+    use crate::platform::os::fs::testing::{open_to_others, others, owner_only};
+    let paths = models_apart("win-models-apart");
+    let parent = paths.default_models_dir.parent().expect("parent");
+    std::fs::create_dir_all(parent).expect("dirs");
+    open_to_others(parent);
+    load_or_create(&paths).expect("load");
+    for dir in [parent, paths.default_models_dir.as_path()] {
+        assert!(owner_only(dir), "{}: {:?}", dir.display(), others(dir));
+    }
+    cleanup(&paths);
+}
+
 #[cfg(windows)]
 #[test]
 fn existing_own_folders_are_made_owner_only_on_load() {

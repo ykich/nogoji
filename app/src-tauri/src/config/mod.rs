@@ -422,9 +422,18 @@ fn create_dir(path: &Path) -> Result<(), ConfigError> {
 }
 
 /// The default models folder is nogoji's own (`0700`); a folder the user
-/// chose keeps its mode.
+/// chose keeps its mode. When the default folder is not in the data folder
+/// (Windows: `%LOCALAPPDATA%\nogoji\models`), its parent is nogoji's own
+/// too and is made owner-only first. macOS: the parent is the data folder,
+/// already handled.
 fn create_models_dir(paths: &AppPaths, models_dir: &Path) -> Result<(), ConfigError> {
     if models_dir == paths.default_models_dir {
+        if let Some(parent) = models_dir
+            .parent()
+            .filter(|parent| *parent != paths.data_dir)
+        {
+            create_own_dir(parent)?;
+        }
         create_own_dir(models_dir)
     } else {
         create_dir(models_dir)
