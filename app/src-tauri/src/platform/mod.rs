@@ -5,14 +5,19 @@
 //! Code outside `platform` names only `platform::os::…`, never an OS module
 //! directly: each OS module offers the same functions and types under the
 //! same names (no trait objects), and `os` is the one built for this target.
+//! The OS modules themselves are private, so `platform::macos::…` cannot be
+//! written outside `platform`.
 
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
-pub mod macos;
+mod macos;
 
-#[cfg(target_os = "macos")]
-pub use macos as os;
+/// The OS module built for this target, under one name.
+pub mod os {
+    #[cfg(target_os = "macos")]
+    pub use super::macos::*;
+}
 
 /// Focus is back on the target (see `os::return_focus`).
 pub struct Refocused {

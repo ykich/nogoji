@@ -8,7 +8,7 @@
 //! sleeps and polls for up to several seconds and must not freeze the UI.
 //!
 //! Which OS call runs on which thread is listed in the OS module
-//! (`crate::platform::os`; macOS: the table in `crate::platform::macos`).
+//! (`crate::platform::os`; macOS: the table in `platform/macos/mod.rs`).
 //!
 //! # Privacy
 //!
