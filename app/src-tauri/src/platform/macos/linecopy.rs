@@ -39,6 +39,11 @@ const LINE_COPY_TYPES: &[(&str, Marker)] = &[
     ("MSDEVLineSelect", Marker::Presence),
 ];
 
+/// Largest marker data read. VS Code's JSON is under 1 KiB, but Chromium's
+/// custom data also holds what web pages put there; past this it is not
+/// copied or parsed on the main thread (and not taken as a line copy).
+const MAX_MARKER_BYTES: usize = 1 << 20;
+
 /// True when the pasteboard carries a line-copy marker.
 pub fn from_empty_selection(pasteboard: &NSPasteboard) -> bool {
     let types: Vec<String> = pasteboard
@@ -48,8 +53,13 @@ pub fn from_empty_selection(pasteboard: &NSPasteboard) -> bool {
     is_line_copy(&types, |name| {
         pasteboard
             .dataForType(&NSString::from_str(name))
+            .filter(|data| worth_reading(data.length()))
             .map(|data| data.to_vec())
     })
+}
+
+fn worth_reading(len: usize) -> bool {
+    len <= MAX_MARKER_BYTES
 }
 
 /// Decides from the type names on the pasteboard; `read` gives a type's
@@ -87,18 +97,29 @@ fn editor_json_says_line_copy(bytes: &[u8]) -> bool {
 /// The value stored under `key` in Chromium's web custom data (a
 /// `base::Pickle`: a u32 payload size, a u32 pair count, then each type and
 /// value as a u32 UTF-16 length and its code units, padded to 4 bytes).
-/// `None` when the bytes are not in that shape or `key` is absent.
+/// `None` when the bytes are not in that shape or `key` is absent. Names
+/// are compared as UTF-16 code units and other values are skipped
+/// undecoded, so one bad entry elsewhere does not hide the key.
 fn custom_data_value(bytes: &[u8], key: &str) -> Option<String> {
     let mut reader = PickleReader::new(bytes)?;
     let pairs = reader.u32()?;
     for _ in 0..pairs {
-        let name = reader.string16()?;
-        let value = reader.string16()?;
-        if name == key {
-            return Some(value);
+        let name = reader.string16_bytes()?;
+        let value = reader.string16_bytes()?;
+        if code_units(name).eq(key.encode_utf16()) {
+            return String::from_utf16(&code_units(value).collect::<Vec<u16>>()).ok();
         }
     }
     None
+}
+
+/// UTF-16LE bytes (always an even count here) as code units.
+fn code_units(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
 }
 
 /// Reads a `base::Pickle` payload, little-endian (every Mac nogoji runs on).
@@ -121,19 +142,15 @@ impl<'a> PickleReader<'a> {
         Some(value)
     }
 
-    fn string16(&mut self) -> Option<String> {
+    /// One UTF-16 string's raw bytes, not decoded. Padding missing after
+    /// the last string is not an error.
+    fn string16_bytes(&mut self) -> Option<&'a [u8]> {
         let units = usize::try_from(self.u32()?).ok()?;
         let len = units.checked_mul(2)?;
         let padded = len.checked_next_multiple_of(PICKLE_ALIGN)?;
         let bytes = self.payload.get(..len)?;
-        self.payload = self.payload.get(padded..)?;
-        let code_units: Vec<u16> = bytes
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect();
-        String::from_utf16(&code_units).ok()
+        self.payload = self.payload.get(padded..).unwrap_or(&[]);
+        Some(bytes)
     }
 }
 
@@ -157,19 +174,70 @@ mod tests {
 
     /// Builds Chromium web custom data the way `base::Pickle` writes it.
     fn pickle(pairs: &[(&str, &str)]) -> Vec<u8> {
+        let units: Vec<Vec<u16>> = pairs
+            .iter()
+            .flat_map(|(name, value)| [*name, *value])
+            .map(|text| text.encode_utf16().collect())
+            .collect();
+        pickle_units(&units, true)
+    }
+
+    /// Strings as raw code units (so a broken one can be built), name and
+    /// value in turn; `pad_last` false leaves the last one unpadded.
+    fn pickle_units(strings: &[Vec<u16>], pad_last: bool) -> Vec<u8> {
         let mut payload = Vec::new();
-        payload.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
-        for text in pairs.iter().flat_map(|(name, value)| [*name, *value]) {
-            let units: Vec<u16> = text.encode_utf16().collect();
+        payload.extend_from_slice(&((strings.len() / 2) as u32).to_le_bytes());
+        for (index, units) in strings.iter().enumerate() {
             payload.extend_from_slice(&(units.len() as u32).to_le_bytes());
             payload.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
-            while payload.len() % PICKLE_ALIGN != 0 {
+            let last = index + 1 == strings.len();
+            while payload.len() % PICKLE_ALIGN != 0 && (pad_last || !last) {
                 payload.push(0);
             }
         }
         let mut bytes = (payload.len() as u32).to_le_bytes().to_vec();
         bytes.extend(payload);
         bytes
+    }
+
+    fn utf16(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
+
+    #[test]
+    fn a_bad_entry_elsewhere_does_not_hide_the_key() {
+        let json = std::str::from_utf8(LINE_JSON).unwrap();
+        // A lone surrogate is not valid UTF-16; it is skipped undecoded.
+        let broken = vec![0xD800];
+        let strings = [
+            broken.clone(),
+            broken,
+            utf16(VSCODE_EDITOR_DATA),
+            utf16(json),
+        ];
+        let data = pickle_units(&strings, true);
+        assert_eq!(
+            custom_data_value(&data, VSCODE_EDITOR_DATA).as_deref(),
+            Some(json)
+        );
+    }
+
+    #[test]
+    fn missing_padding_after_the_last_string_is_accepted() {
+        // "abc" is 6 bytes; its 2 bytes of padding are left out.
+        let strings = [utf16(VSCODE_EDITOR_DATA), utf16("abc")];
+        let data = pickle_units(&strings, false);
+        assert_eq!(
+            custom_data_value(&data, VSCODE_EDITOR_DATA).as_deref(),
+            Some("abc")
+        );
+    }
+
+    #[test]
+    fn only_marker_data_up_to_the_cap_is_read() {
+        assert!(worth_reading(0));
+        assert!(worth_reading(MAX_MARKER_BYTES));
+        assert!(!worth_reading(MAX_MARKER_BYTES + 1));
     }
 
     #[test]

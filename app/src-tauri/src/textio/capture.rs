@@ -181,14 +181,19 @@ fn copy_text(
     match copy_into(config, target, guard, baseline) {
         Ok((text, count)) => Ok((text, count, false)),
         Err(Outcome::NoSelection) if config.select_all_when_empty => {
-            // After a line copy the clipboard has already moved: wait for
-            // the next copy from there, or the line would be read again.
-            let baseline = guard.expected().unwrap_or(baseline);
+            let baseline = whole_field_baseline(guard.expected(), baseline);
             whole_field::copy_whole_field(app, config, target, guard, baseline)
                 .map(|(text, count)| (text, count, true))
         }
         Err(outcome) => Err(outcome),
     }
+}
+
+/// The changeCount the whole-field copy waits to move from. After a line
+/// copy the clipboard has already moved (the guard expects that count):
+/// waiting from the snapshot's count would read the line again.
+fn whole_field_baseline(expected: Option<ChangeCount>, baseline: ChangeCount) -> ChangeCount {
+    expected.unwrap_or(baseline)
 }
 
 /// Sends Cmd+C and waits for the selection. `guard` holds the snapshot
@@ -200,7 +205,9 @@ pub(super) fn copy_into(
     guard: &mut RestoreGuard,
     baseline: ChangeCount,
 ) -> Result<(String, ChangeCount), Outcome> {
-    // The guard is not armed yet: a refusal here leaves the clipboard as is.
+    // No key is sent on a refusal here, and the guard is left as it is:
+    // unarmed on the first copy, armed if a line copy already moved the
+    // clipboard (it then still puts the snapshot back).
     recheck_can_drive(target, "before Cmd+C")?;
     if let Err(error) = os::send(Shortcut::Copy) {
         log::line(&format!("copy skipped: {error}"));
@@ -473,6 +480,14 @@ mod tests {
         assert_eq!(verdict_of(read(Some("x"), 9, false), 8), None);
         // No text yet, and no marker: keep waiting.
         assert_eq!(verdict_of(read(None, 8, false), 8), None);
+    }
+
+    #[test]
+    fn the_whole_field_copy_waits_from_where_a_line_copy_left_the_clipboard() {
+        // Nothing was copied: wait from the snapshot's count.
+        assert_eq!(whole_field_baseline(None, 7), 7);
+        // A line copy moved it to 8: wait from 8, or the line is read again.
+        assert_eq!(whole_field_baseline(Some(8), 7), 8);
     }
 
     fn outcome_of(waited: CopyWait) -> (Option<ChangeCount>, Result<ChangeCount, Outcome>) {
