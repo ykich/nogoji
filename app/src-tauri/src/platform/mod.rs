@@ -29,6 +29,24 @@ pub enum LinkMode {
     NoFollow,
 }
 
+/// How `os::shell::reveal` shows a path in the file manager.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevealAs {
+    /// The file, selected in its folder.
+    Selected,
+    /// The folder itself (the file does not exist yet).
+    Folder,
+}
+
+/// Why handing something to the OS's own app did not work.
+#[derive(Debug)]
+pub enum ShellError {
+    /// The helper ran and reported failure.
+    Exit(std::process::ExitStatus),
+    /// The helper could not be run or waited for.
+    Failed(std::io::Error),
+}
+
 /// What an open must guarantee beyond the access mode (see
 /// `os::fs::apply_open_flags`). Each OS maps these to its own flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

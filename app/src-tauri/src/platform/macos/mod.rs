@@ -32,6 +32,7 @@ pub mod fs;
 mod keys;
 mod main_thread;
 mod pasteboard;
+pub mod shell;
 mod window;
 
 pub use apps::{

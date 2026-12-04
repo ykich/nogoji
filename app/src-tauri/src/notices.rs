@@ -9,6 +9,8 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use crate::config::ConfigError;
 use crate::env;
 use crate::log;
+use crate::platform::os::shell;
+use crate::platform::{RevealAs, ShellError};
 use crate::ui_windows;
 
 const TITLE: &str = "nogoji";
@@ -18,11 +20,6 @@ pub const NO_DIALOGS_ENV: &str = "NOGOJI_NO_DIALOGS";
 const BUTTON_CLOSE: &str = "閉じる";
 const BUTTON_OPEN_SETTINGS: &str = "設定を開く";
 const BUTTON_OPEN_SYSTEM_SETTINGS: &str = "システム設定を開く";
-const OPEN_COMMAND: &str = "/usr/bin/open";
-/// `open -R`: reveal (select) the file in Finder instead of opening it.
-const OPEN_REVEAL_FLAG: &str = "-R";
-const ACCESSIBILITY_PANE_URL: &str =
-    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 /// True when dialogs (and windows that open by themselves) are turned off
 /// by [`NO_DIALOGS_ENV`].
@@ -150,23 +147,17 @@ pub fn accessibility_missing(app: &AppHandle) {
 /// Shows `path` selected in Finder, or its folder if the file does not exist
 /// yet. Runs on its own thread: the menu handler must not wait.
 pub fn reveal_in_finder(path: &Path) {
-    let (reveal, target) = match path.parent() {
-        Some(folder) if !path.exists() => (false, folder.to_path_buf()),
-        _ => (true, path.to_path_buf()),
+    let (how, target) = match path.parent() {
+        Some(folder) if !path.exists() => (RevealAs::Folder, folder.to_path_buf()),
+        _ => (RevealAs::Selected, path.to_path_buf()),
     };
     let spawned = std::thread::Builder::new()
         .name("nogoji-reveal".to_owned())
-        .spawn(move || {
-            let mut command = std::process::Command::new(OPEN_COMMAND);
-            if reveal {
-                command.arg(OPEN_REVEAL_FLAG);
-            }
-            // Fixed command; the path is nogoji's own data folder, passed as
-            // one argument (no shell).
-            match command.arg(&target).status() {
-                Ok(status) if status.success() => {}
-                Ok(status) => log::line(&format!("reveal in Finder: exit {status}")),
-                Err(error) => log::line(&format!("reveal in Finder failed: {error}")),
+        .spawn(move || match shell::reveal(&target, how) {
+            Ok(()) => {}
+            Err(ShellError::Exit(status)) => log::line(&format!("reveal in Finder: exit {status}")),
+            Err(ShellError::Failed(error)) => {
+                log::line(&format!("reveal in Finder failed: {error}"))
             }
         });
     if let Err(error) = spawned {
@@ -174,16 +165,15 @@ pub fn reveal_in_finder(path: &Path) {
     }
 }
 
-/// Opens System Settings at Privacy & Security > Accessibility. Waits for
-/// `open` to return: call it off the main thread.
+/// Opens the OS settings where nogoji is allowed to send keys (macOS:
+/// System Settings at Privacy & Security > Accessibility). Waits for the
+/// OS to return: call it off the main thread.
 pub fn open_accessibility_pane() {
-    // Fixed command and fixed URL; nothing here comes from user input.
-    match std::process::Command::new(OPEN_COMMAND)
-        .arg(ACCESSIBILITY_PANE_URL)
-        .status()
-    {
-        Ok(status) if status.success() => {}
-        Ok(status) => log::line(&format!("open system settings: exit {status}")),
-        Err(error) => log::line(&format!("open system settings failed: {error}")),
+    match shell::open_permission_settings() {
+        Ok(()) => {}
+        Err(ShellError::Exit(status)) => log::line(&format!("open system settings: exit {status}")),
+        Err(ShellError::Failed(error)) => {
+            log::line(&format!("open system settings failed: {error}"))
+        }
     }
 }
