@@ -15,12 +15,28 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+/// Re-exports the one list of names every OS module must offer, from
+/// `$os`. The list is the seam: an OS module that lacks a name does not
+/// build, and anything else it makes `pub` stays inside `platform`. The
+/// submodules (`autostart`, `clipboard`, `fs`, `hotkey`, `shell`) have their
+/// own names checked where the common code uses them.
+macro_rules! seam_names {
+    ($os:ident) => {
+        pub use super::$os::{
+            autostart, can_drive, clipboard, focused_element, frontmost, fs, hotkey,
+            input_permitted, loggable_role, place_window, return_focus, send, shell,
+            wait_keys_released, CallError, ClipboardCallError, ClipboardSnapshot,
+            ClipboardWriteError, Target, TargetRefusal, KEY_RELEASE_TIMEOUT, REFOCUS_TIMEOUT,
+        };
+    };
+}
+
 /// The OS module built for this target, under one name.
 pub mod os {
     #[cfg(target_os = "macos")]
-    pub use super::macos::*;
+    seam_names!(macos);
     #[cfg(windows)]
-    pub use super::windows::*;
+    seam_names!(windows);
 }
 
 /// Whether a look at a path follows a symlink there (see

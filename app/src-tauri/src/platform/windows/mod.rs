@@ -1,6 +1,8 @@
 //! Windows: **compile-only stub**. It has the same names and signatures as
-//! the macOS module, so `cargo check` on Windows can show that the common
-//! code builds without macOS-only code. Nothing here works yet: every
+//! the macOS module (the names the common code may use are the one list in
+//! `seam_names!` in `platform/mod.rs`; nothing else leaves `platform`), so
+//! `cargo check` on Windows can show that the common code builds without
+//! macOS-only code. Nothing here works yet: every
 //! function panics with `unimplemented!`, and the constants are placeholders.
 //! It adds no dependency (a window handle is kept as `isize`, not as the
 //! `windows` crate's `HWND`, so `Target` stays `Send + Sync`).
