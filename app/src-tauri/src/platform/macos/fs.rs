@@ -297,6 +297,69 @@ mod tests {
         }
     }
 
+    /// A fresh folder under the system temp dir, removed on drop.
+    struct Scratch(std::path::PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "nogoji-platform-fs-test-{name}-{}",
+                std::process::id()
+            ));
+            if path.exists() {
+                std::fs::remove_dir_all(&path).expect("clean old test dir");
+            }
+            std::fs::create_dir_all(&path).expect("create test dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            // Best effort; a leftover temp dir is harmless.
+            let _ignored = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Only a folder counts: a link to an owner-only regular file is
+    /// refused (`download::job` then stops with an unsafe-folder error),
+    /// while a link to an owner-only folder is followed and accepted.
+    #[test]
+    fn a_link_to_a_regular_file_is_not_a_private_folder() {
+        let dir = Scratch::new("folder-check");
+        let own = dir.0.join("own");
+        std::fs::create_dir(&own).expect("mkdir");
+        std::fs::set_permissions(&own, Permissions::from_mode(0o700)).expect("chmod");
+        let file = dir.0.join("file");
+        std::fs::write(&file, b"x").expect("write");
+        std::fs::set_permissions(&file, Permissions::from_mode(0o600)).expect("chmod");
+        let to_file = dir.0.join("models-file");
+        std::os::unix::fs::symlink(&file, &to_file).expect("link");
+        let to_folder = dir.0.join("models-folder");
+        std::os::unix::fs::symlink(&own, &to_folder).expect("link");
+
+        assert!(folder_is_private(&own).expect("look"));
+        assert!(folder_is_private(&to_folder).expect("look"));
+        assert!(!folder_is_private(&file).expect("look"));
+        assert!(!folder_is_private(&to_file).expect("look"));
+        assert!(folder_is_private(&dir.0.join("missing")).is_err());
+    }
+
+    /// A folder someone else owns is refused even when no one else may
+    /// write to it: `/` is root's, mode 755.
+    #[test]
+    fn a_folder_owned_by_someone_else_is_not_private() {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            // Running as root: `/` is the runner's own; nothing to show.
+            return;
+        }
+        let root = Path::new("/");
+        let metadata = std::fs::metadata(root).expect("stat /");
+        assert_eq!(metadata.mode() & GROUP_OTHER_WRITE, 0, "/ is not 755");
+        assert!(!folder_is_private(root).expect("look"));
+    }
+
     /// The log line stays `<path> was mode 644; tightened to 600`, as it was
     /// when fsutil wrote it.
     #[test]
