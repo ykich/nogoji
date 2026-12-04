@@ -101,7 +101,10 @@ export function messageFor(error: unknown): string {
     case "changed":
       return "保存の途中で words.txt がほかから書き換えられたので、変えませんでした。一覧を読み直したので、もう一度試してください。";
     case "unsupported-file-system":
-      return "words.txt があるドライブの形式（FAT32 や exFAT など）では、ほかからの書き換えに気づけないので、この画面からは読めず、変えられません。words.txt は NTFS のドライブ（ふつうは C: ドライブ）に置いてください。";
+      // The volume cannot tell files apart (Windows: FAT32, exFAT). Only the
+      // developer override (NOGOJI_DATA_DIR) moves the folder, so the user
+      // is told what to check, not to move the file.
+      return "words.txt があるドライブの形式（FAT32 や exFAT など）では、ファイルの入れ替わりに気づけません。そのため、この画面からは読めず、変えられません。words.txt のあるフォルダ（%APPDATA%\\nogoji）が NTFS のドライブにあるか確かめてください。";
     case "read":
       return "words.txt を読めませんでした。";
     case "write":

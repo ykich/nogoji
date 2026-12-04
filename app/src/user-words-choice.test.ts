@@ -85,6 +85,14 @@ test("every reason from Rust has its own Japanese message, with the limits it ca
   assert.ok(messageFor({ kind: "would-be-too-large", max_bytes: 262144 }).includes("256 KiB"));
 });
 
+test("a drive that cannot tell files apart gives the same reason as the download, and the folder to check", () => {
+  const message = messageFor({ kind: "unsupported-file-system" });
+  assert.ok(message.includes("FAT32 や exFAT"), message);
+  assert.ok(message.includes("ファイルの入れ替わりに気づけません。"), message);
+  assert.ok(message.includes("%APPDATA%\\nogoji"), message);
+  assert.ok(message.includes("NTFS のドライブ"), message);
+});
+
 test("an unknown kind or a plain string still gives a message", () => {
   assert.equal(messageFor({ kind: "new-kind" }), "words.txt を変えられませんでした。");
   assert.equal(messageFor("壊れた"), "壊れた");

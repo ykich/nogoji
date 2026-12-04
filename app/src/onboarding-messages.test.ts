@@ -98,7 +98,9 @@ test("an unsafe destination names the reason and shows the models folder", () =>
 test("a drive that cannot tell files apart is named by its format, with NTFS as the way out", () => {
   const message = messageFor({ kind: "unsupported-file-system" }, DIR);
   assert.ok(message.includes("FAT32 や exFAT"), message);
+  assert.ok(message.includes("ファイルの入れ替わりに気づけません。"), message);
   assert.ok(message.includes("NTFS のドライブ"), message);
+  assert.ok(message.includes("書き換えたら nogoji を起動し直してください。"), message);
   assert.ok(message.endsWith(`いまのフォルダ: ${DIR}`), message);
 });
 
