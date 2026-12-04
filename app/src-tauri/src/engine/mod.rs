@@ -296,10 +296,14 @@ fn worker_main(app: &AppHandle, spec: &LoadSpec, receiver: &Receiver<Command>) {
 
 /// Loads the backend and reports the outcome (dialog, tray, status).
 fn load(app: &AppHandle, state: &Engine, spec: &LoadSpec) -> Option<Backend> {
+    // Nothing loaded yet: no claim about the CPU until a load succeeds.
+    state.lock().cpu_only = false;
     match panic::catch_unwind(AssertUnwindSafe(|| load_backend(spec))) {
         Ok(Ok(backend)) => {
-            // Before Ready, so whoever sees Ready sees this too.
-            state.lock().cpu_only = matches!(backend, Backend::Model(_)) && runs_on_cpu_only();
+            // Asked outside the lock (it calls into llama.cpp), and stored
+            // before Ready, so whoever sees Ready sees it too.
+            let cpu_only = matches!(backend, Backend::Model(_)) && runs_on_cpu_only();
+            state.lock().cpu_only = cpu_only;
             state.set_status(app, EngineStatus::Ready);
             Some(backend)
         }

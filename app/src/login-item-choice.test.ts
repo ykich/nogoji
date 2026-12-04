@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
-  LOGIN_NOTES,
+  LOGIN_TEXTS,
   boxAfterLoad,
   boxAfterSave,
   boxWhileSaving,
@@ -176,7 +176,13 @@ test("of two overlapping loads, only the newer one is drawn", async () => {
   assert.deepEqual(rendered, [boxAfterLoad(ON)]);
 });
 
-test("the line under the checkbox names each OS's login and tray place", () => {
-  assert.equal(LOGIN_NOTES.mac, "Mac にログインすると、nogoji がメニューバーに出ます。");
-  assert.equal(LOGIN_NOTES.windows, "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。");
+test("the label and the line under the checkbox name each OS's login and tray place", () => {
+  assert.deepEqual(LOGIN_TEXTS.mac, {
+    label: "ログイン時に起動する",
+    note: "Mac にログインすると、nogoji がメニューバーに出ます。",
+  });
+  assert.deepEqual(LOGIN_TEXTS.windows, {
+    label: "サインイン時に起動する",
+    note: "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
+  });
 });

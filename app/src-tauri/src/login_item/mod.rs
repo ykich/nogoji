@@ -26,6 +26,34 @@ pub const LAUNCH_AGENT_NAME: &str = "dev.nogoji.desktop";
 /// Shown under the disabled checkbox in debug builds.
 pub const DEV_BUILD_NOTE: &str = "開発用の起動では使えません。";
 
+/// When the item starts nogoji, as the messages say it: macOS logs in,
+/// Windows signs in (サインイン).
+#[cfg(any(target_os = "macos", test))]
+const MACOS_WHEN: &str = "ログイン時";
+#[cfg(any(windows, test))]
+const WINDOWS_WHEN: &str = "サインイン時";
+#[cfg(target_os = "macos")]
+const WHEN: &str = MACOS_WHEN;
+#[cfg(windows)]
+const WHEN: &str = WINDOWS_WHEN;
+
+fn read_failed(when: &str, error: &str) -> String {
+    format!("{when}に起動するかどうかを読み取れませんでした。\n{error}")
+}
+
+/// The change did not take; `error` is the reason, when there is one.
+fn not_set(when: &str, error: Option<&str>) -> String {
+    let message = format!("{when}の起動を設定できませんでした。元の設定のままです。");
+    match error {
+        Some(error) => format!("{message}\n{error}"),
+        None => message,
+    }
+}
+
+fn not_confirmed(when: &str, error: &str) -> String {
+    format!("{when}の起動を設定しましたが、確かめられませんでした。\n{error}")
+}
+
 /// What the login item backend can do. The real one is the autostart
 /// plugin; tests use a fake so they never touch ~/Library/LaunchAgents.
 pub trait LoginItems {
@@ -56,9 +84,9 @@ pub fn read(items: &impl LoginItems, debug_build: bool) -> Result<LoginItemSetti
     if debug_build {
         return Ok(DEV_BUILD);
     }
-    let enabled = items.is_enabled().map_err(|error| {
-        format!("ログイン時に起動するかどうかを読み取れませんでした。\n{error}")
-    })?;
+    let enabled = items
+        .is_enabled()
+        .map_err(|error| read_failed(WHEN, &error))?;
     Ok(LoginItemSetting {
         available: true,
         enabled,
@@ -99,14 +127,12 @@ pub fn set(items: &impl LoginItems, launch: &Launch, enabled: bool) -> Result<bo
     } else {
         items.disable()
     };
-    changed.map_err(|error| {
-        format!("ログイン時の起動を設定できませんでした。元の設定のままです。\n{error}")
-    })?;
-    let now = items.is_enabled().map_err(|error| {
-        format!("ログイン時の起動を設定しましたが、確かめられませんでした。\n{error}")
-    })?;
+    changed.map_err(|error| not_set(WHEN, Some(&error)))?;
+    let now = items
+        .is_enabled()
+        .map_err(|error| not_confirmed(WHEN, &error))?;
     if now != enabled {
-        return Err("ログイン時の起動を設定できませんでした。元の設定のままです。".to_owned());
+        return Err(not_set(WHEN, None));
     }
     Ok(now)
 }

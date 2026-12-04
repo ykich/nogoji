@@ -6,10 +6,20 @@
 
 import type { Os } from "./os.ts";
 
-/** The line under the checkbox: what a login does, per OS. */
-export const LOGIN_NOTES: Readonly<Record<Os, string>> = {
-  mac: "Mac にログインすると、nogoji がメニューバーに出ます。",
-  windows: "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
+/** The checkbox's label and the line under it, per OS. */
+export interface LoginTexts {
+  label: string;
+  /** What a login does. */
+  note: string;
+}
+
+/** Windows calls it signing in (サインイン), macOS logging in (ログイン). */
+export const LOGIN_TEXTS: Readonly<Record<Os, LoginTexts>> = {
+  mac: { label: "ログイン時に起動する", note: "Mac にログインすると、nogoji がメニューバーに出ます。" },
+  windows: {
+    label: "サインイン時に起動する",
+    note: "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
+  },
 };
 
 /** Mirrors `login_item::LoginItemSetting`. */

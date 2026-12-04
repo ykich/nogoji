@@ -4,7 +4,7 @@ import { clearAboutError, initAbout } from "./about-setting";
 import { CAPTURE_TEXTS, START, afterBlur, afterKeyDown, afterKeyUp, heldSymbols, type Capture } from "./hotkey-capture";
 import { COMMAND, EVENT, errorMessage, requireElement, type HotkeySetting, type Settings } from "./ipc";
 import { initKanaStyle, showKanaStyle } from "./kana-style-setting";
-import { LOGIN_NOTES } from "./login-item-choice";
+import { LOGIN_TEXTS } from "./login-item-choice";
 import { initLoginItem, loadLoginItem } from "./login-item-setting";
 import { NO_GPU_LINE } from "./onboarding-choice";
 import { KEY_LABELS, osFrom } from "./os";
@@ -137,7 +137,8 @@ async function load(): Promise<void> {
 async function start(): Promise<void> {
   // settings.html has the macOS words; the same places with this OS's words.
   requireElement<HTMLElement>("select-all-key").textContent = KEY_LABELS[OS].selectAll;
-  requireElement<HTMLElement>("login-item-what").textContent = LOGIN_NOTES[OS];
+  requireElement<HTMLElement>("login-item-label").textContent = LOGIN_TEXTS[OS].label;
+  requireElement<HTMLElement>("login-item-what").textContent = LOGIN_TEXTS[OS].note;
   window.addEventListener("keydown", onKeyDown);
   initStrength();
   initSelectAll();

@@ -47,12 +47,20 @@ test.describe("macOS", () => {
 
     await openWithFake("/settings.html", onboardingState({ replies: SETTINGS_REPLIES }));
     await expect(page.locator("#select-all-key")).toHaveText("⌘A");
+    await expect(page.locator("#login-item-label")).toHaveText("ログイン時に起動する");
     await expect(page.locator("#login-item-what")).toHaveText("Mac にログインすると、nogoji がメニューバーに出ます。");
+    // Loaded (the label comes from settings_get), and still no GPU note.
+    await expect(page.locator("#hotkey-current")).toHaveText("Ctrl+Alt+X");
+    await expect(page.locator("#gpu-note")).toBeHidden();
 
-    await openWithFake("/onboarding.html", onboardingState());
+    const backend = await openWithFake("/onboarding.html", onboardingState());
     await expect(page.locator("#later-note")).toHaveText(
       "あとでダウンロードするときは、メニューバーのアイコンから「モデルをダウンロード…」を選びます。",
     );
+    // The accessibility part is still there on macOS once a download starts.
+    await page.getByRole("button", { name: "ダウンロードする", exact: true }).click();
+    await expect(page.locator("#accessibility")).toBeVisible();
+    await expect.poll(() => backend.count("onboarding_accessibility")).toBeGreaterThan(0);
   });
 });
 
@@ -81,6 +89,8 @@ test.describe("Windows", () => {
     await openWithFake("/settings.html", onboardingState({ replies: SETTINGS_REPLIES }));
     await expect(page.locator("#hotkey-current")).toHaveText("Ctrl+Alt+X");
     await expect(page.locator("#select-all-key")).toHaveText("Ctrl+A");
+    await expect(page.locator("#login-item-label")).toHaveText("サインイン時に起動する");
+    await expect(page.getByLabel("サインイン時に起動する")).toBeDisabled();
     await expect(page.locator("#login-item-what")).toHaveText(
       "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
     );

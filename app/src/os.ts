@@ -9,6 +9,8 @@ export type Os = "mac" | "windows";
  * WebView2 (Windows) reports "Windows NT 10.0" in its user agent; WKWebView
  * (macOS) and the e2e WebKit report "Macintosh". Anything else is treated
  * as macOS, the OS the app was first built for.
+ * Relies on the WebView's default user agent: if tauri.conf.json ever sets
+ * a `userAgent` override, Windows would be taken for macOS.
  */
 export function osFrom(userAgent: string): Os {
   return /\bWindows\b/.test(userAgent) ? "windows" : "mac";
