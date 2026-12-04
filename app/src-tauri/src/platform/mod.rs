@@ -54,7 +54,7 @@ pub struct TextRead {
 
 /// A transient write that failed; the clipboard may already be cleared.
 pub struct WriteFailed {
-    pub error: os::ClipboardError,
+    pub error: os::ClipboardWriteError,
     /// Change count right after the failed attempt.
     pub change_count: ChangeCount,
 }
@@ -78,7 +78,7 @@ pub enum RestoreReport {
         current: ChangeCount,
         expected: ChangeCount,
     },
-    Failed(os::ClipboardError),
+    Failed(os::ClipboardWriteError),
 }
 
 /// Why the proofread window could not be placed (see `os::place_window`).
@@ -99,7 +99,7 @@ const _: () = {
     plain_data::<os::Target>();
     plain_data::<os::TargetRefusal>();
     plain_data::<os::ClipboardSnapshot>();
-    plain_data::<os::ClipboardError>();
+    plain_data::<os::ClipboardWriteError>();
     plain_data::<os::CallError>();
     plain_data::<crate::select_all::FocusInfo>();
     plain_data::<Refocused>();

@@ -39,5 +39,5 @@ pub use apps::{
 pub use focus::{focused_element, loggable_role};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use main_thread::MainThreadError as CallError;
-pub use pasteboard::{PasteboardError as ClipboardError, Snapshot as ClipboardSnapshot};
+pub use pasteboard::{PasteboardError as ClipboardWriteError, Snapshot as ClipboardSnapshot};
 pub use window::place_window;
