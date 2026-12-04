@@ -8,11 +8,16 @@
 //!     how each rule maps to Windows (protected DACLs, name-surrogate
 //!     reparse points, `FileIdInfo` + `ChangeTime`,
 //!     `ErrorKind::Unsupported` off NTFS/ReFS).
-//!   - the target window, refocusing and `can_drive` (`apps`): a window
-//!     above nogoji's integrity level or a focused password field is
-//!     refused before the clipboard is touched;
+//!   - the target window and refocusing (`apps`), and `can_drive`
+//!     (`drive`): consoles, terminals, remote-desktop and virtual-machine
+//!     windows, programs whose name cannot be read, elevated windows and
+//!     focused password fields are refused before the clipboard is
+//!     touched; any check that cannot be made refuses too. The VS Code
+//!     integrated terminal cannot be told apart from its editor;
 //!   - keys (`keys`, `SendInput`), the clipboard (`clipboard`,
-//!     `clipdata`), the focused element (`focus`, UI Automation);
+//!     `clipdata`, `clipsnap`, `clipformat`), the focused element (`focus`, UI
+//!     Automation, with a caret check for editors that draw their own
+//!     text);
 //!   - a first `place_window` (`window`): centred on the display under the
 //!     mouse.
 //! - **Still a compile-only stub**: `shell`, `autostart` and `hotkey`
@@ -45,17 +50,25 @@ pub mod clipboard;
 #[warn(dead_code, unused_variables)]
 mod clipdata;
 #[warn(dead_code, unused_variables)]
+mod clipformat;
+#[warn(dead_code, unused_variables)]
+mod clipsnap;
+#[warn(dead_code, unused_variables)]
+mod drive;
+#[warn(dead_code, unused_variables)]
 mod focus;
 #[warn(dead_code, unused_variables)]
 mod keys;
 #[warn(dead_code, unused_variables)]
 mod window;
+#[warn(dead_code, unused_variables)]
+mod winfocus;
 
-pub use apps::{
-    can_drive, frontmost, input_permitted, return_focus, Target, TargetRefusal, REFOCUS_TIMEOUT,
-};
+pub use apps::{frontmost, input_permitted, return_focus, Target, REFOCUS_TIMEOUT};
 pub use clipboard::ClipboardCallError;
-pub use clipdata::{ClipboardSnapshot, ClipboardWriteError};
+pub use clipdata::ClipboardWriteError;
+pub use clipsnap::ClipboardSnapshot;
+pub use drive::{can_drive, TargetRefusal};
 pub use focus::{focused_element, loggable_role};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use window::place_window;

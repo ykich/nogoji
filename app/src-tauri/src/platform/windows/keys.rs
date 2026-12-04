@@ -12,8 +12,9 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_RIGHT,
+    GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+    VK_CONTROL, VK_RIGHT,
 };
 
 use crate::platform::Shortcut;
@@ -120,13 +121,18 @@ fn with_ctrl(letter: VIRTUAL_KEY) -> Vec<INPUT> {
     ]
 }
 
+/// One key event, with the key's scan code too: some programs (games,
+/// remote tools, some editors) read the scan code rather than the virtual
+/// key.
 fn key(virtual_key: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {
+    // SAFETY: a plain lookup in the current layout; 0 when there is none.
+    let scan = unsafe { MapVirtualKeyW(u32::from(virtual_key.0), MAPVK_VK_TO_VSC) };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: virtual_key,
-                wScan: 0,
+                wScan: u16::try_from(scan).unwrap_or(0),
                 dwFlags: flags,
                 time: 0,
                 dwExtraInfo: 0,
@@ -153,6 +159,16 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), KeyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_key_event_carries_its_scan_code() {
+        for virtual_key in [VK_A, VK_C, VK_V, VK_CONTROL, VK_RIGHT] {
+            let input = key(virtual_key, KEYBD_EVENT_FLAGS(0));
+            // SAFETY: `key` builds a keyboard INPUT.
+            let scan = unsafe { input.Anonymous.ki.wScan };
+            assert_ne!(scan, 0, "{virtual_key:?}");
+        }
+    }
 
     fn keys_of(inputs: &[INPUT]) -> Vec<(u16, u32)> {
         inputs

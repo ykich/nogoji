@@ -1,5 +1,5 @@
-//! The window in front, handing focus back to it, and whether nogoji may
-//! drive it.
+//! The window in front and handing focus back to it. Whether nogoji may
+//! drive it is decided in `drive`.
 //!
 //! A target is a top-level window (`GA_ROOT` of the foreground window),
 //! not a process: keys go to the foreground window, so the checks that the
@@ -7,29 +7,28 @@
 //! own windows apart and makes a reused window handle count as another
 //! target. Only the program's file name reaches the log, never the window
 //! title (it often holds the user's text, such as a document name).
+//!
+//! A UWP app's top-level window belongs to ApplicationFrameHost.exe; the
+//! app itself runs in the process of its `Windows.UI.Core.CoreWindow`
+//! child. That process is the target's "content" process: its name is
+//! logged and checked, and its integrity level counts too.
 
 use std::ffi::c_void;
-use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use tauri::AppHandle;
-use windows::core::PWSTR;
+use windows::core::{w, PWSTR};
 use windows::Win32::Foundation::{HANDLE, HWND};
-use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
-};
 use windows::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
-    SetForegroundWindow, ShowWindow, GA_ROOT, SW_RESTORE,
+    FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindowThreadProcessId,
+    IsIconic, IsWindow, SetForegroundWindow, ShowWindow, GA_ROOT, SW_RESTORE,
 };
 
-use super::focus::focused_element;
 use super::CallError;
 use crate::platform::Refocused;
 
@@ -38,17 +37,12 @@ const UNKNOWN_PROGRAM: &str = "<unknown>";
 const FOREGROUND_POLL: Duration = Duration::from_millis(10);
 /// Longest [`return_focus`] waits for the target to be in front again.
 pub const REFOCUS_TIMEOUT: Duration = Duration::from_millis(1_000);
-/// Longest program path `QueryFullProcessImageNameW` is given room for
-/// (the `\\?\` limit).
+/// Longest program path `QueryFullProcessImageNameW` is given room for.
 const PROGRAM_PATH_LEN: usize = 32_768;
-/// A `TOKEN_MANDATORY_LABEL` and its SID fit in this many bytes.
-const LABEL_BUFFER_LEN: usize = 64;
-/// Window classes of consoles: the classic console host and Windows
-/// Terminal. There Ctrl+C without a selection stops the running program,
-/// and a pasted line break runs a command.
-const CONSOLE_CLASSES: [&str; 2] = ["ConsoleWindowClass", "CASCADIA_HOSTING_WINDOW_CLASS"];
 /// Longest window class name (`GetClassNameW`).
 const CLASS_NAME_LEN: usize = 256;
+/// The frame window of a UWP app, and the child its app draws in.
+const UWP_FRAME_CLASS: &str = "ApplicationFrameWindow";
 
 /// The window the text comes from and goes back to.
 #[derive(Debug, Clone)]
@@ -56,10 +50,15 @@ pub struct Target {
     /// Top-level window (`GA_ROOT`), as an integer so the value stays
     /// `Send + Sync`.
     hwnd: isize,
-    pub(super) pid: u32,
-    /// The program's file name (`notepad.exe`), for the log; quoted when it
-    /// holds anything but letters, digits, `.`, `_` and `-` (see
-    /// [`loggable_program`]).
+    pid: u32,
+    /// The process that draws the window's content: `pid`, or for a UWP
+    /// frame the process of its CoreWindow.
+    pub(super) content_pid: u32,
+    /// The content process's file name, lowercased, for the checks in
+    /// `drive`; `None` when it cannot be read.
+    pub(super) program_key: Option<String>,
+    /// The same name for the log; quoted when it holds anything but
+    /// letters, digits, `.`, `_` and `-` (see [`loggable_program`]).
     program: String,
 }
 
@@ -82,11 +81,33 @@ impl Target {
 
     /// Full name for the log: `<program> pid=<pid>`.
     pub fn log_label(&self) -> String {
-        format!("{} pid={}", self.program, self.pid)
+        if self.content_pid == self.pid {
+            format!("{} pid={}", self.program, self.pid)
+        } else {
+            format!(
+                "{} pid={} content_pid={}",
+                self.program, self.pid, self.content_pid
+            )
+        }
     }
 
-    fn window(&self) -> HWND {
+    pub(super) fn window(&self) -> HWND {
         HWND(self.hwnd as *mut c_void)
+    }
+
+    /// The processes whose integrity level counts: the window's, and the
+    /// content process when it is another one.
+    pub(super) fn processes(&self) -> Vec<u32> {
+        if self.content_pid == self.pid {
+            vec![self.pid]
+        } else {
+            vec![self.pid, self.content_pid]
+        }
+    }
+
+    /// True when `pid` is the window's process or its content process.
+    pub(super) fn owns_process(&self, pid: u32) -> bool {
+        pid == self.pid || pid == self.content_pid
     }
 }
 
@@ -110,59 +131,9 @@ impl std::fmt::Display for RefocusError {
 
 /// Whether nogoji may send keys to other apps at all. Windows asks no
 /// permission for `SendInput`; what it blocks (a window running as
-/// administrator) is checked per target by [`can_drive`].
+/// administrator) is checked per target by `can_drive`.
 pub fn input_permitted() -> bool {
     true
-}
-
-/// Why one target cannot be driven.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TargetRefusal {
-    /// It runs at a higher integrity level (as administrator): Windows
-    /// drops the keys nogoji sends it, without an error.
-    Elevated,
-    /// Its integrity level could not be read, so it may be elevated.
-    LevelUnknown,
-    /// The focused element is a password field.
-    PasswordField,
-    /// A console (Command Prompt, PowerShell, Windows Terminal).
-    Console,
-}
-
-impl TargetRefusal {
-    /// The message for the window.
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::Elevated => {
-                "このアプリは管理者として動いているため、nogoji からは修正できません。"
-            }
-            Self::LevelUnknown => {
-                "このアプリが管理者として動いているかどうか確かめられなかったため、修正しませんでした。"
-            }
-            Self::PasswordField => "パスワードなどを入力する欄では修正しません。",
-            Self::Console => {
-                "コマンドプロンプトやターミナルでは修正しません（Ctrl+C で実行中の処理が止まることがあるため）。"
-            }
-        }
-    }
-}
-
-/// Whether `target` can be driven, checked before the clipboard is touched
-/// or a key is sent: not a console, not a window above nogoji's integrity
-/// level, and no password field in focus (Ctrl+C is never sent to one).
-pub fn can_drive(target: &Target) -> Result<(), TargetRefusal> {
-    if is_console(&class_name(target.window())) {
-        return Err(TargetRefusal::Console);
-    }
-    let theirs = integrity_level(target.pid).ok_or(TargetRefusal::LevelUnknown)?;
-    let ours = integrity_level(std::process::id()).ok_or(TargetRefusal::LevelUnknown)?;
-    if theirs > ours {
-        return Err(TargetRefusal::Elevated);
-    }
-    if focused_element(target).secure_input {
-        return Err(TargetRefusal::PasswordField);
-    }
-    Ok(())
 }
 
 /// The top-level window in front and its process, or `None` when nothing
@@ -180,14 +151,44 @@ fn foreground() -> Option<(HWND, u32)> {
 /// The window in front. Plain Win32 queries, answered on any thread, so
 /// this never fails on Windows.
 pub fn frontmost(_app: &AppHandle) -> Result<Option<Target>, CallError> {
-    Ok(foreground().map(|(hwnd, pid)| Target {
-        hwnd: hwnd.0 as isize,
-        pid,
-        program: program_name(pid).map_or_else(
-            || UNKNOWN_PROGRAM.to_owned(),
-            |name| loggable_program(&name),
-        ),
+    Ok(foreground().map(|(hwnd, pid)| {
+        let content = content_process(hwnd, pid);
+        // A UWP frame whose app cannot be found has no name: `can_drive`
+        // then refuses it.
+        let name = content.and_then(program_name);
+        let content_pid = content.unwrap_or(pid);
+        Target {
+            hwnd: hwnd.0 as isize,
+            pid,
+            content_pid,
+            program_key: name.as_deref().map(str::to_lowercase),
+            program: name.map_or_else(
+                || UNKNOWN_PROGRAM.to_owned(),
+                |name| loggable_program(&name),
+            ),
+        }
     }))
+}
+
+/// The process that draws `hwnd`'s content: `pid` itself, or for a UWP
+/// frame the process of its CoreWindow child (the first one: a frame hosts
+/// one app). `None` for a frame whose CoreWindow cannot be found (a
+/// suspended app, another hosting layout), or a window whose class cannot
+/// be read.
+fn content_process(hwnd: HWND, pid: u32) -> Option<u32> {
+    if class_name(hwnd)? == UWP_FRAME_CLASS {
+        uwp_core_pid(hwnd)
+    } else {
+        Some(pid)
+    }
+}
+
+fn uwp_core_pid(frame: HWND) -> Option<u32> {
+    // SAFETY: a plain search among the frame's children.
+    let core =
+        unsafe { FindWindowExW(Some(frame), None, w!("Windows.UI.Core.CoreWindow"), None) }.ok()?;
+    let pid = window_pid(core);
+    (pid != 0).then_some(pid)
 }
 
 /// A program name a log line can show as is: letters, digits, `.`, `_`
@@ -204,16 +205,14 @@ fn loggable_program(name: &str) -> String {
     }
 }
 
-/// The window's class name (empty when it cannot be read).
-fn class_name(hwnd: HWND) -> String {
+/// The window's class name, or `None` when it cannot be read (a window
+/// that is gone).
+pub(super) fn class_name(hwnd: HWND) -> Option<String> {
     let mut buffer = [0u16; CLASS_NAME_LEN];
     // SAFETY: the buffer is writable for its length; a stale handle gives 0.
     let len = unsafe { GetClassNameW(hwnd, &mut buffer) };
-    String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0)])
-}
-
-fn is_console(class: &str) -> bool {
-    CONSOLE_CLASSES.contains(&class)
+    let len = usize::try_from(len).ok().filter(|len| *len > 0)?;
+    Some(String::from_utf16_lossy(buffer.get(..len)?))
 }
 
 /// The process that owns `hwnd` (0 for no window).
@@ -259,15 +258,14 @@ pub fn return_focus(_app: &AppHandle, target: &Target) -> Result<Refocused, Refo
 
 /// A process handle with only `PROCESS_QUERY_LIMITED_INFORMATION`, which
 /// Windows grants even for an elevated process of the same user.
-fn open_process(pid: u32) -> Option<OwnedHandle> {
+pub(super) fn open_process(pid: u32) -> Option<OwnedHandle> {
     // SAFETY: a plain open; the handle is owned (and closed) from here on.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
     // SAFETY: `handle` is a fresh, open handle that nothing else owns.
     Some(unsafe { OwnedHandle::from_raw_handle(handle.0 as RawHandle) })
 }
 
-fn raw(handle: &OwnedHandle) -> HANDLE {
-    use std::os::windows::io::AsRawHandle;
+pub(super) fn raw(handle: &OwnedHandle) -> HANDLE {
     HANDLE(handle.as_raw_handle())
 }
 
@@ -291,37 +289,14 @@ fn program_name(pid: u32) -> Option<String> {
     path.rsplit('\\').next().map(str::to_owned)
 }
 
-/// The integrity level of `pid` (the last sub-authority of its token's
-/// mandatory label: 0x2000 medium, 0x3000 high, ...).
-fn integrity_level(pid: u32) -> Option<u32> {
-    let process = open_process(pid)?;
-    let mut token = HANDLE::default();
-    // SAFETY: `token` is a valid out-pointer; on success it is owned below.
-    unsafe { OpenProcessToken(raw(&process), TOKEN_QUERY, &raw mut token) }.ok()?;
-    // SAFETY: a fresh, open handle that nothing else owns.
-    let token = unsafe { OwnedHandle::from_raw_handle(token.0 as RawHandle) };
-    // u64s: aligned for TOKEN_MANDATORY_LABEL.
-    let mut buffer = [0u64; LABEL_BUFFER_LEN / 8];
-    let mut len = 0u32;
-    // SAFETY: the buffer is writable for its size in bytes.
-    unsafe {
-        GetTokenInformation(
-            raw(&token),
-            TokenIntegrityLevel,
-            Some(buffer.as_mut_ptr().cast()),
-            LABEL_BUFFER_LEN as u32,
-            &raw mut len,
-        )
-    }
-    .ok()?;
-    // SAFETY: on success the buffer starts with a TOKEN_MANDATORY_LABEL
-    // whose SID points into the same buffer, which is still alive.
-    unsafe {
-        let label = &*buffer.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
-        let sid = label.Label.Sid;
-        let count = *GetSidSubAuthorityCount(sid);
-        let last = u32::from(count.checked_sub(1)?);
-        Some(*GetSidSubAuthority(sid, last))
+#[cfg(test)]
+pub(super) fn target_for_test(pid: u32, content_pid: u32, program: Option<&str>) -> Target {
+    Target {
+        hwnd: 0x1000,
+        pid,
+        content_pid,
+        program_key: program.map(str::to_lowercase),
+        program: program.unwrap_or(UNKNOWN_PROGRAM).to_owned(),
     }
 }
 
@@ -332,8 +307,7 @@ mod tests {
     fn target(hwnd: isize, pid: u32, program: &str) -> Target {
         Target {
             hwnd,
-            pid,
-            program: program.to_owned(),
+            ..target_for_test(pid, pid, Some(program))
         }
     }
 
@@ -354,6 +328,16 @@ mod tests {
     }
 
     #[test]
+    fn a_uwp_target_owns_its_frame_and_content_processes() {
+        let frame = target_for_test(10, 20, Some("Calculator.exe"));
+        assert!(frame.owns_process(10) && frame.owns_process(20));
+        assert!(!frame.owns_process(30));
+        assert_eq!(frame.processes(), [10, 20]);
+        assert_eq!(target_for_test(10, 10, None).processes(), [10]);
+        assert_eq!(frame.program_key.as_deref(), Some("calculator.exe"));
+    }
+
+    #[test]
     fn a_program_name_cannot_forge_a_log_field() {
         assert_eq!(loggable_program("notepad.exe"), "notepad.exe");
         assert_eq!(loggable_program("my_app-2.exe"), "my_app-2.exe");
@@ -364,24 +348,13 @@ mod tests {
     }
 
     #[test]
-    fn consoles_are_told_by_their_window_class() {
-        assert!(is_console("ConsoleWindowClass"));
-        assert!(is_console("CASCADIA_HOSTING_WINDOW_CLASS"));
-        assert!(!is_console("Notepad"));
-        assert!(!is_console("Chrome_WidgetWin_1"));
-    }
-
-    #[test]
     fn nogoji_itself_is_self() {
         assert!(target(0x1000, std::process::id(), "nogoji.exe").is_self());
         assert!(!target(0x1000, std::process::id() + 1, "x.exe").is_self());
     }
 
     #[test]
-    fn this_process_has_a_readable_integrity_level_and_name() {
-        let level = integrity_level(std::process::id()).expect("own level");
-        // Medium (0x2000) or higher when run elevated.
-        assert!(level >= 0x2000, "{level:#x}");
+    fn this_process_has_a_readable_name() {
         let name = program_name(std::process::id()).expect("own name");
         assert!(
             std::path::Path::new(&name)
@@ -389,5 +362,17 @@ mod tests {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
             "{name}"
         );
+    }
+
+    #[test]
+    fn a_window_whose_class_cannot_be_read_has_no_known_content() {
+        assert_eq!(class_name(HWND::default()), None);
+        assert_eq!(content_process(HWND::default(), 42), None);
+    }
+
+    #[test]
+    fn a_uwp_frame_shows_its_content_process_in_the_log() {
+        let frame = target_for_test(10, 20, Some("Calculator.exe"));
+        assert_eq!(frame.log_label(), "Calculator.exe pid=10 content_pid=20");
     }
 }

@@ -1,0 +1,279 @@
+//! The clipboard snapshot: every format, copied as bytes while the
+//! clipboard is open, then plain Rust data that may be held on any thread.
+//!
+//! The snapshot has limits, because reading a format the copying program
+//! renders only on request (delayed rendering) can be slow, and the
+//! clipboard stays held meanwhile: a size limit per format and in all, and
+//! a time budget. A format past a limit is not kept; `describe` says which,
+//! and the restore lists it among the failed types. One slow format can
+//! still take as long as Windows lets it; the budget stops the formats
+//! after it, small ones too (their size is only known once they are
+//! rendered, which is the slow part). The opt-out formats are never read:
+//! they always go back as "no" (see [`snapshot_content`]).
+
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::System::DataExchange::{EnumClipboardFormats, GetClipboardData};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+
+use super::clipboard::{sequence_number, Open};
+use super::clipformat::{
+    format_label, is_copyable, is_opt_out, is_presence_mark, registered_name, text_from_utf16,
+    CF_UNICODETEXT, OPT_OUT_VALUE,
+};
+use crate::log;
+use crate::platform::ChangeCount;
+
+/// Largest format kept (a 4K screenshot as a DIB is about 32 MiB).
+const MAX_FORMAT_BYTES: usize = 64 << 20;
+/// Largest snapshot in all (bitmaps often come as both DIB and DIBV5).
+const MAX_SNAPSHOT_BYTES: usize = 128 << 20;
+/// How long reading the formats may take in all.
+const SNAPSHOT_TIME_BUDGET: Duration = Duration::from_secs(2);
+
+/// What the snapshot holds of one format.
+pub(super) enum Content {
+    Bytes(Vec<u8>),
+    /// A handle format, OLE bookkeeping, or a format with no data.
+    NoData,
+    /// `GetClipboardData` or `GlobalLock` failed.
+    ReadFailed,
+    /// Past [`MAX_FORMAT_BYTES`] or [`MAX_SNAPSHOT_BYTES`].
+    TooBig,
+    /// Not read: [`SNAPSHOT_TIME_BUDGET`] was used up.
+    OutOfTime,
+}
+
+pub(super) struct Entry {
+    pub(super) format: u32,
+    /// The registered name (empty for a standard format).
+    pub(super) registered: String,
+    /// The name for the log (see [`format_label`]).
+    pub(super) label: String,
+    pub(super) content: Content,
+}
+
+/// Every format of the clipboard, raw bytes, owned (so it can cross
+/// threads). Deliberately not `Debug`: it may hold the user's text.
+pub struct ClipboardSnapshot {
+    pub(super) entries: Vec<Entry>,
+    pub(super) change_count: ChangeCount,
+}
+
+impl ClipboardSnapshot {
+    /// The sequence number the snapshot was taken at.
+    pub fn change_count(&self) -> ChangeCount {
+        self.change_count
+    }
+
+    /// Format names and byte sizes only, never content. Windows has one
+    /// item with many formats (none when the clipboard is empty).
+    pub fn describe(&self) -> String {
+        let formats: Vec<String> = self.entries.iter().map(describe_entry).collect();
+        let items = usize::from(!self.entries.is_empty());
+        format!("items={items} [{}]", formats.join(", "))
+    }
+}
+
+fn describe_entry(entry: &Entry) -> String {
+    let label = &entry.label;
+    match &entry.content {
+        Content::Bytes(data) => format!("{label}:{}B", data.len()),
+        Content::NoData => format!("{label}:<no data>"),
+        Content::ReadFailed => format!("{label}:<read failed>"),
+        Content::TooBig => format!("{label}:<too big>"),
+        Content::OutOfTime => format!("{label}:<out of time>"),
+    }
+}
+
+/// Copies every format whose data is a block of memory, within the limits.
+pub(super) fn take_snapshot(_open: &Open) -> ClipboardSnapshot {
+    let started = Instant::now();
+    let mut kept_bytes = 0usize;
+    let mut entries = Vec::new();
+    let mut format = 0;
+    loop {
+        // SAFETY: the clipboard is open (`_open`); 0 ends the list.
+        format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            log_early_end();
+            break;
+        }
+        let registered = registered_name(format);
+        let out_of_time = started.elapsed() >= SNAPSHOT_TIME_BUDGET;
+        let room = MAX_SNAPSHOT_BYTES.saturating_sub(kept_bytes);
+        let content = snapshot_content(format, &registered, out_of_time, || {
+            read_limited(format, room)
+        });
+        if let Content::Bytes(data) = &content {
+            kept_bytes += data.len();
+        }
+        entries.push(Entry {
+            format,
+            label: format_label(format, &registered),
+            registered,
+            content,
+        });
+    }
+    ClipboardSnapshot {
+        entries,
+        change_count: sequence_number(),
+    }
+}
+
+/// What to keep of one format. An opt-out format is not read and always
+/// goes back as "no" (DWORD 0), so the restored content stays out of the
+/// clipboard history and cloud sync whatever its data was, and the time
+/// budget never drops it.
+fn snapshot_content(
+    format: u32,
+    registered: &str,
+    out_of_time: bool,
+    read: impl FnOnce() -> Content,
+) -> Content {
+    if is_opt_out(registered) {
+        Content::Bytes(OPT_OUT_VALUE.to_vec())
+    } else if is_presence_mark(registered) {
+        // Kept unread too, so the budget never drops it.
+        Content::Bytes(Vec::new())
+    } else if !is_copyable(format, registered) {
+        Content::NoData
+    } else if out_of_time {
+        Content::OutOfTime
+    } else {
+        read()
+    }
+}
+
+/// `EnumClipboardFormats` gave 0: the end of the list, or an error that
+/// cut it short (logged; the snapshot then lacks the formats after it).
+fn log_early_end() {
+    let error = std::io::Error::last_os_error();
+    if let Some(code) = error.raw_os_error().filter(|code| *code != 0) {
+        log::line(&format!(
+            "clipboard: format list ended early (os error {code})"
+        ));
+    }
+}
+
+/// The bytes of `format`, unless absent, not a block of memory, or larger
+/// than [`MAX_FORMAT_BYTES`] or `room`.
+fn read_limited(format: u32, room: usize) -> Content {
+    // SAFETY: the clipboard is open (callers hold `Open`); the handle stays
+    // valid until it closes, and is only read between lock and unlock.
+    unsafe {
+        let Ok(handle) = GetClipboardData(format) else {
+            return Content::ReadFailed;
+        };
+        let memory = HGLOBAL(handle.0);
+        let size = GlobalSize(memory);
+        if size == 0 {
+            return Content::NoData;
+        }
+        if size > MAX_FORMAT_BYTES || size > room {
+            return Content::TooBig;
+        }
+        let bytes = GlobalLock(memory).cast::<u8>();
+        if bytes.is_null() {
+            return Content::ReadFailed;
+        }
+        let copy = std::slice::from_raw_parts(bytes, size).to_vec();
+        // A failure only means the block was not locked twice.
+        let _unlocked = GlobalUnlock(memory);
+        Content::Bytes(copy)
+    }
+}
+
+/// The plain text, if any (`CF_UNICODETEXT`, up to its NUL).
+pub(super) fn read_text(_open: &Open) -> Option<String> {
+    match read_limited(CF_UNICODETEXT, MAX_FORMAT_BYTES) {
+        Content::Bytes(bytes) => Some(text_from_utf16(&bytes)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn entry_for_test(format: u32, registered: &str, content: Content) -> Entry {
+    Entry {
+        format,
+        registered: registered.to_owned(),
+        label: format_label(format, registered),
+        content,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unread() -> Content {
+        panic!("must not be read")
+    }
+
+    #[test]
+    fn describe_lists_format_names_and_sizes_but_not_content() {
+        let snapshot = ClipboardSnapshot {
+            entries: vec![
+                entry_for_test(13, "", Content::Bytes(b"m\0a\0d\0e\0\0\0".to_vec())),
+                entry_for_test(0xC0FF, "HTML Format", Content::Bytes(vec![0; 40])),
+                entry_for_test(2, "", Content::NoData),
+                entry_for_test(8, "", Content::TooBig),
+                entry_for_test(17, "", Content::OutOfTime),
+                entry_for_test(1, "", Content::ReadFailed),
+            ],
+            change_count: 7,
+        };
+        assert_eq!(
+            snapshot.describe(),
+            "items=1 [CF_UNICODETEXT:10B, \"HTML Format\":40B, CF_BITMAP:<no data>, \
+             CF_DIB:<too big>, CF_DIBV5:<out of time>, CF_TEXT:<read failed>]"
+        );
+        let empty = ClipboardSnapshot {
+            entries: Vec::new(),
+            change_count: 0,
+        };
+        assert_eq!(empty.describe(), "items=0 []");
+    }
+
+    #[test]
+    fn an_opt_out_format_is_kept_as_no_even_out_of_time() {
+        for out_of_time in [false, true] {
+            let content =
+                snapshot_content(0xC100, "CanIncludeInClipboardHistory", out_of_time, unread);
+            assert!(
+                matches!(content, Content::Bytes(ref data) if data == &OPT_OUT_VALUE),
+                "out_of_time={out_of_time}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_clipboard_viewer_ignore_mark_is_kept_unread() {
+        let content = snapshot_content(0xC200, "Clipboard Viewer Ignore", true, unread);
+        assert!(matches!(content, Content::Bytes(ref data) if data.is_empty()));
+    }
+
+    #[test]
+    fn other_formats_are_read_within_the_budget_only() {
+        assert!(matches!(
+            snapshot_content(13, "", true, unread),
+            Content::OutOfTime
+        ));
+        assert!(matches!(
+            snapshot_content(2, "", false, unread),
+            Content::NoData
+        ));
+        assert!(matches!(
+            snapshot_content(13, "", false, || Content::Bytes(vec![1])),
+            Content::Bytes(_)
+        ));
+    }
+
+    #[test]
+    fn the_limits_leave_room_for_a_4k_screenshot_twice() {
+        let screenshot_4k = 3840 * 2160 * 4 + 124;
+        assert!(screenshot_4k < MAX_FORMAT_BYTES);
+        assert!(2 * screenshot_4k < MAX_SNAPSHOT_BYTES);
+    }
+}

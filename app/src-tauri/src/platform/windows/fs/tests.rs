@@ -564,8 +564,26 @@ fn a_held_part_file_cannot_be_swapped_or_deleted_by_path() {
         std::fs::rename(&part, dir.0.join("moved")).is_err(),
         "moved while held"
     );
+    assert!(
+        std::fs::OpenOptions::new().write(true).open(&part).is_err(),
+        "opened for writing while held"
+    );
+    assert!(std::fs::File::open(&part).is_ok(), "reading is shared");
     drop(file);
     assert!(part.exists() && other.exists());
+}
+
+#[test]
+fn rename_open_leaves_the_file_at_the_destination() {
+    let dir = Scratch::new("rename-open-where");
+    let part = dir.0.join("model.gguf.part");
+    let dest = dir.0.join("model.gguf");
+    let file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    rename_open(&file, &part, &dest).expect("rename");
+    assert!(dest.exists() && !part.exists());
+    let folder = std::fs::canonicalize(&dir.0).expect("folder");
+    super::rename::check_moved(&file, &folder, dest.file_name().expect("name")).expect("at dest");
+    assert!(super::rename::check_moved(&file, &folder, part.file_name().expect("name")).is_err());
 }
 
 #[test]

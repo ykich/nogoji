@@ -2,15 +2,16 @@
 //! that moves is the one the caller wrote and checked, whatever happens to
 //! the name meanwhile.
 
-use std::ffi::c_void;
+use std::ffi::{c_void, OsStr, OsString};
 use std::fs::File;
 use std::mem::{offset_of, size_of};
-use std::path::Path;
+use std::os::windows::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    FileRenameInfo, FileRenameInfoEx, SetFileInformationByHandle, FILE_INFO_BY_HANDLE_CLASS,
-    FILE_RENAME_INFO, FILE_RENAME_INFO_0,
+    FileRenameInfo, FileRenameInfoEx, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_NAME_NORMALIZED, FILE_RENAME_INFO, FILE_RENAME_INFO_0,
 };
 
 use super::security::{handle, wide_path, Win32Io};
@@ -24,6 +25,9 @@ const POSIX_SEMANTICS: u32 = 0x2;
 /// What `FileRenameInfoEx` fails with where the volume or the Windows
 /// version does not offer it; the plain `FileRenameInfo` is used then.
 const NO_RENAME_EX_ERRORS: [u32; 2] = [ERROR_INVALID_PARAMETER.0, ERROR_NOT_SUPPORTED.0];
+/// First buffer size for `GetFinalPathNameByHandleW`, in UTF-16 units; it
+/// grows once if the path is longer.
+const FINAL_PATH_START_LEN: usize = 512;
 
 /// Renames `file` (open with `DELETE` access), named `from`, to `to` in the
 /// same folder, over a file already there; a `to` in another folder is
@@ -39,6 +43,8 @@ pub fn rename_open(file: &File, from: &Path, to: &Path) -> std::io::Result<()> {
             "rename_open renames to a file name within one folder",
         ));
     }
+    let file_name = to.file_name().ok_or_else(not_moved)?;
+    let folder = held_folder(file, to)?;
     let name: Vec<u16> = wide_path(to)?.to_vec();
     let flags = REPLACE_IF_EXISTS | POSIX_SEMANTICS;
     match set_rename(handle(file), FileRenameInfoEx, flags, &name) {
@@ -48,10 +54,11 @@ pub fn rename_open(file: &File, from: &Path, to: &Path) -> std::io::Result<()> {
                 .is_some_and(|code| NO_RENAME_EX_ERRORS.contains(&(code as u32))) =>
         {
             // `ReplaceIfExists = TRUE` in the older layout.
-            set_rename(handle(file), FileRenameInfo, REPLACE_IF_EXISTS, &name)
+            set_rename(handle(file), FileRenameInfo, REPLACE_IF_EXISTS, &name)?;
         }
-        result => result,
+        result => result?,
     }
+    check_moved(file, &folder, file_name)
 }
 
 /// One `SetFileInformationByHandle` with a `FILE_RENAME_INFO` holding
@@ -95,4 +102,65 @@ pub(super) fn set_rename(
 
 fn too_long() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, "file name too long")
+}
+
+/// The folder the held file is in, read from its handle before the
+/// rename, and refused unless `to`'s folder (resolved now) is that same
+/// folder. The check after the rename compares with this folder, so a
+/// folder link swapped in meanwhile cannot make both sides agree.
+fn held_folder(file: &File, to: &Path) -> std::io::Result<PathBuf> {
+    let before = final_path(handle(file))?;
+    let real = before.parent().ok_or_else(not_moved)?.to_path_buf();
+    let folder = to
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if same_path(&real, &std::fs::canonicalize(folder)?) {
+        Ok(real)
+    } else {
+        Err(std::io::Error::other(
+            "the held file is not in the destination's folder",
+        ))
+    }
+}
+
+/// Fails unless the file `file` holds is now `name` in `folder` (its real
+/// path, from [`held_folder`]). Catches a rename that reported success but
+/// moved the file elsewhere.
+pub(super) fn check_moved(file: &File, folder: &Path, name: &OsStr) -> std::io::Result<()> {
+    let now = final_path(handle(file))?;
+    if same_path(&now, &folder.join(name)) {
+        Ok(())
+    } else {
+        Err(not_moved())
+    }
+}
+
+/// The handle's file as `\\?\` + DOS path, normalized (the form
+/// `std::fs::canonicalize` gives).
+fn final_path(file: HANDLE) -> std::io::Result<PathBuf> {
+    let mut buffer = vec![0u16; FINAL_PATH_START_LEN];
+    loop {
+        // SAFETY: the buffer is writable for its length; the handle is open.
+        let len = unsafe { GetFinalPathNameByHandleW(file, &mut buffer, FILE_NAME_NORMALIZED) };
+        let len = len as usize;
+        if len == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if len < buffer.len() {
+            buffer.truncate(len);
+            return Ok(PathBuf::from(OsString::from_wide(&buffer)));
+        }
+        // Too small: `len` is the size needed, with the NUL.
+        buffer = vec![0u16; len];
+    }
+}
+
+/// Paths compared as NTFS compares names: exactly, or else ignoring case.
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+fn not_moved() -> std::io::Error {
+    std::io::Error::other("the renamed file is not at the destination")
 }

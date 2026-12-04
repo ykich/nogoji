@@ -265,14 +265,14 @@ fn owned_security(file: &File) -> std::io::Result<Security> {
 /// | kind | access | sharing | create |
 /// |---|---|---|---|
 /// | `Temp` | write | read, write, delete | new |
-/// | `DownloadPart` | read, write, delete | read, write | new |
+/// | `DownloadPart` | read, write, delete | read | new |
 /// | `AppendLog` | read, append | read, write, delete | if missing |
 /// | `NewNoFollow` | write | read, write, delete | new |
 ///
 /// `DownloadPart` is renamed through its handle ([`rename_open`], which
-/// needs `DELETE`) and shares no delete, so nobody can rename, replace or
-/// delete the `.part` file while it is open. The others are closed before
-/// the common code renames or removes them by path.
+/// needs `DELETE`) and shares only reading, so nobody else can write to,
+/// rename, replace or delete the `.part` file while it is open. The others
+/// are closed before the common code renames or removes them by path.
 struct Open {
     access: u32,
     share: FILE_SHARE_MODE,
@@ -290,7 +290,7 @@ impl Open {
             PrivateFile::AppendLog => (FILE_GENERIC_READ.0 | append, OPEN_ALWAYS),
         };
         let share = match kind {
-            PrivateFile::DownloadPart => FILE_SHARE_READ | FILE_SHARE_WRITE,
+            PrivateFile::DownloadPart => FILE_SHARE_READ,
             _ => share_all(),
         };
         Self {

@@ -2,15 +2,25 @@
 //! control type and whether it is a password field are read (never its
 //! text), and translated to the OS-neutral [`ElementRole`] that
 //! `crate::select_all` decides on. Runs on the flow's thread, in a COM
-//! apartment of its own; short timeouts keep a hung app from blocking the
+//! apartment of its own; 500 ms timeouts keep a hung app from blocking the
 //! flow.
+//!
+//! Editors that draw their own text (Sakura Editor reports a Pane,
+//! LibreOffice a Window or Custom) are recognised by the caret: when the
+//! target window's thread shows one, the element counts as a text area.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::apps::Target;
+use super::winfocus::caret_in;
+use crate::log;
+use crate::select_all::{ElementRole, FocusInfo};
 use windows::core::Interface;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomation2, UIA_ButtonControlTypeId,
+    CUIAutomation8, IUIAutomation, IUIAutomation2, UIA_ButtonControlTypeId,
     UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
     UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     UIA_GroupControlTypeId, UIA_HyperlinkControlTypeId, UIA_ListControlTypeId,
@@ -19,12 +29,11 @@ use windows::Win32::UI::Accessibility::{
     UIA_TreeItemControlTypeId, UIA_WindowControlTypeId, UIA_CONTROLTYPE_ID,
 };
 
-use super::apps::Target;
-use crate::select_all::{ElementRole, FocusInfo};
-
 /// Milliseconds a UI Automation request may take (connection and
 /// transaction) before it gives up.
 const UIA_TIMEOUT_MS: u32 = 500;
+/// Appended to the control-type name when the caret made it a text area.
+const CARET_SUFFIX: &str = "+caret";
 
 /// Control types logged by name; any other is logged as its number,
 /// quoted.
@@ -48,67 +57,156 @@ const CONTROL_TYPE_NAMES: [(UIA_CONTROLTYPE_ID, &str); 18] = [
     (UIA_TreeItemControlTypeId, "TreeItem"),
     (UIA_WindowControlTypeId, "Window"),
 ];
+/// Control types of editors that draw their own text: a caret in the
+/// target window makes them a text area.
+const CARET_CONTROL_TYPES: [UIA_CONTROLTYPE_ID; 4] = [
+    UIA_PaneControlTypeId,
+    UIA_WindowControlTypeId,
+    UIA_CustomControlTypeId,
+    UIA_GroupControlTypeId,
+];
 
-/// The role for the log: a known control-type name as is, anything else
-/// `{:?}`-quoted.
+/// Whether the "no UIA timeouts" line was logged already (once per run).
+static NO_TIMEOUTS_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The role for the log: a known control-type name (optionally with
+/// `+caret`) as is, anything else `{:?}`-quoted.
 pub fn loggable_role(role: Option<&str>) -> String {
     match role {
         None => "<none>".to_owned(),
-        Some(name) if CONTROL_TYPE_NAMES.iter().any(|(_, known)| *known == name) => name.to_owned(),
+        Some(name) if is_known_role(name) => name.to_owned(),
         Some(other) => format!("{other:?}"),
     }
 }
 
-/// What UI Automation says about the focused element.
-struct Focused {
-    control_type: UIA_CONTROLTYPE_ID,
-    is_password: bool,
-    /// The element belongs to the target's process.
-    in_target: bool,
+fn is_known_role(name: &str) -> bool {
+    let base = name.strip_suffix(CARET_SUFFIX).unwrap_or(name);
+    CONTROL_TYPE_NAMES.iter().any(|(_, known)| *known == base)
 }
+
+/// UI Automation could not tell whether the focus is a password field (no
+/// automation object, no focused element, an error or a timeout).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FocusUnknown;
 
 /// The focused element of `target`. `role: None` when it cannot be told
-/// (no focused element, a timeout, an app without UI Automation support,
-/// or the focus in another process, such as the app inside a UWP frame).
-/// `secure_input` is true for a password field wherever the focus is: the
-/// focus UI Automation reports is the system's, inside the window in
-/// front, so a password field counts even when another process owns it.
+/// (the query failed, an app without UI Automation support, or the focus
+/// in another process). `secure_input` is true for a password field
+/// wherever the focus is: the focus UI Automation reports is the system's,
+/// inside the window in front, so a password field counts even when
+/// another process owns it.
+///
+/// A failed query gives `role: None` and `secure_input: false` here.
+/// That is safe only because `can_drive` is the gate: it uses [`query`],
+/// refuses a failed query, and runs before any key is sent. `role: None`
+/// makes the whole-field path send nothing.
 pub fn focused_element(target: &Target) -> FocusInfo {
+    query(target).unwrap_or(FocusInfo {
+        role: None,
+        platform_role: None,
+        secure_input: false,
+    })
+}
+
+/// The focused element, or [`FocusUnknown`] when whether it is a password
+/// field could not be read.
+pub(super) fn query(target: &Target) -> Result<FocusInfo, FocusUnknown> {
     let _apartment = ComApartment::enter();
-    match ask_focused(target.pid) {
-        Some(focused) if focused.in_target => FocusInfo {
-            role: Some(element_role(focused.control_type, focused.is_password)),
-            platform_role: Some(control_type_name(focused.control_type)),
-            secure_input: focused.is_password,
-        },
-        other => FocusInfo {
+    let focused = ask_focused()?;
+    let in_target = focused.pid.is_some_and(|pid| target.owns_process(pid));
+    let Some(control_type) = focused.control_type.filter(|_| in_target) else {
+        return Ok(FocusInfo {
             role: None,
             platform_role: None,
-            secure_input: other.is_some_and(|focused| focused.is_password),
-        },
+            secure_input: focused.is_password,
+        });
+    };
+    let role = element_role(control_type, focused.is_password);
+    let mut name = control_type_name(control_type);
+    let by_caret = caret_promotes(role, control_type, || caret_in(target.window()));
+    let role = if by_caret {
+        name.push_str(CARET_SUFFIX);
+        ElementRole::TextArea
+    } else {
+        role
+    };
+    Ok(FocusInfo {
+        role: Some(role),
+        platform_role: Some(name),
+        secure_input: focused.is_password,
+    })
+}
+
+/// What UI Automation says about the focused element. Only `is_password`
+/// must be read; the rest may be unknown.
+struct Focused {
+    is_password: bool,
+    control_type: Option<UIA_CONTROLTYPE_ID>,
+    pid: Option<u32>,
+}
+
+fn ask_focused() -> Result<Focused, FocusUnknown> {
+    // SAFETY: COM calls on this thread's apartment (see ComApartment, which
+    // the caller holds); every interface is released on drop, before it.
+    unsafe {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                .map_err(|_| FocusUnknown)?;
+        set_timeouts(&automation);
+        let element = automation.GetFocusedElement().map_err(|_| FocusUnknown)?;
+        // Read first and on its own: without it nothing is decided.
+        let is_password = element
+            .CurrentIsPassword()
+            .map_err(|_| FocusUnknown)?
+            .as_bool();
+        Ok(Focused {
+            is_password,
+            control_type: element.CurrentControlType().ok(),
+            pid: element
+                .CurrentProcessId()
+                .ok()
+                .and_then(|pid| u32::try_from(pid).ok()),
+        })
     }
 }
 
-/// The focused element. Errors count as unknown.
-fn ask_focused(pid: u32) -> Option<Focused> {
-    // SAFETY: COM calls on this thread's apartment (see ComApartment);
-    // every interface is released on drop.
-    unsafe {
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        if let Ok(automation) = automation.cast::<IUIAutomation2>() {
-            // A failure only leaves the longer default timeouts.
-            let _connection = automation.SetConnectionTimeout(UIA_TIMEOUT_MS);
-            let _transaction = automation.SetTransactionTimeout(UIA_TIMEOUT_MS);
+/// 500 ms connection and transaction timeouts (IUIAutomation2, which
+/// CUIAutomation8 offers). Without it the defaults (about 20 s) stay; that
+/// is logged once.
+fn set_timeouts(automation: &IUIAutomation) {
+    match automation.cast::<IUIAutomation2>() {
+        Ok(automation) => {
+            // SAFETY: plain setters on a live interface. A failure only
+            // leaves the default timeouts.
+            let set = unsafe {
+                automation
+                    .SetConnectionTimeout(UIA_TIMEOUT_MS)
+                    .and_then(|()| automation.SetTransactionTimeout(UIA_TIMEOUT_MS))
+            };
+            if set.is_err() {
+                log_once("uia: setting the timeouts failed; default timeouts");
+            }
         }
-        let element = automation.GetFocusedElement().ok()?;
-        let owner = element.CurrentProcessId().ok()?;
-        Some(Focused {
-            control_type: element.CurrentControlType().ok()?,
-            is_password: element.CurrentIsPassword().ok()?.as_bool(),
-            in_target: u32::try_from(owner).is_ok_and(|owner| owner == pid),
-        })
+        Err(_) => log_once("uia: IUIAutomation2 unavailable; default timeouts"),
     }
+}
+
+/// Logs message unless a timeout problem was logged already this run.
+fn log_once(message: &str) {
+    if !NO_TIMEOUTS_LOGGED.swap(true, Ordering::Relaxed) {
+        log::line(message);
+    }
+}
+
+/// True when an element of `role` and `control_type` counts as a text area
+/// because the target shows a caret (`has_caret`, asked only then). Never
+/// for a password field (its role is not `Other`).
+fn caret_promotes(
+    role: ElementRole,
+    control_type: UIA_CONTROLTYPE_ID,
+    has_caret: impl FnOnce() -> bool,
+) -> bool {
+    role == ElementRole::Other && CARET_CONTROL_TYPES.contains(&control_type) && has_caret()
 }
 
 fn control_type_name(control_type: UIA_CONTROLTYPE_ID) -> String {
@@ -222,8 +320,35 @@ mod tests {
         assert_eq!(control_type_name(UIA_EditControlTypeId), "Edit");
         assert_eq!(control_type_name(UIA_CONTROLTYPE_ID(50099)), "50099");
         assert_eq!(loggable_role(Some("Document")), "Document");
+        assert_eq!(loggable_role(Some("Pane+caret")), "Pane+caret");
         assert_eq!(loggable_role(Some("50099")), "\"50099\"");
+        assert_eq!(loggable_role(Some("x+caret")), "\"x+caret\"");
         assert_eq!(loggable_role(None), "<none>");
         assert_eq!(loggable_role(Some("Weird\nrole=x")), "\"Weird\\nrole=x\"");
+    }
+
+    #[test]
+    fn a_caret_makes_a_pane_or_custom_element_a_text_area() {
+        for control_type in CARET_CONTROL_TYPES {
+            assert!(caret_promotes(ElementRole::Other, control_type, || true));
+            assert!(!caret_promotes(ElementRole::Other, control_type, || false));
+        }
+        let unasked = || -> bool { panic!("caret must not be asked") };
+        // Not for other control types, a password field or a known role.
+        assert!(!caret_promotes(
+            ElementRole::Other,
+            UIA_ButtonControlTypeId,
+            unasked
+        ));
+        assert!(!caret_promotes(
+            ElementRole::SecureTextField,
+            UIA_PaneControlTypeId,
+            unasked
+        ));
+        assert!(!caret_promotes(
+            ElementRole::TextField,
+            UIA_EditControlTypeId,
+            unasked
+        ));
     }
 }

@@ -19,7 +19,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
-use super::clipdata::{self, ClipboardSnapshot};
+use super::clipdata;
+use super::clipsnap::{self, ClipboardSnapshot};
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
 
 /// How often, and how far apart, opening the clipboard is tried while
@@ -45,9 +46,28 @@ impl ClipboardCallError {
     pub(super) fn call(what: &'static str, error: &windows::core::Error) -> Self {
         Self::Call {
             what,
-            os_error: error.code().0,
+            os_error: os_error(error),
         }
     }
+}
+
+/// The Win32 error code inside `error` (its HRESULT when it holds none).
+pub(super) fn os_error(error: &windows::core::Error) -> i32 {
+    const WIN32_FACILITY: u32 = 0x8007_0000;
+    let code = error.code().0 as u32;
+    if code & 0xFFFF_0000 == WIN32_FACILITY {
+        (code & 0xFFFF) as i32
+    } else {
+        code as i32
+    }
+}
+
+/// True when OpenClipboard failed because another program holds the
+/// clipboard: access denied, or no error code at all (which OpenClipboard
+/// can also report while another program has it open).
+fn held_by_another(error: &windows::core::Error) -> bool {
+    let code = os_error(error);
+    code == 0 || code == ERROR_ACCESS_DENIED.0 as i32
 }
 
 impl std::fmt::Display for ClipboardCallError {
@@ -57,7 +77,7 @@ impl std::fmt::Display for ClipboardCallError {
                 f,
                 "clipboard busy: another program held it for {attempts} tries"
             ),
-            Self::Call { what, os_error } => write!(f, "{what} failed (HRESULT {os_error:#x})"),
+            Self::Call { what, os_error } => write!(f, "{what} failed (os error {os_error})"),
         }
     }
 }
@@ -122,7 +142,7 @@ impl Open {
             // SAFETY: the owner is a live window of this thread.
             match unsafe { OpenClipboard(Some(owner.0)) } {
                 Ok(()) => return Ok(Self { _owner: owner }),
-                Err(error) if error.code() != ERROR_ACCESS_DENIED.to_hresult() => {
+                Err(error) if !held_by_another(&error) => {
                     return Err(ClipboardCallError::call("OpenClipboard", &error));
                 }
                 Err(_) if attempt < OPEN_ATTEMPTS => sleep(OPEN_RETRY),
@@ -150,7 +170,7 @@ pub fn change_count(_app: &AppHandle) -> Result<ChangeCount, ClipboardCallError>
 /// Every format whose data is a block of memory, copied.
 pub fn snapshot(_app: &AppHandle) -> Result<ClipboardSnapshot, ClipboardCallError> {
     let open = Open::new()?;
-    Ok(clipdata::take_snapshot(&open))
+    Ok(clipsnap::take_snapshot(&open))
 }
 
 /// The text and the sequence number, read while the clipboard is open, so
@@ -158,7 +178,7 @@ pub fn snapshot(_app: &AppHandle) -> Result<ClipboardSnapshot, ClipboardCallErro
 pub fn read_text(_app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
     let open = Open::new()?;
     Ok(TextRead {
-        text: clipdata::read_text(&open),
+        text: clipsnap::read_text(&open),
         change_count: sequence_number(),
     })
 }
@@ -203,4 +223,29 @@ pub fn restore_if_unchanged(
         }
         Err(error) => RestoreReport::Failed(error),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::core::{Error, HRESULT};
+    use windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
+
+    #[test]
+    fn win32_errors_are_reported_as_their_os_error_number() {
+        let denied = Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult());
+        assert_eq!(os_error(&denied), 5);
+        assert!(held_by_another(&denied));
+        let invalid = Error::from_hresult(ERROR_INVALID_PARAMETER.to_hresult());
+        assert_eq!(os_error(&invalid), 87);
+        assert!(!held_by_another(&invalid));
+        // E_FAIL holds no Win32 code: kept whole.
+        let e_fail = Error::from_hresult(HRESULT(0x8000_4005_u32 as i32));
+        assert_eq!(os_error(&e_fail), 0x8000_4005_u32 as i32);
+    }
+
+    #[test]
+    fn no_error_code_counts_as_held() {
+        assert!(held_by_another(&Error::from_hresult(HRESULT(0))));
+    }
 }
