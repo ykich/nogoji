@@ -1,8 +1,9 @@
 //! Hotkey text <-> shortcut. Pure: parsing, validation and formatting only.
 //!
 //! Accepted text is what `global-hotkey` understands, e.g. `Ctrl+Option+X`,
-//! `ctrl+alt+KeyX`, `Cmd+Shift+F5`. The canonical form written to
-//! config.toml is `Ctrl+Option+Shift+Cmd+<key>` (modifiers in that order).
+//! `ctrl+alt+KeyX`, `Cmd+Shift+F5`, `Super+F5`, on every OS. The canonical
+//! form written to config.toml is `Ctrl+Option+Shift+Cmd+<key>` on macOS
+//! and `Ctrl+Alt+Shift+Super+<key>` on Windows (modifiers in that order).
 
 use std::str::FromStr;
 
@@ -17,12 +18,31 @@ const DIGIT_PREFIX: &str = "Digit";
 /// (modifier, name in config.toml), in the order written there. How each
 /// is shown, and which combinations are reserved, is the OS module's
 /// (`platform::os::hotkey`).
-const MODIFIER_NAMES: [(Modifiers, &str); 4] = [
+type ModifierNames = [(Modifiers, &'static str); 4];
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MODIFIER_NAMES: ModifierNames = [
     (Modifiers::CONTROL, "Ctrl"),
     (Modifiers::ALT, "Option"),
     (Modifiers::SHIFT, "Shift"),
     (Modifiers::SUPER, "Cmd"),
 ];
+
+/// Windows: the names of its keys, as far as `global-hotkey` reads them
+/// (it takes `Super` but not `Win` for the Windows key). `Option` and `Cmd`
+/// still parse, so a file written with them loads.
+#[cfg(any(windows, test))]
+const WINDOWS_MODIFIER_NAMES: ModifierNames = [
+    (Modifiers::CONTROL, "Ctrl"),
+    (Modifiers::ALT, "Alt"),
+    (Modifiers::SHIFT, "Shift"),
+    (Modifiers::SUPER, "Super"),
+];
+
+#[cfg(target_os = "macos")]
+const MODIFIER_NAMES: &ModifierNames = &MACOS_MODIFIER_NAMES;
+#[cfg(windows)]
+const MODIFIER_NAMES: &ModifierNames = &WINDOWS_MODIFIER_NAMES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeyError {
@@ -105,9 +125,15 @@ impl Hotkey {
         })
     }
 
-    /// Form stored in config.toml, e.g. `Ctrl+Option+X`. Parses back to `self`.
+    /// Form stored in config.toml, e.g. `Ctrl+Option+X` (Windows:
+    /// `Ctrl+Alt+X`). Parses back to `self` on every OS.
     pub fn canonical(&self) -> String {
-        let mut parts: Vec<String> = MODIFIER_NAMES
+        self.written_with(MODIFIER_NAMES)
+    }
+
+    /// The config.toml form with `names` for the modifiers.
+    fn written_with(&self, names: &ModifierNames) -> String {
+        let mut parts: Vec<String> = names
             .iter()
             .filter(|(modifier, _)| self.shortcut.mods.contains(*modifier))
             .map(|(_, name)| (*name).to_owned())
@@ -165,6 +191,16 @@ mod tests {
         Hotkey::parse(text).expect("valid hotkey")
     }
 
+    /// The config.toml form on macOS.
+    fn mac(text: &str) -> String {
+        parsed(text).written_with(&MACOS_MODIFIER_NAMES)
+    }
+
+    /// The config.toml form on Windows.
+    fn windows(text: &str) -> String {
+        parsed(text).written_with(&WINDOWS_MODIFIER_NAMES)
+    }
+
     #[test]
     fn default_style_text_is_accepted() {
         let hotkey = parsed("Ctrl+Option+X");
@@ -187,13 +223,48 @@ mod tests {
     #[test]
     fn text_built_by_the_settings_window_is_accepted() {
         // settings.ts sends modifier names plus `KeyboardEvent.code`.
+        assert_eq!(mac("Ctrl+Option+Shift+Cmd+KeyJ"), "Ctrl+Option+Shift+Cmd+J");
+        assert_eq!(mac("Cmd+Shift+Digit1"), "Shift+Cmd+1");
+        assert_eq!(mac("Option+F5"), "Option+F5");
+        assert_eq!(mac("Ctrl+Space"), "Ctrl+Space");
+    }
+
+    #[test]
+    fn windows_writes_alt_and_super() {
         assert_eq!(
-            parsed("Ctrl+Option+Shift+Cmd+KeyJ").canonical(),
-            "Ctrl+Option+Shift+Cmd+J"
+            windows("Ctrl+Option+Shift+Cmd+KeyJ"),
+            "Ctrl+Alt+Shift+Super+J"
         );
-        assert_eq!(parsed("Cmd+Shift+Digit1").canonical(), "Shift+Cmd+1");
-        assert_eq!(parsed("Option+F5").canonical(), "Option+F5");
-        assert_eq!(parsed("Ctrl+Space").canonical(), "Ctrl+Space");
+        assert_eq!(windows("Cmd+Shift+Digit1"), "Shift+Super+1");
+        assert_eq!(windows("Option+F5"), "Alt+F5");
+        assert_eq!(windows("Ctrl+Alt+KeyX"), "Ctrl+Alt+X");
+        assert_eq!(windows("Ctrl+Space"), "Ctrl+Space");
+    }
+
+    /// Either OS's file loads on either OS: each written form parses back
+    /// to the same shortcut, and both spellings are taken.
+    #[test]
+    fn both_written_forms_parse_back_to_the_same_shortcut() {
+        for text in [
+            "Ctrl+Option+Shift+Cmd+KeyJ",
+            "Option+F5",
+            "Cmd+Tab",
+            "Ctrl+Space",
+        ] {
+            let hotkey = parsed(text);
+            assert_eq!(parsed(&mac(text)), hotkey, "{text}");
+            assert_eq!(parsed(&windows(text)), hotkey, "{text}");
+        }
+        assert_eq!(parsed("Ctrl+Alt+X"), parsed("Ctrl+Option+X"));
+        assert_eq!(parsed("Super+Shift+J"), parsed("Cmd+Shift+J"));
+    }
+
+    #[test]
+    fn the_written_form_uses_this_os_names() {
+        assert_eq!(
+            parsed("Ctrl+Option+X").canonical(),
+            parsed("Ctrl+Option+X").written_with(MODIFIER_NAMES)
+        );
     }
 
     #[test]
@@ -231,7 +302,7 @@ mod tests {
             ("Option+Backspace", "Option+Backspace"),
         ] {
             let hotkey = parsed(text);
-            assert_eq!(hotkey.canonical(), canonical, "{text}");
+            assert_eq!(mac(text), canonical, "{text}");
             assert_eq!(parsed(&hotkey.canonical()), hotkey, "{text}");
         }
     }

@@ -213,13 +213,19 @@ fn invalid_hotkey_reports_the_value_and_the_reason() {
     assert!(error.to_string().contains("Shift+X"));
 }
 
+/// Cmd+Shift+J as config.toml gets it on this OS (see `Hotkey::canonical`).
+#[cfg(target_os = "macos")]
+const WRITTEN_J: &str = "\"Shift+Cmd+J\"";
+#[cfg(windows)]
+const WRITTEN_J: &str = "\"Shift+Super+J\"";
+
 #[test]
 fn with_hotkey_changes_only_the_hotkey() {
     let original = default_text();
     let updated = with_hotkey(&original, &hotkey("Cmd+Shift+KeyJ")).expect("update");
-    assert!(updated.contains("hotkey = \"Shift+Cmd+J\""));
+    assert!(updated.contains(&format!("hotkey = {WRITTEN_J}")));
     assert_eq!(
-        updated.replace("\"Shift+Cmd+J\"", &format!("\"{DEFAULT_HOTKEY}\"")),
+        updated.replace(WRITTEN_J, &format!("\"{DEFAULT_HOTKEY}\"")),
         original
     );
     let config = parse(&updated, &paths()).expect("still valid");

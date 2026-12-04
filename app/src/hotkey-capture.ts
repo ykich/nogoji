@@ -50,8 +50,9 @@ const MODIFIER_CODES: ReadonlySet<string> = new Set([
 
 /**
  * (flag, name sent to Rust, shown on macOS, shown on Windows), in display
- * order (the same on both). The names sent are the config.toml form, which
- * Rust parses on every OS; what is shown follows `platform::os::hotkey`.
+ * order (the same on both). The names sent parse on every OS; Rust writes
+ * config.toml with its own OS's names (Windows: Alt, Super). What is shown
+ * follows `platform::os::hotkey`.
  */
 const MODIFIERS: ReadonlyArray<[keyof Omit<KeyInput, "code">, string, string, string]> = [
   ["ctrlKey", "Ctrl", "⌃", "Ctrl+"],
