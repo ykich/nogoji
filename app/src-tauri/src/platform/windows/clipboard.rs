@@ -1,0 +1,206 @@
+//! The clipboard, reached from the flow's thread. Each function opens the
+//! clipboard once, so what must be read or decided together (text and
+//! sequence number, the check and the restore) happens while nobody else
+//! can write.
+//!
+//! The change count is `GetClipboardSequenceNumber`, which moves on every
+//! change by anyone. Nothing is ever logged but format names and sizes.
+
+use std::thread::sleep;
+use std::time::Duration;
+
+use tauri::AppHandle;
+use windows::core::w;
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, GetClipboardSequenceNumber, OpenClipboard,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+};
+
+use super::clipdata::{self, ClipboardSnapshot};
+use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
+
+/// How often, and how far apart, opening the clipboard is tried while
+/// another program holds it.
+const OPEN_ATTEMPTS: u32 = 20;
+const OPEN_RETRY: Duration = Duration::from_millis(25);
+
+/// A clipboard call that did not complete.
+#[derive(Debug)]
+pub enum ClipboardCallError {
+    /// Another program kept the clipboard open.
+    Busy { attempts: u32 },
+    /// A Win32 call failed.
+    Call { what: &'static str, os_error: i32 },
+}
+
+impl ClipboardCallError {
+    /// True when another app holds the clipboard, so a later try may work.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Busy { .. })
+    }
+
+    pub(super) fn call(what: &'static str, error: &windows::core::Error) -> Self {
+        Self::Call {
+            what,
+            os_error: error.code().0,
+        }
+    }
+}
+
+impl std::fmt::Display for ClipboardCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy { attempts } => write!(
+                f,
+                "clipboard busy: another program held it for {attempts} tries"
+            ),
+            Self::Call { what, os_error } => write!(f, "{what} failed (HRESULT {os_error:#x})"),
+        }
+    }
+}
+
+/// The sequence number now. Needs no open clipboard.
+pub(super) fn sequence_number() -> ChangeCount {
+    // SAFETY: a plain query (0 when this process may not use the clipboard).
+    let number = unsafe { GetClipboardSequenceNumber() };
+    // Lossless on 64-bit Windows, the only target built; on 32-bit it would
+    // wrap the same way every time, which keeps comparisons right.
+    number as ChangeCount
+}
+
+/// A hidden message-only window that owns the clipboard while it is open
+/// (`EmptyClipboard` needs an owner for `SetClipboardData` to work). It
+/// belongs to this thread and is destroyed when the clipboard is closed.
+struct OwnerWindow(HWND);
+
+impl OwnerWindow {
+    fn new() -> Result<Self, ClipboardCallError> {
+        // SAFETY: the system "STATIC" class; no menu, instance or data.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .map(Self)
+        .map_err(|error| ClipboardCallError::call("CreateWindowExW", &error))
+    }
+}
+
+impl Drop for OwnerWindow {
+    fn drop(&mut self) {
+        // SAFETY: the window was created on this thread and is not used
+        // after this. A failure leaves only a hidden window behind.
+        let _destroyed = unsafe { DestroyWindow(self.0) };
+    }
+}
+
+/// The clipboard, open for this thread until dropped. The clipboard is
+/// closed before the owner window goes (fields drop after `drop`).
+pub(super) struct Open {
+    _owner: OwnerWindow,
+}
+
+impl Open {
+    /// Opens the clipboard, retrying while another program holds it.
+    pub(super) fn new() -> Result<Self, ClipboardCallError> {
+        let owner = OwnerWindow::new()?;
+        for attempt in 1..=OPEN_ATTEMPTS {
+            // SAFETY: the owner is a live window of this thread.
+            match unsafe { OpenClipboard(Some(owner.0)) } {
+                Ok(()) => return Ok(Self { _owner: owner }),
+                Err(error) if error.code() != ERROR_ACCESS_DENIED.to_hresult() => {
+                    return Err(ClipboardCallError::call("OpenClipboard", &error));
+                }
+                Err(_) if attempt < OPEN_ATTEMPTS => sleep(OPEN_RETRY),
+                Err(_) => {}
+            }
+        }
+        Err(ClipboardCallError::Busy {
+            attempts: OPEN_ATTEMPTS,
+        })
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        // SAFETY: this thread opened the clipboard in `new`. A failure
+        // means it is already closed.
+        let _closed = unsafe { CloseClipboard() };
+    }
+}
+
+pub fn change_count(_app: &AppHandle) -> Result<ChangeCount, ClipboardCallError> {
+    Ok(sequence_number())
+}
+
+/// Every format whose data is a block of memory, copied.
+pub fn snapshot(_app: &AppHandle) -> Result<ClipboardSnapshot, ClipboardCallError> {
+    let open = Open::new()?;
+    Ok(clipdata::take_snapshot(&open))
+}
+
+/// The text and the sequence number, read while the clipboard is open, so
+/// the text belongs to that number.
+pub fn read_text(_app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
+    let open = Open::new()?;
+    Ok(TextRead {
+        text: clipdata::read_text(&open),
+        change_count: sequence_number(),
+    })
+}
+
+/// Writes `text` with the formats that keep it out of the clipboard
+/// history, cloud sync and clipboard managers. Returns the sequence number
+/// after the clipboard is closed.
+pub fn write_transient(
+    _app: &AppHandle,
+    text: String,
+) -> Result<Result<ChangeCount, WriteFailed>, ClipboardCallError> {
+    let open = Open::new()?;
+    let written = clipdata::write_transient_text(&open, &text);
+    drop(open);
+    Ok(written
+        .map(|()| sequence_number())
+        .map_err(|error| WriteFailed {
+            error,
+            change_count: sequence_number(),
+        }))
+}
+
+/// Puts the snapshot back, unless something else wrote to the clipboard
+/// since `expected` (then the newer content wins). The check and the write
+/// happen while the clipboard is open.
+pub fn restore_if_unchanged(
+    _app: &AppHandle,
+    snapshot: ClipboardSnapshot,
+    expected: ChangeCount,
+) -> Result<RestoreReport, ClipboardCallError> {
+    let open = Open::new()?;
+    let current = sequence_number();
+    if current != expected {
+        return Ok(RestoreReport::Skipped { current, expected });
+    }
+    let restored = clipdata::restore(&open, &snapshot);
+    drop(open);
+    Ok(match restored {
+        Ok(mut restored) => {
+            restored.change_count = sequence_number();
+            RestoreReport::Restored(restored)
+        }
+        Err(error) => RestoreReport::Failed(error),
+    })
+}
