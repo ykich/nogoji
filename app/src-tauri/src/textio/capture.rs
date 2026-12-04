@@ -10,7 +10,7 @@ use super::guard::RestoreGuard;
 use super::{millis, recheck_can_drive, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::{self, CallError, ClipboardCallError, Target};
+use crate::platform::os::{self, CallError, ClipboardCallError, ClipboardSnapshot, Target};
 use crate::platform::{ChangeCount, Shortcut, TextRead};
 use crate::transform::char_count;
 
@@ -112,14 +112,7 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
     // while we waited for the keys is part of the snapshot, not mistaken for
     // the selection.
     let clipboard = Clipboard::new(app);
-    let step = Instant::now();
-    let snapshot = clipboard.snapshot().map_err(clipboard_failed)?;
-    log::line(&format!(
-        "snapshot ms={} change_count={} {}",
-        millis(step.elapsed()),
-        snapshot.change_count(),
-        snapshot.describe()
-    ));
+    let snapshot = take_snapshot(&clipboard)?;
     // Cmd+C goes to whatever is frontmost: make sure it is still the target.
     ensure_still_frontmost(app, &target, "before Cmd+C")?;
     let baseline = snapshot.change_count();
@@ -141,6 +134,38 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
         guard,
         selected_all,
     })
+}
+
+/// Takes the snapshot and checks that it can be put back whole. Nothing has
+/// been written to the clipboard yet, so stopping here leaves it untouched.
+fn take_snapshot(clipboard: &Clipboard) -> Result<ClipboardSnapshot, Outcome> {
+    let step = Instant::now();
+    let snapshot = clipboard.snapshot().map_err(clipboard_failed)?;
+    log::line(&format!(
+        "snapshot ms={} change_count={} {}",
+        millis(step.elapsed()),
+        snapshot.change_count(),
+        snapshot.describe()
+    ));
+    let lost = snapshot.lost_formats();
+    snapshot_verdict(&lost).inspect_err(|_| {
+        // Format names only, never content.
+        log::line(&format!(
+            "copy skipped: clipboard snapshot incomplete, lost={} formats={lost:?}",
+            lost.len()
+        ));
+    })?;
+    Ok(snapshot)
+}
+
+/// A snapshot that lost any format's data would put back only part of the
+/// user's clipboard: stop before Cmd+C instead.
+fn snapshot_verdict(lost_formats: &[String]) -> Result<(), Outcome> {
+    if lost_formats.is_empty() {
+        Ok(())
+    } else {
+        Err(Outcome::SnapshotIncomplete)
+    }
 }
 
 /// The selection, or with the select-all option and nothing selected, the
@@ -399,6 +424,19 @@ mod tests {
         assert_eq!(clipboard_outcome(true), Outcome::Aborted("clipboard busy"));
         // A failed call keeps today's outcome.
         assert_eq!(clipboard_outcome(false), ABORT_MAIN_THREAD);
+    }
+
+    #[test]
+    fn a_snapshot_that_lost_data_stops_the_flow_before_the_copy() {
+        assert_eq!(snapshot_verdict(&[]), Ok(()));
+        assert_eq!(
+            snapshot_verdict(&["CF_DIB".to_owned()]),
+            Err(Outcome::SnapshotIncomplete)
+        );
+        let message = super::super::SNAPSHOT_INCOMPLETE_MESSAGE;
+        assert!(message.contains("クリップボード"), "{message}");
+        assert!(message.ends_with("修正しませんでした。"), "{message}");
+        assert!(!message.contains('\n'), "{message}");
     }
 
     fn read(text: Option<&str>, change_count: ChangeCount, line_copy: bool) -> TextRead {

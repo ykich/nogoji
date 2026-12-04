@@ -62,6 +62,15 @@ impl Snapshot {
         self.change_count
     }
 
+    /// Types whose data the snapshot lost, so a restore could not put them
+    /// back. Always empty on macOS: the snapshot has no size or time limit.
+    /// A type the owner handed no data for (`<no data>`, e.g. promised data
+    /// never delivered) is not counted: there were no bytes to lose, and the
+    /// restore reports it as `types_without_data`, as before.
+    pub fn lost_formats(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// Type names and byte sizes only, never content.
     pub fn describe(&self) -> String {
         let items: Vec<String> = self

@@ -67,12 +67,33 @@ impl ClipboardSnapshot {
         self.change_count
     }
 
+    /// Formats whose data the snapshot lost (`<too big>`, `<out of time>`,
+    /// `<read failed>`), by their log names: a restore would not bring them
+    /// back. Formats left out on purpose (handle formats, OLE bookkeeping,
+    /// formats with no data: `<no data>`) are not lost; nor are the opt-out
+    /// formats, which are always kept.
+    pub fn lost_formats(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .filter(|entry| is_lost(&entry.content))
+            .map(|entry| entry.label.clone())
+            .collect()
+    }
+
     /// Format names and byte sizes only, never content. Windows has one
     /// item with many formats (none when the clipboard is empty).
     pub fn describe(&self) -> String {
         let formats: Vec<String> = self.entries.iter().map(describe_entry).collect();
         let items = usize::from(!self.entries.is_empty());
         format!("items={items} [{}]", formats.join(", "))
+    }
+}
+
+/// True when the format had data the snapshot could not keep.
+fn is_lost(content: &Content) -> bool {
+    match content {
+        Content::Bytes(_) | Content::NoData => false,
+        Content::ReadFailed | Content::TooBig | Content::OutOfTime => true,
     }
 }
 
@@ -234,6 +255,37 @@ mod tests {
             change_count: 0,
         };
         assert_eq!(empty.describe(), "items=0 []");
+    }
+
+    #[test]
+    fn only_formats_with_lost_data_make_the_snapshot_incomplete() {
+        let snapshot = ClipboardSnapshot {
+            entries: vec![
+                entry_for_test(13, "", Content::Bytes(vec![0, 0])),
+                entry_for_test(2, "", Content::NoData),
+                entry_for_test(
+                    0xC100,
+                    "CanIncludeInClipboardHistory",
+                    Content::Bytes(OPT_OUT_VALUE.to_vec()),
+                ),
+                entry_for_test(8, "", Content::TooBig),
+                entry_for_test(17, "", Content::OutOfTime),
+                entry_for_test(0xC0FF, "HTML Format", Content::ReadFailed),
+            ],
+            change_count: 7,
+        };
+        assert_eq!(
+            snapshot.lost_formats(),
+            ["CF_DIB", "CF_DIBV5", "\"HTML Format\""]
+        );
+        let complete = ClipboardSnapshot {
+            entries: vec![
+                entry_for_test(13, "", Content::Bytes(vec![0, 0])),
+                entry_for_test(2, "", Content::NoData),
+            ],
+            change_count: 7,
+        };
+        assert!(complete.lost_formats().is_empty());
     }
 
     #[test]

@@ -40,7 +40,16 @@ pub enum Outcome {
     /// a key (the focus may have moved meanwhile); that key was not sent.
     /// Told why.
     TargetRefused(crate::platform::os::TargetRefusal),
+    /// The clipboard snapshot lost some data (too big, out of time, or a
+    /// failed read), so the clipboard could not be put back whole. Stopped
+    /// before Cmd+C, with the clipboard untouched. Told why
+    /// ([`SNAPSHOT_INCOMPLETE_MESSAGE`]). Never on macOS.
+    SnapshotIncomplete,
 }
+
+/// What the window says for [`Outcome::SnapshotIncomplete`].
+pub const SNAPSHOT_INCOMPLETE_MESSAGE: &str =
+    "クリップボードの内容が大きすぎるか読み取れなかったため、元に戻せません。修正しませんでした。";
 
 /// Asks the OS again, right before a key goes to `target`, whether it may
 /// be driven: the focus can move after the first check (during the key

@@ -39,7 +39,7 @@ use crate::state::{transition, Effect, Event, Phase};
 use crate::textio::capture;
 use crate::textio::guard::RestoreGuard;
 use crate::textio::whole_field;
-use crate::textio::{millis, paste, Outcome, PasteAbort};
+use crate::textio::{millis, paste, Outcome, PasteAbort, SNAPSHOT_INCOMPLETE_MESSAGE};
 use crate::transform::char_count;
 use crate::ui_windows::{self, PROOFREAD_LABEL};
 
@@ -341,6 +341,7 @@ fn session_steps(
                 // The user asked for the whole field: say why it was not taken.
                 Outcome::WholeFieldRefused(refusal) => show_message(app, &refusal.message()),
                 Outcome::TargetRefused(refusal) => show_message(app, refusal.message()),
+                Outcome::SnapshotIncomplete => show_message(app, SNAPSHOT_INCOMPLETE_MESSAGE),
                 _ => {}
             }
             return outcome;
