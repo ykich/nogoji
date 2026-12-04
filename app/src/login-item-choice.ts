@@ -4,6 +4,14 @@
 // A failed read disables the box: without the OS state, a click could not be
 // put back correctly.
 
+import type { Os } from "./os.ts";
+
+/** The line under the checkbox: what a login does, per OS. */
+export const LOGIN_NOTES: Readonly<Record<Os, string>> = {
+  mac: "Mac にログインすると、nogoji がメニューバーに出ます。",
+  windows: "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
+};
+
 /** Mirrors `login_item::LoginItemSetting`. */
 export interface LoginItemSetting {
   /** False in dev builds: the box is disabled. */

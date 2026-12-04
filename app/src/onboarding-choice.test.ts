@@ -16,6 +16,7 @@ import {
   statusIsStale,
   CANCELLED_LINE,
   DONE_LINE,
+  LATER_NOTES,
   NO_GPU_LINE,
   RETRY_NOTE,
   RUNNING_LINE,
@@ -269,4 +270,15 @@ test("a refusal stays until the download's state changes", () => {
     assert.equal(keepsActionError("running", now), false, now);
   }
   assert.equal(keepsActionError("not-started", "running"), false);
+});
+
+test("「あとで」 says where the tray icon is on each OS", () => {
+  assert.equal(
+    LATER_NOTES.mac,
+    "あとでダウンロードするときは、メニューバーのアイコンから「モデルをダウンロード…」を選びます。",
+  );
+  assert.equal(
+    LATER_NOTES.windows,
+    "あとでダウンロードするときは、タスクバーの右下（通知領域）の nogoji のアイコンから「モデルをダウンロード…」を選びます。",
+  );
 });

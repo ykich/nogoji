@@ -47,6 +47,12 @@ test.describe("macOS", () => {
 
     await openWithFake("/settings.html", onboardingState({ replies: SETTINGS_REPLIES }));
     await expect(page.locator("#select-all-key")).toHaveText("⌘A");
+    await expect(page.locator("#login-item-what")).toHaveText("Mac にログインすると、nogoji がメニューバーに出ます。");
+
+    await openWithFake("/onboarding.html", onboardingState());
+    await expect(page.locator("#later-note")).toHaveText(
+      "あとでダウンロードするときは、メニューバーのアイコンから「モデルをダウンロード…」を選びます。",
+    );
   });
 });
 
@@ -75,6 +81,9 @@ test.describe("Windows", () => {
     await openWithFake("/settings.html", onboardingState({ replies: SETTINGS_REPLIES }));
     await expect(page.locator("#hotkey-current")).toHaveText("Ctrl+Alt+X");
     await expect(page.locator("#select-all-key")).toHaveText("Ctrl+A");
+    await expect(page.locator("#login-item-what")).toHaveText(
+      "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
+    );
 
     await page.locator("#hotkey-record").click();
     await expect(page.locator("#hotkey-guide")).toContainText("Ctrl / Alt / Win のどれかと");
@@ -93,6 +102,9 @@ test.describe("Windows", () => {
     openWithFake,
   }) => {
     const backend = await openWithFake("/onboarding.html", onboardingState());
+    await expect(page.locator("#later-note")).toHaveText(
+      "あとでダウンロードするときは、タスクバーの右下（通知領域）の nogoji のアイコンから「モデルをダウンロード…」を選びます。",
+    );
     await page.getByRole("button", { name: "ダウンロードする", exact: true }).click();
     await expect(page.locator("#bar-block")).toBeVisible();
     await page.waitForTimeout(1_500);

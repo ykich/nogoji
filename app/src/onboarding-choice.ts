@@ -73,8 +73,12 @@ export const INTRO = [
 export const SOURCES_LEAD = "ダウンロード元は次のとおりです。";
 export const NETWORK_NOTE = "nogoji がネットワークを使うのは、このダウンロードのときだけです。";
 export const NOTHING_UNTIL_PRESSED = "「ダウンロードする」を押すまで、何もダウンロードしません。";
-export const LATER_NOTE =
-  "あとでダウンロードするときは、メニューバーのアイコンから「モデルをダウンロード…」を選びます。";
+/** Where the tray icon is: the menu bar on macOS, the taskbar on Windows. */
+export const LATER_NOTES: Readonly<Record<Os, string>> = {
+  mac: "あとでダウンロードするときは、メニューバーのアイコンから「モデルをダウンロード…」を選びます。",
+  windows:
+    "あとでダウンロードするときは、タスクバーの右下（通知領域）の nogoji のアイコンから「モデルをダウンロード…」を選びます。",
+};
 
 /** The size lines of the consent part. */
 export function sizeLines(status: Status): string[] {

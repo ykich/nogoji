@@ -9,7 +9,7 @@ import { closesWindow } from "./licenses-choice";
 import {
   ACCESSIBILITY_LINES,
   INTRO,
-  LATER_NOTE,
+  LATER_NOTES,
   NETWORK_NOTE,
   NOTHING_UNTIL_PRESSED,
   SOURCES_LEAD,
@@ -134,7 +134,7 @@ function render(view: PageView): void {
   el.cancel.hidden = !view.buttons.cancel;
   el.later.hidden = !view.buttons.later;
   el.close.hidden = !view.buttons.close;
-  showText(el.laterNote, view.buttons.later ? LATER_NOTE : null);
+  showText(el.laterNote, view.buttons.later ? LATER_NOTES[OS] : null);
   el.accessibility.hidden = !view.accessibility;
   renderErrors();
 }

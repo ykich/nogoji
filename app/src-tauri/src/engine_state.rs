@@ -18,13 +18,35 @@ pub const LABEL_STOPPED: &str = "終了しています…";
 pub const LABEL_DEMO: &str = "仮の処理で動いています（モデルなし）";
 pub const LABEL_BROKEN: &str = "内部エラーが起きました（nogoji を再起動してください）";
 pub const LABEL_MISSING: &str = "モデルがまだありません";
+/// The messages that name where the tray icon is, per OS.
+struct TrayMessages {
+    missing: &'static str,
+    broken: &'static str,
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_MESSAGES: TrayMessages = TrayMessages {
+    missing: "モデルがまだありません。メニューバーのアイコン > 「モデルをダウンロード…」から入れてください。",
+    broken: "内部エラーが起きました。nogoji を再起動してください（メニューバーのアイコン > 終了 のあと、もう一度起動）。",
+};
+
+/// Windows: the icon sits in the notification area of the taskbar.
+#[cfg(any(windows, test))]
+const WINDOWS_MESSAGES: TrayMessages = TrayMessages {
+    missing: "モデルがまだありません。タスクバーの右下（通知領域）の nogoji のアイコン > 「モデルをダウンロード…」から入れてください。",
+    broken: "内部エラーが起きました。nogoji を再起動してください（タスクバーの右下の nogoji のアイコン > 終了 のあと、もう一度起動）。",
+};
+
+#[cfg(target_os = "macos")]
+const THIS_OS_MESSAGES: TrayMessages = MACOS_MESSAGES;
+#[cfg(windows)]
+const THIS_OS_MESSAGES: TrayMessages = WINDOWS_MESSAGES;
+
 /// Shown if a flow ever reaches the worker before the first-run download
 /// (the hotkey opens the first-run window instead).
-pub const MESSAGE_MISSING: &str =
-    "モデルがまだありません。メニューバーのアイコン > 「モデルをダウンロード…」から入れてください。";
+pub const MESSAGE_MISSING: &str = THIS_OS_MESSAGES.missing;
 /// Shown in the window after an internal error (and for every later press).
-pub const MESSAGE_BROKEN: &str =
-    "内部エラーが起きました。nogoji を再起動してください（メニューバーのアイコン > 終了 のあと、もう一度起動）。";
+pub const MESSAGE_BROKEN: &str = THIS_OS_MESSAGES.broken;
 
 /// Serialized for the first-run window: `{"kind": "failed", "message": "…"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -368,5 +390,27 @@ mod tests {
         assert!(message.contains("Sudachi の辞書: /m/system.dic（ありません）"));
         assert!(!message.contains("/m/zenz.gguf（ありません）"));
         assert!(message.contains("/d/config.toml"));
+    }
+
+    #[test]
+    fn the_macos_messages_name_the_menu_bar() {
+        assert_eq!(
+            MACOS_MESSAGES.missing,
+            "モデルがまだありません。メニューバーのアイコン > 「モデルをダウンロード…」から入れてください。"
+        );
+        assert_eq!(
+            MACOS_MESSAGES.broken,
+            "内部エラーが起きました。nogoji を再起動してください（メニューバーのアイコン > 終了 のあと、もう一度起動）。"
+        );
+    }
+
+    #[test]
+    fn the_windows_messages_name_the_taskbar() {
+        for message in [WINDOWS_MESSAGES.missing, WINDOWS_MESSAGES.broken] {
+            assert!(message.contains("タスクバーの右下"), "{message}");
+            assert!(!message.contains("メニューバー"), "{message}");
+        }
+        assert!(WINDOWS_MESSAGES.missing.contains("（通知領域）"));
+        assert!(WINDOWS_MESSAGES.broken.contains("再起動"));
     }
 }
