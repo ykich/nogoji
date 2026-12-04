@@ -226,8 +226,13 @@ pub mod fs {
     /// `FILE_BASIC_INFO.ChangeTime`.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ChangeStamp {
+        /// In 100 ns units, as Windows reports it: sub-second changes count.
         change_time: i64,
     }
+
+    /// 100 ns units per second and nanoseconds per 100 ns unit.
+    const TICKS_PER_SECOND: i64 = 10_000_000;
+    const NANOS_PER_TICK: i64 = 100;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct FileIdentity {
@@ -244,7 +249,9 @@ pub mod fs {
                     file_id: u128::from(inode),
                 },
                 changed: ChangeStamp {
-                    change_time: changed.0,
+                    // Rounded up, so any sub-second part stays a change.
+                    change_time: changed.0 * TICKS_PER_SECOND
+                        + (changed.1 + NANOS_PER_TICK - 1) / NANOS_PER_TICK,
                 },
             }
         }
