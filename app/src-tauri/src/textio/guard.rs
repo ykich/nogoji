@@ -33,6 +33,12 @@ impl RestoreGuard {
         self.expected_count = Some(change_count);
     }
 
+    /// The changeCount recorded by `expect`, if any: where the clipboard
+    /// stands because of this flow.
+    pub fn expected(&self) -> Option<ChangeCount> {
+        self.expected_count
+    }
+
     pub fn clipboard(&self) -> &Clipboard {
         &self.clipboard
     }

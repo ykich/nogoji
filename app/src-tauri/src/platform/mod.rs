@@ -133,6 +133,11 @@ pub struct TextRead {
     /// `None` when the clipboard holds no plain text.
     pub text: Option<String>,
     pub change_count: ChangeCount,
+    /// The app copied the whole current line because nothing was selected
+    /// (VS Code's `editor.emptySelectionClipboard`, Visual Studio, Sakura
+    /// Editor), as told by the marker it puts on the clipboard. Such a copy
+    /// is not a selection: the flow treats it as "nothing was selected".
+    pub from_empty_selection: bool,
 }
 
 /// A transient write that failed; the clipboard may already be cleared.

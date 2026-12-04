@@ -180,6 +180,7 @@ pub fn read_text(_app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
     Ok(TextRead {
         text: clipsnap::read_text(&open),
         change_count: sequence_number(),
+        from_empty_selection: false,
     })
 }
 

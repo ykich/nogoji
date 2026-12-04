@@ -6,6 +6,7 @@
 
 use tauri::AppHandle;
 
+use super::linecopy;
 use super::main_thread::{on_main, MainThreadError};
 use super::pasteboard::{self, Snapshot};
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
@@ -38,13 +39,14 @@ pub fn snapshot(app: &AppHandle) -> Result<Snapshot, ClipboardCallError> {
     on_main(app, |_| pasteboard::take_snapshot(&pasteboard::general())).map_err(ClipboardCallError)
 }
 
-/// Text and changeCount are read in the same main-thread turn, so the
-/// text belongs to that changeCount.
+/// Text, line-copy marker and changeCount are read in the same main-thread
+/// turn, so all three belong to that changeCount.
 pub fn read_text(app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
     on_main(app, |_| {
         let general = pasteboard::general();
         TextRead {
             text: pasteboard::read_string(&general),
+            from_empty_selection: linecopy::from_empty_selection(&general),
             change_count: general.changeCount(),
         }
     })

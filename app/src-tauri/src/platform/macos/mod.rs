@@ -32,6 +32,7 @@ mod focus;
 pub mod fs;
 pub mod hotkey;
 mod keys;
+mod linecopy;
 mod main_thread;
 mod pasteboard;
 pub mod shell;

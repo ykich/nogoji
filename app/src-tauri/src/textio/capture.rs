@@ -11,7 +11,7 @@ use super::{millis, recheck_can_drive, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{self, CallError, ClipboardCallError, Target};
-use crate::platform::{ChangeCount, Shortcut};
+use crate::platform::{ChangeCount, Shortcut, TextRead};
 use crate::transform::char_count;
 
 const COPY_POLL: Duration = Duration::from_millis(10);
@@ -54,6 +54,9 @@ struct Copied {
 enum CopyWait {
     /// changeCount never moved: nothing was selected.
     Unchanged,
+    /// The app copied the current line because nothing was selected (see
+    /// `TextRead::from_empty_selection`); holds the settled changeCount.
+    LineCopy(ChangeCount),
     /// The copy landed only after the timeout; holds the settled changeCount.
     Late(ChangeCount),
     Copied(Copied),
@@ -153,6 +156,9 @@ fn copy_text(
     match copy_into(config, target, guard, baseline) {
         Ok((text, count)) => Ok((text, count, false)),
         Err(Outcome::NoSelection) if config.select_all_when_empty => {
+            // After a line copy the clipboard has already moved: wait for
+            // the next copy from there, or the line would be read again.
+            let baseline = guard.expected().unwrap_or(baseline);
             whole_field::copy_whole_field(app, config, target, guard, baseline)
                 .map(|(text, count)| (text, count, true))
         }
@@ -223,21 +229,52 @@ fn selection_from(
     waited: CopyWait,
     guard: &mut RestoreGuard,
 ) -> Result<(String, ChangeCount), Outcome> {
+    let (expect, selection) = selection_verdict(waited);
+    if let Some(change_count) = expect {
+        guard.expect(change_count);
+    }
+    selection
+}
+
+/// The changeCount the guard must expect (`None`: the pasteboard never
+/// changed, so leave it completely untouched) and the selection.
+fn selection_verdict(
+    waited: CopyWait,
+) -> (Option<ChangeCount>, Result<(String, ChangeCount), Outcome>) {
     match waited {
-        // The pasteboard never changed: leave it completely untouched.
-        CopyWait::Unchanged => Err(Outcome::NoSelection),
-        CopyWait::Late(change_count) => {
-            guard.expect(change_count);
-            Err(Outcome::Aborted("copy arrived after timeout"))
-        }
-        CopyWait::Copied(copied) => {
-            guard.expect(copied.change_count);
+        CopyWait::Unchanged => (None, Err(Outcome::NoSelection)),
+        // Nothing was selected either; but the line is on the clipboard
+        // now, not the user's content, so the snapshot goes back.
+        CopyWait::LineCopy(change_count) => (Some(change_count), Err(Outcome::NoSelection)),
+        CopyWait::Late(change_count) => (
+            Some(change_count),
+            Err(Outcome::Aborted("copy arrived after timeout")),
+        ),
+        CopyWait::Copied(copied) => (
+            Some(copied.change_count),
             copied
                 .text
                 .map(|text| (text, copied.change_count))
-                .ok_or(Outcome::NonTextSelection)
-        }
+                .ok_or(Outcome::NonTextSelection),
+        ),
     }
+}
+
+/// What one read of the settled clipboard means; `None` while there is
+/// nothing to act on yet (it moved again, or holds no text so far).
+fn read_verdict(read: TextRead, settled: ChangeCount) -> Option<CopyWait> {
+    if read.change_count != settled {
+        return None;
+    }
+    if read.from_empty_selection {
+        return Some(CopyWait::LineCopy(settled));
+    }
+    read.text.map(|text| {
+        CopyWait::Copied(Copied {
+            text: Some(text),
+            change_count: settled,
+        })
+    })
 }
 
 /// The app in front, unless it is nogoji itself.
@@ -281,14 +318,9 @@ fn wait_for_copy(
         if clipboard.change_count()? != baseline {
             changed = true;
             let count = settle_change_count(clipboard)?;
-            let read = clipboard.read_text()?;
-            // Only accept text read while the pasteboard was stable.
-            if read.text.is_some() && read.change_count == count {
-                return Ok(CopyWait::Copied(log_copied(
-                    count,
-                    read.text,
-                    started.elapsed(),
-                )));
+            // Only accept a read made while the pasteboard was stable.
+            if let Some(waited) = read_verdict(clipboard.read_text()?, count) {
+                return Ok(log_wait(waited, started.elapsed()));
             }
         }
         if started.elapsed() >= timeout {
@@ -298,7 +330,11 @@ fn wait_for_copy(
     }
     if changed {
         let count = settle_change_count(clipboard)?;
-        return Ok(CopyWait::Copied(log_copied(count, None, started.elapsed())));
+        let copied = CopyWait::Copied(Copied {
+            text: None,
+            change_count: count,
+        });
+        return Ok(log_wait(copied, started.elapsed()));
     }
     wait_for_late_copy(clipboard, baseline, timeout, started)
 }
@@ -327,13 +363,24 @@ fn wait_for_late_copy(
     Ok(CopyWait::Unchanged)
 }
 
-fn log_copied(change_count: ChangeCount, text: Option<String>, waited: Duration) -> Copied {
-    let chars = text.as_deref().map(char_count);
-    log::line(&format!(
-        "copy ms={} change_count={change_count} chars={chars:?}",
-        millis(waited)
-    ));
-    Copied { text, change_count }
+/// Logs how the wait ended (counts only, never text) and passes it on.
+fn log_wait(waited: CopyWait, elapsed: Duration) -> CopyWait {
+    match &waited {
+        CopyWait::Copied(copied) => {
+            let chars = copied.text.as_deref().map(char_count);
+            log::line(&format!(
+                "copy ms={} change_count={} chars={chars:?}",
+                millis(elapsed),
+                copied.change_count
+            ));
+        }
+        CopyWait::LineCopy(change_count) => log::line(&format!(
+            "copy was a line copy (empty selection); treated as no selection ms={} change_count={change_count}",
+            millis(elapsed)
+        )),
+        CopyWait::Unchanged | CopyWait::Late(_) => {}
+    }
+    waited
 }
 
 #[cfg(test)]
@@ -352,5 +399,74 @@ mod tests {
         assert_eq!(clipboard_outcome(true), Outcome::Aborted("clipboard busy"));
         // A failed call keeps today's outcome.
         assert_eq!(clipboard_outcome(false), ABORT_MAIN_THREAD);
+    }
+
+    fn read(text: Option<&str>, change_count: ChangeCount, line_copy: bool) -> TextRead {
+        TextRead {
+            text: text.map(str::to_owned),
+            change_count,
+            from_empty_selection: line_copy,
+        }
+    }
+
+    fn verdict_of(read: TextRead, settled: ChangeCount) -> Option<String> {
+        read_verdict(read, settled).map(|waited| match waited {
+            CopyWait::Unchanged => "unchanged".to_owned(),
+            CopyWait::LineCopy(count) => format!("line {count}"),
+            CopyWait::Late(count) => format!("late {count}"),
+            CopyWait::Copied(copied) => {
+                format!("copied {} {:?}", copied.change_count, copied.text)
+            }
+        })
+    }
+
+    #[test]
+    fn a_line_copy_is_not_taken_as_a_selection() {
+        assert_eq!(
+            verdict_of(read(Some("let x = 1;\n"), 8, true), 8),
+            Some("line 8".to_owned())
+        );
+        assert_eq!(
+            verdict_of(read(Some("選んだ文"), 8, false), 8),
+            Some("copied 8 Some(\"選んだ文\")".to_owned())
+        );
+        // Read while the pasteboard was still moving: keep waiting.
+        assert_eq!(verdict_of(read(Some("x"), 9, true), 8), None);
+        assert_eq!(verdict_of(read(Some("x"), 9, false), 8), None);
+        // No text yet, and no marker: keep waiting.
+        assert_eq!(verdict_of(read(None, 8, false), 8), None);
+    }
+
+    fn outcome_of(waited: CopyWait) -> (Option<ChangeCount>, Result<ChangeCount, Outcome>) {
+        let (expect, selection) = selection_verdict(waited);
+        (expect, selection.map(|(_, count)| count))
+    }
+
+    #[test]
+    fn a_line_copy_ends_like_no_selection_but_the_snapshot_goes_back() {
+        // Same outcome as a copy that never happened, so the whole-field
+        // path (or NoSelection) follows...
+        assert_eq!(
+            outcome_of(CopyWait::Unchanged),
+            (None, Err(Outcome::NoSelection))
+        );
+        // ...but the line is on the clipboard now: the guard must restore.
+        assert_eq!(
+            outcome_of(CopyWait::LineCopy(8)),
+            (Some(8), Err(Outcome::NoSelection))
+        );
+        let copied = CopyWait::Copied(Copied {
+            text: Some("文".to_owned()),
+            change_count: 9,
+        });
+        assert_eq!(outcome_of(copied), (Some(9), Ok(9)));
+        let non_text = CopyWait::Copied(Copied {
+            text: None,
+            change_count: 9,
+        });
+        assert_eq!(
+            outcome_of(non_text),
+            (Some(9), Err(Outcome::NonTextSelection))
+        );
     }
 }
