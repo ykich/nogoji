@@ -285,9 +285,11 @@ pub mod fs {
                     file_id: u128::from(inode),
                 },
                 changed: ChangeStamp {
-                    // Rounded up, so any sub-second part stays a change.
-                    change_time: changed.0 * TICKS_PER_SECOND
-                        + (changed.1 + NANOS_PER_TICK - 1) / NANOS_PER_TICK,
+                    // Rounded up, so any sub-second part stays a change;
+                    // saturating, so no test value can overflow.
+                    change_time: changed.0.saturating_mul(TICKS_PER_SECOND).saturating_add(
+                        changed.1.saturating_add(NANOS_PER_TICK - 1) / NANOS_PER_TICK,
+                    ),
                 },
             }
         }
