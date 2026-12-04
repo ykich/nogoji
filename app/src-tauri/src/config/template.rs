@@ -64,11 +64,12 @@ const THIS_OS: &OsWords = &WINDOWS;
 /// are left out on purpose: recording is a developer option (TESTING.md),
 /// and both keys fall back to their defaults when absent.
 pub fn default_text() -> String {
-    text_for(THIS_OS)
+    text_for(THIS_OS, DEFAULT_HOTKEY)
 }
 
-/// The template with `words` for the OS.
-pub(super) fn text_for(words: &OsWords) -> String {
+/// The template with `words` for the OS and `hotkey` as the value written
+/// (the OS's default; a parameter so tests can build any OS's text).
+pub(super) fn text_for(words: &OsWords, hotkey: &str) -> String {
     let OsWords {
         hotkey_examples: [example, other_example],
         copy,
@@ -82,7 +83,7 @@ pub(super) fn text_for(words: &OsWords) -> String {
 
 # 文章を修正するショートカット。設定画面からも変更できます。
 # 書き方の例: \"{example}\"、\"{other_example}\"
-{KEY_HOTKEY} = \"{DEFAULT_HOTKEY}\"
+{KEY_HOTKEY} = \"{hotkey}\"
 
 # コピー ({copy}) を送ってから、選択した文章が届くのを待つ上限 (ミリ秒)。
 {KEY_COPY_TIMEOUT} = {DEFAULT_COPY_TIMEOUT_MS}
@@ -153,7 +154,7 @@ mod tests {
     fn every_os_text_parses_to_the_defaults() {
         let defaults = Config::defaults(&paths()).expect("defaults");
         for words in [&MACOS, &WINDOWS] {
-            let text = text_for(words);
+            let text = text_for(words, DEFAULT_HOTKEY);
             assert_eq!(parse(&text, &paths()).expect("valid"), defaults, "{text}");
             for example in words.hotkey_examples {
                 Hotkey::parse(example).expect(example);
@@ -164,9 +165,14 @@ mod tests {
     #[test]
     fn the_windows_words_name_no_mac_keys_or_folders() {
         for field in fields(&WINDOWS) {
-            for mac in ["⌘", "Option", "Cmd", "Library", "Ctrl+Alt"] {
+            for mac in ["⌘", "Option", "Cmd", "Library"] {
                 assert!(!field.contains(mac), "{field}");
             }
+        }
+        // Only the examples avoid Ctrl+Alt (AltGr on some layouts); the
+        // default written on the `hotkey` line may be anything.
+        for example in WINDOWS.hotkey_examples {
+            assert!(!example.contains("Ctrl+Alt"), "{example}");
         }
         // The default folder is the local one, not the roaming data folder,
         // and it is not offered as a value to write.
@@ -174,6 +180,18 @@ mod tests {
         assert!(lines.contains("%LOCALAPPDATA%\\nogoji\\models"), "{lines}");
         assert!(lines.contains("書かないでください"), "{lines}");
         assert!(!lines.contains("models_dir = \"~"), "{lines}");
+    }
+
+    /// The Windows default is Ctrl+Alt+X (see `platform::os::hotkey`): the
+    /// text with it is still a valid file with that hotkey, and its
+    /// examples still avoid Ctrl+Alt.
+    #[test]
+    fn the_windows_text_takes_a_ctrl_alt_default() {
+        let text = text_for(&WINDOWS, "Ctrl+Alt+X");
+        assert!(text.contains("hotkey = \"Ctrl+Alt+X\"\n"), "{text}");
+        assert_eq!(text.matches("Ctrl+Alt").count(), 1, "{text}");
+        let config = parse(&text, &paths()).expect("valid");
+        assert_eq!(config.hotkey, Hotkey::parse("Ctrl+Alt+X").expect("hotkey"));
     }
 
     /// The macOS file as it was before the template had OS words, byte for
@@ -225,7 +243,7 @@ kana_style = true
     #[test]
     fn the_macos_file_is_unchanged_byte_for_byte() {
         assert_eq!(default_text(), MACOS_TEXT);
-        assert_eq!(text_for(&MACOS), MACOS_TEXT);
+        assert_eq!(text_for(&MACOS, "Ctrl+Option+X"), MACOS_TEXT);
     }
 
     #[cfg(target_os = "macos")]
