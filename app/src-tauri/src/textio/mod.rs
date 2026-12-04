@@ -20,6 +20,9 @@ pub mod guard;
 pub mod paste;
 pub mod whole_field;
 
+use crate::log;
+use crate::platform::os::{self, Target};
+
 /// How one flow ended. Logged as `outcome=...`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -33,8 +36,20 @@ pub enum Outcome {
     PasteAborted(PasteAbort),
     /// Nothing was selected and the whole field was not taken; told why.
     WholeFieldRefused(crate::select_all::Refusal),
-    /// The OS said this app cannot be driven; nothing was copied. Told why.
+    /// The OS said this app cannot be driven, at the start or right before
+    /// a key (the focus may have moved meanwhile); that key was not sent.
+    /// Told why.
     TargetRefused(crate::platform::os::TargetRefusal),
+}
+
+/// Asks the OS again, right before a key goes to `target`, whether it may
+/// be driven: the focus can move after the first check (during the key
+/// wait, or while the window is open). Logs a refusal with `stage`, never
+/// text; logs nothing when allowed.
+pub(crate) fn recheck_can_drive(target: &Target, stage: &str) -> Result<(), Outcome> {
+    os::can_drive(target)
+        .inspect_err(|refusal| log::line(&format!("can_drive refused {stage}: {refusal:?}")))
+        .map_err(Outcome::TargetRefused)
 }
 
 /// Why a confirmed paste was dropped. Each has a short Japanese message for

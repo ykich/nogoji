@@ -8,7 +8,8 @@ use tauri::{AppHandle, Manager};
 
 use super::record::{record_and_paste, RecordContext};
 use super::{
-    apply, close, controller, set_view, show_notice, undo_select_all, Recording, SessionMsg, View,
+    apply, close, controller, set_view, show_message, show_notice, undo_select_all, Recording,
+    SessionMsg, View,
 };
 use crate::config::Config;
 use crate::diffview::{self, DiffView};
@@ -275,8 +276,9 @@ fn unchanged(
     }
 }
 
-/// Enter: paste, and if the paste was dropped, say why. `guard` is dropped
-/// inside `apply`, so the clipboard is back before the notice is shown.
+/// Enter: paste, and if the paste was dropped (or the OS refused the
+/// target right before Cmd+V), say why. `guard` is dropped inside `apply`,
+/// so the clipboard is back before the notice is shown.
 pub(super) fn apply_and_report(
     app: &AppHandle,
     config: &Config,
@@ -286,9 +288,16 @@ pub(super) fn apply_and_report(
     guard: RestoreGuard,
 ) -> Outcome {
     let outcome = apply(app, config, target, output, count_after_copy, guard);
-    if let Outcome::PasteAborted(abort) = outcome {
-        undo_select_all(app, target);
-        show_notice(app, abort);
+    match outcome {
+        Outcome::PasteAborted(abort) => {
+            undo_select_all(app, target);
+            show_notice(app, abort);
+        }
+        Outcome::TargetRefused(refusal) => {
+            undo_select_all(app, target);
+            show_message(app, refusal.message());
+        }
+        _ => {}
     }
     outcome
 }

@@ -6,7 +6,7 @@ use std::time::Instant;
 use tauri::AppHandle;
 
 use super::guard::RestoreGuard;
-use super::{millis, Outcome, PasteAbort};
+use super::{millis, recheck_can_drive, Outcome, PasteAbort};
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{self, Target};
@@ -68,6 +68,11 @@ pub fn paste(
     };
     guard.expect(written_count);
     if let Err(outcome) = ensure_frontmost(app, target, "before Cmd+V") {
+        return outcome;
+    }
+    // The focus may have moved while the window was open (e.g. to a
+    // password field). The guard is armed: dropping it restores.
+    if let Err(outcome) = recheck_can_drive(target, "before Cmd+V") {
         return outcome;
     }
     if let Err(error) = os::send(Shortcut::Paste) {

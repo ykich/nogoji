@@ -7,7 +7,7 @@ use tauri::AppHandle;
 
 use super::clipboard::Clipboard;
 use super::guard::RestoreGuard;
-use super::{millis, whole_field, Outcome};
+use super::{millis, recheck_can_drive, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{self, CallError, ClipboardCallError, Target};
@@ -150,7 +150,7 @@ fn copy_text(
     guard: &mut RestoreGuard,
     baseline: ChangeCount,
 ) -> Result<(String, ChangeCount, bool), Outcome> {
-    match copy_into(config, guard, baseline) {
+    match copy_into(config, target, guard, baseline) {
         Ok((text, count)) => Ok((text, count, false)),
         Err(Outcome::NoSelection) if config.select_all_when_empty => {
             whole_field::copy_whole_field(app, config, target, guard, baseline)
@@ -165,9 +165,12 @@ fn copy_text(
 /// whenever the pasteboard is known (or likely) to have changed.
 pub(super) fn copy_into(
     config: &Config,
+    target: &Target,
     guard: &mut RestoreGuard,
     baseline: ChangeCount,
 ) -> Result<(String, ChangeCount), Outcome> {
+    // The guard is not armed yet: a refusal here leaves the clipboard as is.
+    recheck_can_drive(target, "before Cmd+C")?;
     if let Err(error) = os::send(Shortcut::Copy) {
         log::line(&format!("copy skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+C"));

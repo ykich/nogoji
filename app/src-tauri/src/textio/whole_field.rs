@@ -14,7 +14,7 @@ use tauri::AppHandle;
 
 use super::capture::{copy_into, ensure_still_frontmost};
 use super::guard::RestoreGuard;
-use super::Outcome;
+use super::{recheck_can_drive, Outcome};
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{self, Target};
@@ -49,6 +49,7 @@ pub fn copy_whole_field(
         EmptyAction::NoSelection => return Err(Outcome::NoSelection),
     }
     ensure_still_frontmost(app, target, "before Cmd+A")?;
+    recheck_can_drive(target, "before Cmd+A")?;
     if let Err(error) = os::send(Shortcut::SelectAll) {
         log::line(&format!("select-all skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+A"));
@@ -56,7 +57,7 @@ pub fn copy_whole_field(
     sleep(SELECT_ALL_SETTLE);
     // Cmd+C goes to whatever is frontmost: still the field we selected?
     ensure_still_frontmost(app, target, "before Cmd+C after Cmd+A")?;
-    let copied = copy_into(config, guard, baseline).and_then(|(text, count)| {
+    let copied = copy_into(config, target, guard, baseline).and_then(|(text, count)| {
         select_all::check_length(char_count(&text))
             .map(|()| (text, count))
             .map_err(Outcome::WholeFieldRefused)
@@ -78,10 +79,13 @@ pub fn copy_whole_field(
 }
 
 /// Undoes the whole-field selection with →, so the next keystroke cannot
-/// replace the whole text. Only if the target is still frontmost: the key
-/// must not land in another app.
+/// replace the whole text. Only if the target is still frontmost and may
+/// still be driven: the key must not land in another app or field.
 pub fn deselect(app: &AppHandle, target: &Target) {
     if ensure_still_frontmost(app, target, "before → (deselect)").is_err() {
+        return;
+    }
+    if recheck_can_drive(target, "before → (deselect)").is_err() {
         return;
     }
     match os::send(Shortcut::Collapse) {
