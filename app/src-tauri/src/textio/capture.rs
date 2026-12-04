@@ -11,7 +11,7 @@ use super::{millis, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{self, CallError, Target};
-use crate::platform::Shortcut;
+use crate::platform::{ChangeCount, Shortcut};
 use crate::transform::char_count;
 
 const COPY_POLL: Duration = Duration::from_millis(10);
@@ -37,7 +37,7 @@ pub struct Captured {
     pub target: Target,
     pub text: String,
     /// changeCount right after the copy settled.
-    pub change_count: isize,
+    pub change_count: ChangeCount,
     /// Restores the original clipboard when dropped.
     pub guard: RestoreGuard,
     /// nogoji selected the whole field (Cmd+A); undo it if nothing is pasted.
@@ -47,20 +47,23 @@ pub struct Captured {
 struct Copied {
     /// `None` when the pasteboard changed but holds no plain text.
     text: Option<String>,
-    change_count: isize,
+    change_count: ChangeCount,
 }
 
 enum CopyWait {
     /// changeCount never moved: nothing was selected.
     Unchanged,
     /// The copy landed only after the timeout; holds the settled changeCount.
-    Late(isize),
+    Late(ChangeCount),
     Copied(Copied),
 }
 
 /// What the guard should expect after the copy wait failed half-way: the
 /// pasteboard moved, so restore it (`Some`); or it did not, so leave it.
-fn expectation_after_failed_wait(baseline: isize, current: isize) -> Option<isize> {
+fn expectation_after_failed_wait(
+    baseline: ChangeCount,
+    current: ChangeCount,
+) -> Option<ChangeCount> {
     (current != baseline).then_some(current)
 }
 
@@ -125,8 +128,8 @@ fn copy_text(
     config: &Config,
     target: &Target,
     guard: &mut RestoreGuard,
-    baseline: isize,
-) -> Result<(String, isize, bool), Outcome> {
+    baseline: ChangeCount,
+) -> Result<(String, ChangeCount, bool), Outcome> {
     match copy_into(config, guard, baseline) {
         Ok((text, count)) => Ok((text, count, false)),
         Err(Outcome::NoSelection) if config.select_all_when_empty => {
@@ -143,8 +146,8 @@ fn copy_text(
 pub(super) fn copy_into(
     config: &Config,
     guard: &mut RestoreGuard,
-    baseline: isize,
-) -> Result<(String, isize), Outcome> {
+    baseline: ChangeCount,
+) -> Result<(String, ChangeCount), Outcome> {
     if let Err(error) = os::send(Shortcut::Copy) {
         log::line(&format!("copy skipped: {error}"));
         return Err(Outcome::Aborted("could not post Cmd+C"));
@@ -161,7 +164,7 @@ pub(super) fn copy_into(
 
 /// The wait failed half-way (main thread did not answer). If the pasteboard
 /// moved meanwhile, arm the guard so the drop puts the original back.
-fn arm_after_failed_wait(guard: &mut RestoreGuard, baseline: isize) {
+fn arm_after_failed_wait(guard: &mut RestoreGuard, baseline: ChangeCount) {
     match guard.clipboard().change_count() {
         Ok(current) => {
             if let Some(expected) = expectation_after_failed_wait(baseline, current) {
@@ -193,7 +196,10 @@ pub(super) fn ensure_still_frontmost(
 
 /// Arms the guard as soon as the pasteboard is known to have changed.
 /// Returning `Err` drops the guard in `capture`, which restores the clipboard.
-fn selection_from(waited: CopyWait, guard: &mut RestoreGuard) -> Result<(String, isize), Outcome> {
+fn selection_from(
+    waited: CopyWait,
+    guard: &mut RestoreGuard,
+) -> Result<(String, ChangeCount), Outcome> {
     match waited {
         // The pasteboard never changed: leave it completely untouched.
         CopyWait::Unchanged => Err(Outcome::NoSelection),
@@ -225,7 +231,7 @@ pub fn frontmost_target(app: &AppHandle) -> Result<Target, Outcome> {
 }
 
 /// Waits until changeCount has stopped moving and returns it.
-fn settle_change_count(clipboard: &Clipboard) -> Result<isize, CallError> {
+fn settle_change_count(clipboard: &Clipboard) -> Result<ChangeCount, CallError> {
     let mut count = clipboard.change_count()?;
     for _ in 0..COPY_SETTLE_MAX_ROUNDS {
         sleep(COPY_SETTLE);
@@ -243,7 +249,7 @@ fn settle_change_count(clipboard: &Clipboard) -> Result<isize, CallError> {
 /// in the clipboard unnoticed.
 fn wait_for_copy(
     clipboard: &Clipboard,
-    baseline: isize,
+    baseline: ChangeCount,
     timeout: Duration,
 ) -> Result<CopyWait, CallError> {
     let started = Instant::now();
@@ -276,7 +282,7 @@ fn wait_for_copy(
 
 fn wait_for_late_copy(
     clipboard: &Clipboard,
-    baseline: isize,
+    baseline: ChangeCount,
     timeout: Duration,
     started: Instant,
 ) -> Result<CopyWait, CallError> {
@@ -298,7 +304,7 @@ fn wait_for_late_copy(
     Ok(CopyWait::Unchanged)
 }
 
-fn log_copied(change_count: isize, text: Option<String>, waited: Duration) -> Copied {
+fn log_copied(change_count: ChangeCount, text: Option<String>, waited: Duration) -> Copied {
     let chars = text.as_deref().map(char_count);
     log::line(&format!(
         "copy ms={} change_count={change_count} chars={chars:?}",

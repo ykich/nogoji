@@ -18,7 +18,7 @@ use super::Outcome;
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{self, Target};
-use crate::platform::Shortcut;
+use crate::platform::{ChangeCount, Shortcut};
 use crate::select_all::{self, EmptyAction, Refusal};
 use crate::transform::char_count;
 
@@ -33,8 +33,8 @@ pub fn copy_whole_field(
     config: &Config,
     target: &Target,
     guard: &mut RestoreGuard,
-    baseline: isize,
-) -> Result<(String, isize), Outcome> {
+    baseline: ChangeCount,
+) -> Result<(String, ChangeCount), Outcome> {
     let focus = os::focused_element(target);
     let kind = select_all::classify_focus(&focus);
     // The role names a kind of element (e.g. AXTextArea), never its text.

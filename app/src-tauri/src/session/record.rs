@@ -23,6 +23,7 @@ use crate::feedback::{
 use crate::fsutil;
 use crate::log;
 use crate::platform::os::Target;
+use crate::platform::ChangeCount;
 use crate::textio::clipboard::Clipboard;
 use crate::textio::guard::RestoreGuard;
 use crate::textio::{Outcome, PasteAbort};
@@ -56,7 +57,7 @@ pub(super) fn record_and_paste(
     context: &RecordContext<'_>,
     gold: &str,
     recording: Recording,
-    copied: Option<(isize, RestoreGuard)>,
+    copied: Option<(ChangeCount, RestoreGuard)>,
 ) -> Outcome {
     // The editor gives `\n`; record and paste with the copied text's breaks.
     let gold = feedback::match_newlines(gold, context.source);
@@ -86,7 +87,7 @@ pub(super) fn record_and_paste(
     outcome
 }
 
-fn fresh_guard(app: &AppHandle) -> Result<(isize, RestoreGuard), PasteAbort> {
+fn fresh_guard(app: &AppHandle) -> Result<(ChangeCount, RestoreGuard), PasteAbort> {
     let clipboard = Clipboard::new(app);
     match clipboard.snapshot() {
         Ok(snapshot) => Ok((

@@ -16,6 +16,7 @@ use crate::engine::{Engine, Job, JobError, JobEvent, Proofread};
 use crate::engine_state::{EngineStatus, MESSAGE_STOPPED};
 use crate::log;
 use crate::platform::os::Target;
+use crate::platform::ChangeCount;
 use crate::state::{Effect, Event};
 use crate::textio::capture::Captured;
 use crate::textio::guard::RestoreGuard;
@@ -167,7 +168,7 @@ struct Pending {
     target: Target,
     original: String,
     proofread: Proofread,
-    count_after_copy: isize,
+    count_after_copy: ChangeCount,
     guard: RestoreGuard,
 }
 
@@ -232,7 +233,7 @@ fn show_result(
     target: &Target,
     context: &RecordContext<'_>,
     diff: DiffView,
-    copied: (isize, RestoreGuard),
+    copied: (ChangeCount, RestoreGuard),
     receiver: &Receiver<SessionMsg>,
 ) -> Outcome {
     let output = context.proofread.text.clone();
@@ -281,7 +282,7 @@ pub(super) fn apply_and_report(
     config: &Config,
     target: &Target,
     output: &str,
-    count_after_copy: isize,
+    count_after_copy: ChangeCount,
     guard: RestoreGuard,
 ) -> Outcome {
     let outcome = apply(app, config, target, output, count_after_copy, guard);

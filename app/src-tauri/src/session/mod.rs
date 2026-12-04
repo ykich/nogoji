@@ -32,6 +32,7 @@ use crate::log;
 use crate::notices;
 use crate::onboarding;
 use crate::platform::os::{self, Target};
+use crate::platform::ChangeCount;
 use crate::quit::{self, QuitState};
 use crate::select_all;
 use crate::state::{transition, Effect, Event, Phase};
@@ -453,7 +454,7 @@ fn apply(
     config: &Config,
     target: &Target,
     output: &str,
-    count_after_copy: isize,
+    count_after_copy: ChangeCount,
     mut guard: RestoreGuard,
 ) -> Outcome {
     if !leave_window(app, target) {
