@@ -100,6 +100,7 @@ const _: () = {
     plain_data::<os::TargetRefusal>();
     plain_data::<os::ClipboardSnapshot>();
     plain_data::<os::ClipboardWriteError>();
+    plain_data::<os::ClipboardCallError>();
     plain_data::<os::CallError>();
     plain_data::<crate::select_all::FocusInfo>();
     plain_data::<Refocused>();

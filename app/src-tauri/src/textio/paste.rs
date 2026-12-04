@@ -63,7 +63,7 @@ pub fn paste(
             // Unknown whether the write happened. The guard keeps its old
             // expectation: if the count moved, the restore is skipped.
             log::line(&format!("paste skipped: {error}"));
-            return ABORT_MAIN_THREAD;
+            return Outcome::PasteAborted(PasteAbort::clipboard_failed(error.is_busy()));
         }
     };
     guard.expect(written_count);

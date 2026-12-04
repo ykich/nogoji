@@ -10,7 +10,7 @@ use super::guard::RestoreGuard;
 use super::{millis, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::{self, CallError, Target};
+use crate::platform::os::{self, CallError, ClipboardCallError, Target};
 use crate::platform::{ChangeCount, Shortcut};
 use crate::transform::char_count;
 
@@ -30,6 +30,7 @@ pub fn copy_wait_limit(copy_timeout: Duration) -> Duration {
 }
 
 const ABORT_MAIN_THREAD: Outcome = Outcome::Aborted("main thread unavailable");
+const ABORT_CLIPBOARD_BUSY: Outcome = Outcome::Aborted("clipboard busy");
 
 /// The selected text, plus what is needed to paste back and clean up.
 pub struct Captured {
@@ -68,8 +69,27 @@ fn expectation_after_failed_wait(
 }
 
 pub(super) fn main_thread_failed(error: CallError) -> Outcome {
-    log::line(&format!("flow aborted: {error}"));
+    log_flow_aborted(&error);
     ABORT_MAIN_THREAD
+}
+
+/// A clipboard call did not complete: another app held the clipboard
+/// (`busy`), or the call itself failed.
+fn clipboard_outcome(busy: bool) -> Outcome {
+    if busy {
+        ABORT_CLIPBOARD_BUSY
+    } else {
+        ABORT_MAIN_THREAD
+    }
+}
+
+pub(super) fn clipboard_failed(error: ClipboardCallError) -> Outcome {
+    log_flow_aborted(&error);
+    clipboard_outcome(error.is_busy())
+}
+
+fn log_flow_aborted(error: &dyn std::fmt::Display) {
+    log::line(&format!("flow aborted: {error}"));
 }
 
 /// Runs the capture half of the flow. `Err` carries the outcome when there
@@ -90,7 +110,7 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
     // the selection.
     let clipboard = Clipboard::new(app);
     let step = Instant::now();
-    let snapshot = clipboard.snapshot().map_err(main_thread_failed)?;
+    let snapshot = clipboard.snapshot().map_err(clipboard_failed)?;
     log::line(&format!(
         "snapshot ms={} change_count={} {}",
         millis(step.elapsed()),
@@ -156,7 +176,7 @@ pub(super) fn copy_into(
         Ok(waited) => waited,
         Err(error) => {
             arm_after_failed_wait(guard, baseline);
-            return Err(main_thread_failed(error));
+            return Err(clipboard_failed(error));
         }
     };
     selection_from(waited, guard)
@@ -231,7 +251,7 @@ pub fn frontmost_target(app: &AppHandle) -> Result<Target, Outcome> {
 }
 
 /// Waits until changeCount has stopped moving and returns it.
-fn settle_change_count(clipboard: &Clipboard) -> Result<ChangeCount, CallError> {
+fn settle_change_count(clipboard: &Clipboard) -> Result<ChangeCount, ClipboardCallError> {
     let mut count = clipboard.change_count()?;
     for _ in 0..COPY_SETTLE_MAX_ROUNDS {
         sleep(COPY_SETTLE);
@@ -251,7 +271,7 @@ fn wait_for_copy(
     clipboard: &Clipboard,
     baseline: ChangeCount,
     timeout: Duration,
-) -> Result<CopyWait, CallError> {
+) -> Result<CopyWait, ClipboardCallError> {
     let started = Instant::now();
     let mut changed = false;
     loop {
@@ -285,7 +305,7 @@ fn wait_for_late_copy(
     baseline: ChangeCount,
     timeout: Duration,
     started: Instant,
-) -> Result<CopyWait, CallError> {
+) -> Result<CopyWait, ClipboardCallError> {
     sleep(COPY_LATE_GRACE);
     if clipboard.change_count()? != baseline {
         let count = settle_change_count(clipboard)?;
@@ -322,5 +342,12 @@ mod tests {
         assert_eq!(expectation_after_failed_wait(7, 7), None);
         assert_eq!(expectation_after_failed_wait(7, 8), Some(8));
         assert_eq!(expectation_after_failed_wait(7, 12), Some(12));
+    }
+
+    #[test]
+    fn a_busy_clipboard_is_told_apart_from_a_failed_call() {
+        assert_eq!(clipboard_outcome(true), Outcome::Aborted("clipboard busy"));
+        // A failed call keeps today's outcome.
+        assert_eq!(clipboard_outcome(false), ABORT_MAIN_THREAD);
     }
 }

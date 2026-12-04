@@ -96,7 +96,7 @@ fn fresh_guard(app: &AppHandle) -> Result<(ChangeCount, RestoreGuard), PasteAbor
         )),
         Err(error) => {
             log::line(&format!("paste skipped: {error}"));
-            Err(PasteAbort::MainThread)
+            Err(PasteAbort::clipboard_failed(error.is_busy()))
         }
     }
 }

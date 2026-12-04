@@ -48,11 +48,13 @@ pub enum PasteAbort {
     WriteFailed,
     KeyPostFailed,
     MainThread,
+    /// Another app held the clipboard (never on macOS).
+    ClipboardBusy,
 }
 
 impl PasteAbort {
     #[cfg(test)]
-    pub const ALL: [PasteAbort; 7] = [
+    pub const ALL: [PasteAbort; 8] = [
         Self::FocusNotReturned,
         Self::KeysHeld,
         Self::ClipboardChanged,
@@ -60,6 +62,7 @@ impl PasteAbort {
         Self::WriteFailed,
         Self::KeyPostFailed,
         Self::MainThread,
+        Self::ClipboardBusy,
     ];
 
     pub fn message(self) -> &'static str {
@@ -75,6 +78,19 @@ impl PasteAbort {
             Self::WriteFailed => "クリップボードに書き込めなかったため、貼り付けを中止しました。",
             Self::KeyPostFailed => "貼り付けのキー操作を送れなかったため、貼り付けを中止しました。",
             Self::MainThread => "内部の処理が応答しなかったため、貼り付けを中止しました。",
+            Self::ClipboardBusy => {
+                "ほかのアプリがクリップボードを使っていたため、貼り付けを中止しました。"
+            }
+        }
+    }
+
+    /// Why a paste stops when a clipboard call did not complete: another
+    /// app held the clipboard (`busy`), or the call itself failed.
+    pub fn clipboard_failed(busy: bool) -> Self {
+        if busy {
+            Self::ClipboardBusy
+        } else {
+            Self::MainThread
         }
     }
 }
@@ -100,5 +116,15 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), messages.len());
+    }
+
+    #[test]
+    fn a_busy_clipboard_is_told_apart_from_a_failed_call_before_paste() {
+        assert_eq!(
+            PasteAbort::clipboard_failed(true),
+            PasteAbort::ClipboardBusy
+        );
+        assert_eq!(PasteAbort::clipboard_failed(false), PasteAbort::MainThread);
+        assert!(PasteAbort::ALL.contains(&PasteAbort::ClipboardBusy));
     }
 }

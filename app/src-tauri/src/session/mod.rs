@@ -467,7 +467,7 @@ fn apply(
         Ok(_) => return Outcome::PasteAborted(PasteAbort::ClipboardChanged),
         Err(error) => {
             log::line(&format!("paste skipped: {error}"));
-            return Outcome::PasteAborted(PasteAbort::MainThread);
+            return Outcome::PasteAborted(PasteAbort::clipboard_failed(error.is_busy()));
         }
     }
     // The Enter key that confirmed may still be down.

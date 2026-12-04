@@ -8,7 +8,7 @@ use tauri::AppHandle;
 
 use super::millis;
 use crate::log;
-use crate::platform::os::{clipboard, CallError, ClipboardSnapshot};
+use crate::platform::os::{clipboard, ClipboardCallError, ClipboardSnapshot};
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
 
 #[derive(Clone)]
@@ -21,16 +21,16 @@ impl Clipboard {
         Self { app: app.clone() }
     }
 
-    pub fn change_count(&self) -> Result<ChangeCount, CallError> {
+    pub fn change_count(&self) -> Result<ChangeCount, ClipboardCallError> {
         clipboard::change_count(&self.app)
     }
 
-    pub fn snapshot(&self) -> Result<ClipboardSnapshot, CallError> {
+    pub fn snapshot(&self) -> Result<ClipboardSnapshot, ClipboardCallError> {
         clipboard::snapshot(&self.app)
     }
 
     /// The text belongs to the change count read with it.
-    pub fn read_text(&self) -> Result<TextRead, CallError> {
+    pub fn read_text(&self) -> Result<TextRead, ClipboardCallError> {
         clipboard::read_text(&self.app)
     }
 
@@ -39,7 +39,7 @@ impl Clipboard {
     pub fn write_transient(
         &self,
         text: String,
-    ) -> Result<Result<ChangeCount, WriteFailed>, CallError> {
+    ) -> Result<Result<ChangeCount, WriteFailed>, ClipboardCallError> {
         clipboard::write_transient(&self.app, text)
     }
 
@@ -49,7 +49,7 @@ impl Clipboard {
         &self,
         snapshot: ClipboardSnapshot,
         expected: ChangeCount,
-    ) -> Result<RestoreReport, CallError> {
+    ) -> Result<RestoreReport, ClipboardCallError> {
         clipboard::restore_if_unchanged(&self.app, snapshot, expected)
     }
 

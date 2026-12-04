@@ -36,6 +36,7 @@ mod window;
 pub use apps::{
     can_drive, frontmost, input_permitted, return_focus, Target, TargetRefusal, REFOCUS_TIMEOUT,
 };
+pub use clipboard::ClipboardCallError;
 pub use focus::{focused_element, loggable_role};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use main_thread::MainThreadError as CallError;
