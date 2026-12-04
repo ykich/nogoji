@@ -16,7 +16,6 @@
 
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -26,7 +25,7 @@ use super::edit::{self, EditError, WordList};
 use super::{max_file_len, Stamp};
 use crate::fsutil::{self, WriteError};
 use crate::platform::os::fs as os_fs;
-use crate::platform::LinkMode;
+use crate::platform::{LinkMode, OpenFlags};
 
 /// One add or remove at a time (read, change and write as one step).
 static EDIT_LOCK: Mutex<()> = Mutex::new(());
@@ -59,16 +58,26 @@ fn target(path: &Path) -> Result<Target, EditError> {
 fn read_current(path: &Path, follow: bool) -> Result<Option<(Vec<u8>, Stamp)>, EditError> {
     // O_NONBLOCK / O_NOCTTY as in the reader: a FIFO or a terminal at the
     // path neither blocks the open nor becomes the controlling terminal.
-    let mut flags = libc::O_NONBLOCK | libc::O_NOCTTY;
-    if !follow {
-        flags |= libc::O_NOFOLLOW;
-    }
-    let file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+    let flags = OpenFlags {
+        private: false,
+        no_follow: !follow,
+        no_block: true,
+        no_ctty: true,
+    };
+    let refused_or_read = |error: &std::io::Error| {
+        if os_fs::is_symlink_refusal(error) {
+            EditError::Symlink
+        } else {
+            EditError::Read
+        }
+    };
+    let file = match os_fs::apply_open_flags(OpenOptions::new().read(true), flags).open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(EditError::Symlink),
-        Err(_) => return Err(EditError::Read),
+        Err(error) => return Err(refused_or_read(&error)),
     };
+    // macOS: no call (O_NOFOLLOW already refused a symlink).
+    os_fs::check_opened(&file, flags).map_err(|error| refused_or_read(&error))?;
     let metadata = file.metadata().map_err(|_| EditError::Read)?;
     if !metadata.is_file() {
         return Err(EditError::NotFile);

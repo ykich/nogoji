@@ -1,4 +1,5 @@
-//! File-system calls whose meaning depends on the OS: which file a name
+//! File-system calls whose meaning depends on the OS: owner-only files and
+//! folders, opens that refuse a symlink or never block, which file a name
 //! points at, whether a folder is the user's own, free space, and making a
 //! rename durable. The decisions (what to refuse, what to log) stay in the
 //! callers; this module only answers.
@@ -8,13 +9,20 @@
 //! caller already has makes none.
 
 use std::ffi::CString;
-use std::fs::{File, Metadata};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-use crate::platform::LinkMode;
+use crate::platform::{LinkMode, OpenFlags};
+
+/// Mode of a folder only its owner may use.
+pub const PRIVATE_DIR_MODE: u32 = 0o700;
+/// Mode of a file only its owner may read and write.
+pub const PRIVATE_FILE_MODE: u32 = 0o600;
+/// rwx for user, group and others (no setuid / sticky bits).
+const PERMISSION_BITS: u32 = 0o777;
 
 /// Write permission for group or others.
 const GROUP_OTHER_WRITE: u32 = 0o022;
@@ -122,4 +130,95 @@ pub fn free_space(path: &Path) -> std::io::Result<u64> {
 /// it.
 pub fn sync_dir(folder: &Path) -> std::io::Result<()> {
     File::open(folder).and_then(|folder| folder.sync_all())
+}
+
+/// Creates `path` (and missing parents) with mode `0700` for the new
+/// directories. An existing directory keeps its mode.
+pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIR_MODE)
+        .create(path)
+}
+
+/// Narrows an existing folder to its owner (`0700`). The caller has made
+/// sure it is not a symlink.
+pub fn restrict_dir(path: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(path, Permissions::from_mode(PRIVATE_DIR_MODE))
+}
+
+/// Sets what `flags` ask for on `options`, in one go. macOS: mode `0600`
+/// when `private`, then `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY` as asked,
+/// set with a single `custom_flags` (a second call would replace, not add).
+pub fn apply_open_flags(options: &mut OpenOptions, flags: OpenFlags) -> &mut OpenOptions {
+    if flags.private {
+        options.mode(PRIVATE_FILE_MODE);
+    }
+    let mut bits = 0;
+    if flags.no_follow {
+        bits |= libc::O_NOFOLLOW;
+    }
+    if flags.no_block {
+        bits |= libc::O_NONBLOCK;
+    }
+    if flags.no_ctty {
+        bits |= libc::O_NOCTTY;
+    }
+    options.custom_flags(bits)
+}
+
+/// Checks a file just opened with `flags`, for what the open itself could
+/// not refuse. macOS: nothing to check (`O_NOFOLLOW` already refused a
+/// symlink); no system call.
+pub fn check_opened(_file: &File, _flags: OpenFlags) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// True when an open with [`OpenFlags::no_follow`] failed because the path
+/// is a symlink. macOS: `ELOOP`.
+pub fn is_symlink_refusal(error: &std::io::Error) -> bool {
+    error.raw_os_error() == Some(libc::ELOOP)
+}
+
+/// A file's permissions were narrowed to its owner; shown after its path in
+/// the log.
+pub struct Tightened {
+    from: u32,
+}
+
+impl std::fmt::Display for Tightened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "was mode {:o}; tightened to {PRIVATE_FILE_MODE:o}",
+            self.from
+        )
+    }
+}
+
+/// Narrows an open file to its owner if anyone else may use it (for
+/// example a file someone made by hand). `metadata` is the file's, read by
+/// the caller. macOS: a mode wider than `0600` is set to `0600`.
+pub fn tighten_file(file: &File, metadata: &Metadata) -> std::io::Result<Option<Tightened>> {
+    let mode = metadata.permissions().mode() & PERMISSION_BITS;
+    if mode & !PRIVATE_FILE_MODE == 0 {
+        return Ok(None);
+    }
+    file.set_permissions(Permissions::from_mode(PRIVATE_FILE_MODE))?;
+    Ok(Some(Tightened { from: mode }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The log line stays `<path> was mode 644; tightened to 600`, as it was
+    /// when fsutil wrote it.
+    #[test]
+    fn a_tightened_file_is_described_in_octal() {
+        assert_eq!(
+            Tightened { from: 0o644 }.to_string(),
+            "was mode 644; tightened to 600"
+        );
+    }
 }

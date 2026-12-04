@@ -16,7 +16,6 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -28,10 +27,9 @@ use super::plan::{found, Found};
 use super::progress::JobControl;
 use super::redirect;
 use super::transport::Transport;
-use crate::fsutil::PRIVATE_FILE_MODE;
 use crate::log;
 use crate::platform::os::fs as os_fs;
-use crate::platform::LinkMode;
+use crate::platform::{LinkMode, OpenFlags};
 
 const PART_SUFFIX: &str = ".part";
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -142,6 +140,14 @@ pub(super) fn save_verified(
     result
 }
 
+/// The `.part` file: new, for its owner only.
+const PART_FLAGS: OpenFlags = OpenFlags {
+    private: true,
+    no_follow: false,
+    no_block: false,
+    no_ctty: false,
+};
+
 fn write_part(
     reader: impl Read,
     expected: Expected,
@@ -150,13 +156,12 @@ fn write_part(
     read_error: &dyn Fn(std::io::Error) -> DownloadError,
 ) -> Result<File, DownloadError> {
     // create_new: a file or link planted after the removal above is refused.
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .mode(PRIVATE_FILE_MODE)
-        .open(part)
-        .map_err(DownloadError::of_write(IoOp::Create))?;
+    let mut file = os_fs::apply_open_flags(
+        OpenOptions::new().read(true).write(true).create_new(true),
+        PART_FLAGS,
+    )
+    .open(part)
+    .map_err(DownloadError::of_write(IoOp::Create))?;
     let (written, sha256) = copy_verified(reader, &mut file, expected, streaming, read_error)?;
     stop_if_cancelled(streaming.control)?;
     file.sync_all()

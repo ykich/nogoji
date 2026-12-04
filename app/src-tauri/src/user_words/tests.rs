@@ -394,7 +394,7 @@ fn the_header_is_created_once_and_holds_no_words() {
     let mode = std::fs::metadata(&path).expect("stat").permissions();
     assert_eq!(
         std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
-        PRIVATE_FILE_MODE
+        crate::platform::os::fs::PRIVATE_FILE_MODE
     );
     // An existing file is never overwritten.
     write_at(&path, "Zenn\n", 5);

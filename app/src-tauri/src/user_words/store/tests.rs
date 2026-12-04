@@ -4,7 +4,7 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 
 use super::*;
-use crate::fsutil::PRIVATE_FILE_MODE;
+use crate::platform::os::fs::PRIVATE_FILE_MODE;
 use crate::user_words::{header, Refresh, UserWordsFile};
 
 /// A fresh folder under the system temp dir, removed on drop.

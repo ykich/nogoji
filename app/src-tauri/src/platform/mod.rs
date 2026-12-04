@@ -29,6 +29,22 @@ pub enum LinkMode {
     NoFollow,
 }
 
+/// What an open must guarantee beyond the access mode (see
+/// `os::fs::apply_open_flags`). Each OS maps these to its own flags.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenFlags {
+    /// A file this open creates is for its owner only (macOS: mode 0600).
+    pub private: bool,
+    /// A symlink at the path is refused, not followed (macOS: O_NOFOLLOW).
+    pub no_follow: bool,
+    /// A FIFO or device at the path does not block the open (macOS:
+    /// O_NONBLOCK).
+    pub no_block: bool,
+    /// A terminal at the path never becomes the controlling one (macOS:
+    /// O_NOCTTY).
+    pub no_ctty: bool,
+}
+
 /// Focus is back on the target (see `os::return_focus`).
 pub struct Refocused {
     pub waited: Duration,

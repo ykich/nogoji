@@ -7,18 +7,31 @@
 //!   probably managed elsewhere (e.g. by chezmoi), and replacing the link
 //!   with a plain file would silently detach it.
 
-use std::fs::{DirBuilder, OpenOptions, Permissions};
+use std::fs::OpenOptions;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::log;
+use crate::platform::os::fs as os_fs;
+use crate::platform::OpenFlags;
 
-pub const PRIVATE_DIR_MODE: u32 = 0o700;
-pub const PRIVATE_FILE_MODE: u32 = 0o600;
 const TEMP_SUFFIX: &str = ".tmp";
-/// rwx for user, group and others (no setuid / sticky bits).
-const PERMISSION_BITS: u32 = 0o777;
+/// The temp file: new, for its owner only.
+const TEMP_FLAGS: OpenFlags = OpenFlags {
+    private: true,
+    no_follow: false,
+    no_block: false,
+    no_ctty: false,
+};
+/// O_NOFOLLOW closes the gap between the symlink check and the open;
+/// O_NONBLOCK keeps a FIFO planted there from blocking the open (it is then
+/// refused). Neither changes how a regular file behaves.
+const APPEND_FLAGS: OpenFlags = OpenFlags {
+    private: true,
+    no_follow: true,
+    no_block: true,
+    no_ctty: false,
+};
 
 #[derive(Debug)]
 pub enum WriteError {
@@ -60,10 +73,7 @@ impl std::error::Error for WriteError {}
 /// Creates `path` (and missing parents) with mode `0700` for the new
 /// directories. An existing directory keeps its mode.
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    DirBuilder::new()
-        .recursive(true)
-        .mode(PRIVATE_DIR_MODE)
-        .create(path)
+    os_fs::create_private_dir(path)
 }
 
 /// Like [`create_private_dir`], and also tightens an existing directory to
@@ -78,7 +88,7 @@ pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
         ));
         return Ok(());
     }
-    std::fs::set_permissions(path, Permissions::from_mode(PRIVATE_DIR_MODE))
+    os_fs::restrict_dir(path)
 }
 
 fn temp_path(path: &Path) -> PathBuf {
@@ -115,12 +125,10 @@ pub fn write_private_atomically_if(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(as_error(error)),
     }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PRIVATE_FILE_MODE)
-        .open(&temp)
-        .map_err(as_error)?;
+    let mut file =
+        os_fs::apply_open_flags(OpenOptions::new().write(true).create_new(true), TEMP_FLAGS)
+            .open(&temp)
+            .map_err(as_error)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(as_error)?;
@@ -142,20 +150,22 @@ pub fn append_line_private(path: &Path, line: &[u8]) -> Result<(), WriteError> {
         path: path.to_path_buf(),
         source,
     };
-    // O_NOFOLLOW closes the gap between the check above and the open;
-    // O_NONBLOCK keeps a FIFO planted there from blocking the open (it is
-    // then refused below). Neither changes how a regular file behaves.
-    let mut file = OpenOptions::new()
-        .read(true)
-        .append(true)
-        .create(true)
-        .mode(PRIVATE_FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)
-        .map_err(|source| match source.raw_os_error() {
-            Some(libc::ELOOP) => WriteError::Symlink(path.to_path_buf()),
-            _ => as_error(source),
-        })?;
+    // See APPEND_FLAGS. A FIFO is refused below.
+    let refused_or = |source: std::io::Error| {
+        if os_fs::is_symlink_refusal(&source) {
+            WriteError::Symlink(path.to_path_buf())
+        } else {
+            as_error(source)
+        }
+    };
+    let mut file = os_fs::apply_open_flags(
+        OpenOptions::new().read(true).append(true).create(true),
+        APPEND_FLAGS,
+    )
+    .open(path)
+    .map_err(refused_or)?;
+    // macOS: no call (O_NOFOLLOW already refused a symlink).
+    os_fs::check_opened(&file, APPEND_FLAGS).map_err(refused_or)?;
     check_opened_file(&file, path)?;
     let mut bytes = Vec::with_capacity(line.len() + 1);
     if !ends_with_newline(&mut file).map_err(as_error)? {
@@ -168,8 +178,8 @@ pub fn append_line_private(path: &Path, line: &[u8]) -> Result<(), WriteError> {
         .map_err(as_error)
 }
 
-/// The opened file must be a regular file; a mode wider than `0600` (for
-/// example a file someone made by hand) is tightened.
+/// The opened file must be a regular file; one others may use (for example
+/// a file someone made by hand) is narrowed to its owner.
 fn check_opened_file(file: &std::fs::File, path: &Path) -> Result<(), WriteError> {
     let as_error = |source| WriteError::Io {
         path: path.to_path_buf(),
@@ -179,14 +189,8 @@ fn check_opened_file(file: &std::fs::File, path: &Path) -> Result<(), WriteError
     if !metadata.file_type().is_file() {
         return Err(WriteError::NotRegularFile(path.to_path_buf()));
     }
-    let mode = metadata.permissions().mode() & PERMISSION_BITS;
-    if mode & !PRIVATE_FILE_MODE != 0 {
-        file.set_permissions(Permissions::from_mode(PRIVATE_FILE_MODE))
-            .map_err(as_error)?;
-        log::line(&format!(
-            "{} was mode {mode:o}; tightened to {PRIVATE_FILE_MODE:o}",
-            path.display()
-        ));
+    if let Some(tightened) = os_fs::tighten_file(file, &metadata).map_err(as_error)? {
+        log::line(&format!("{} {tightened}", path.display()));
     }
     Ok(())
 }
@@ -210,7 +214,9 @@ fn is_symlink(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use crate::platform::os::fs::{PRIVATE_DIR_MODE, PRIVATE_FILE_MODE};
+    use std::fs::Permissions;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     /// A fresh directory under the system temp dir, removed on drop.
     struct TempDir(PathBuf);

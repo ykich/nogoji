@@ -22,7 +22,6 @@
 
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -32,14 +31,30 @@ use nogoji_model::romaji_full::user_words::{
     MIN_ENTRY_CHARS,
 };
 
-use crate::fsutil::PRIVATE_FILE_MODE;
 use crate::platform::os::fs::{self as os_fs, FileIdentity};
-use crate::platform::LinkMode;
+use crate::platform::{LinkMode, OpenFlags};
 
 pub mod edit;
 pub mod store;
 
 pub const FILE_NAME: &str = "words.txt";
+
+/// O_NONBLOCK: a FIFO at the path must not block the open (it is then
+/// refused). O_NOCTTY: a terminal swapped in is never made the controlling
+/// one. Neither changes how a regular file is read.
+const READ_FLAGS: OpenFlags = OpenFlags {
+    private: false,
+    no_follow: false,
+    no_block: true,
+    no_ctty: true,
+};
+/// A new file for its owner only; never follows a symlink.
+const CREATE_FLAGS: OpenFlags = OpenFlags {
+    private: true,
+    no_follow: true,
+    no_block: false,
+    no_ctty: false,
+};
 
 /// The size limit as a file length.
 fn max_file_len() -> u64 {
@@ -162,12 +177,8 @@ pub fn look(path: &Path) -> Seen {
 /// Reads the file (following symlinks) if it is a regular file within the
 /// size limit. The stamp is the opened file's, so it matches what was read.
 pub fn read(path: &Path) -> Result<(UserWords, Stamp), FailureKind> {
-    // O_NONBLOCK: a FIFO at the path must not block the open (it is then
-    // refused below). O_NOCTTY: a terminal swapped in is never made the
-    // controlling one. Neither changes how a regular file is read.
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+    // See READ_FLAGS; a FIFO is refused below.
+    let file = os_fs::apply_open_flags(OpenOptions::new().read(true), READ_FLAGS)
         .open(path)
         .map_err(|_| FailureKind::Open)?;
     let metadata = file.metadata().map_err(|_| FailureKind::Stat)?;
@@ -340,17 +351,18 @@ pub fn create_if_missing(path: &Path) -> Result<bool, FailureKind> {
     }
     // O_EXCL (create_new) never follows a symlink and never replaces a file
     // that appeared after the check above.
-    let mut file: File = match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(PRIVATE_FILE_MODE)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)
+    let mut file: File = match os_fs::apply_open_flags(
+        OpenOptions::new().write(true).create_new(true),
+        CREATE_FLAGS,
+    )
+    .open(path)
     {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
         Err(_) => return Err(FailureKind::Create),
     };
+    // macOS: no call (O_NOFOLLOW already refused a symlink).
+    os_fs::check_opened(&file, CREATE_FLAGS).map_err(|_| FailureKind::Create)?;
     file.write_all(header().as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|_| FailureKind::Create)?;
