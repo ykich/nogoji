@@ -153,14 +153,17 @@ fn single_instance(builder: Builder<Wry>) -> Builder<Wry> {
 /// The plugin's own commands are granted to no window (capabilities/*.json);
 /// the settings window goes through `commands::settings_*login_item`.
 fn autostart() -> tauri::plugin::TauriPlugin<Wry> {
-    tauri_plugin_autostart::Builder::new()
-        .app_name(login_item::LAUNCH_AGENT_NAME)
-        .macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent)
-        .build()
+    let builder = tauri_plugin_autostart::Builder::new().app_name(login_item::LAUNCH_AGENT_NAME);
+    // The plugin offers the launcher choice only on macOS.
+    #[cfg(target_os = "macos")]
+    let builder = builder.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
+    builder.build()
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    // Menu-bar only: no Dock icon, never frontmost on its own.
+    // Menu-bar only: no Dock icon, never frontmost on its own. (Tauri offers
+    // activation policies only on macOS.)
+    #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let paths = app_paths(app)?;
     let loaded = config::load_or_create(&paths)?;
