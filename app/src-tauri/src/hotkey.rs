@@ -8,35 +8,21 @@ use std::str::FromStr;
 
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
+use crate::platform::os::hotkey::{KEY_SYMBOLS, MODIFIER_SYMBOLS, RESERVED};
+
 const SEPARATOR: &str = "+";
 const KEY_PREFIX: &str = "Key";
 const DIGIT_PREFIX: &str = "Digit";
 
-/// (modifier, name in config.toml, symbol shown to the user), in display order.
-const MODIFIER_NAMES: [(Modifiers, &str, &str); 4] = [
-    (Modifiers::CONTROL, "Ctrl", "⌃"),
-    (Modifiers::ALT, "Option", "⌥"),
-    (Modifiers::SHIFT, "Shift", "⇧"),
-    (Modifiers::SUPER, "Cmd", "⌘"),
+/// (modifier, name in config.toml), in the order written there. How each
+/// is shown, and which combinations are reserved, is the OS module's
+/// (`platform::os::hotkey`).
+const MODIFIER_NAMES: [(Modifiers, &str); 4] = [
+    (Modifiers::CONTROL, "Ctrl"),
+    (Modifiers::ALT, "Option"),
+    (Modifiers::SHIFT, "Shift"),
+    (Modifiers::SUPER, "Cmd"),
 ];
-
-/// Keys shown with the symbol macOS menus use. Others keep their name
-/// (`Space`, `F5`, letters, digits).
-const KEY_SYMBOLS: [(Code, &str); 10] = [
-    (Code::Tab, "⇥"),
-    (Code::Enter, "↩"),
-    (Code::Escape, "⎋"),
-    (Code::Backspace, "⌫"),
-    (Code::Delete, "⌦"),
-    (Code::ArrowLeft, "←"),
-    (Code::ArrowRight, "→"),
-    (Code::ArrowUp, "↑"),
-    (Code::ArrowDown, "↓"),
-    (Code::NumpadEnter, "⌤"),
-];
-
-/// The keys nogoji itself sends with Command; they cannot be the hotkey.
-const RESERVED_WITH_COMMAND: [Code; 2] = [Code::KeyC, Code::KeyV];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeyError {
@@ -84,7 +70,7 @@ impl Hotkey {
         if !mods.intersects(required) {
             return Err(HotkeyError::NoModifier);
         }
-        if mods == Modifiers::SUPER && RESERVED_WITH_COMMAND.contains(&shortcut.key) {
+        if RESERVED.contains(&(mods, shortcut.key)) {
             return Err(HotkeyError::Reserved);
         }
         Ok(Self {
@@ -96,8 +82,8 @@ impl Hotkey {
     pub fn canonical(&self) -> String {
         let mut parts: Vec<String> = MODIFIER_NAMES
             .iter()
-            .filter(|(modifier, _, _)| self.shortcut.mods.contains(*modifier))
-            .map(|(_, name, _)| (*name).to_owned())
+            .filter(|(modifier, _)| self.shortcut.mods.contains(*modifier))
+            .map(|(_, name)| (*name).to_owned())
             .collect();
         parts.push(key_name(self.shortcut.key));
         parts.join(SEPARATOR)
@@ -105,10 +91,10 @@ impl Hotkey {
 
     /// Form shown to the user, e.g. `⌃⌥X`.
     pub fn label(&self) -> String {
-        let symbols: String = MODIFIER_NAMES
+        let symbols: String = MODIFIER_SYMBOLS
             .iter()
-            .filter(|(modifier, _, _)| self.shortcut.mods.contains(*modifier))
-            .map(|(_, _, symbol)| *symbol)
+            .filter(|(modifier, _)| self.shortcut.mods.contains(*modifier))
+            .map(|(_, symbol)| *symbol)
             .collect();
         format!("{symbols}{}", key_label(self.shortcut.key))
     }

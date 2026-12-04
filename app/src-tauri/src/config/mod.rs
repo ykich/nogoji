@@ -15,7 +15,8 @@ use crate::hotkey::{Hotkey, HotkeyError};
 use crate::paths::AppPaths;
 use crate::strength::{self, Strength};
 
-pub const DEFAULT_HOTKEY: &str = "Ctrl+Option+X";
+/// The OS's default (macOS: `Ctrl+Option+X`).
+pub const DEFAULT_HOTKEY: &str = crate::platform::os::hotkey::DEFAULT;
 pub const DEFAULT_COPY_TIMEOUT_MS: u64 = 500;
 /// Phase-2 testing on the real machine used 300 (the spike's own default was 150).
 pub const DEFAULT_RESTORE_DELAY_MS: u64 = 300;

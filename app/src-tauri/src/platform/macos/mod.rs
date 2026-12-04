@@ -30,6 +30,7 @@ pub mod autostart;
 pub mod clipboard;
 mod focus;
 pub mod fs;
+pub mod hotkey;
 mod keys;
 mod main_thread;
 mod pasteboard;
