@@ -55,15 +55,30 @@ pub fn data_dir_override(value: Option<&str>) -> Option<PathBuf> {
     (!value.is_empty() && path.is_absolute()).then_some(path)
 }
 
+/// Where [`absolute_for_test`] starts: on Windows a path is absolute only
+/// with a drive.
+#[cfg(all(test, windows))]
+const TEST_ROOT: &str = "C:/";
+#[cfg(all(test, not(windows)))]
+const TEST_ROOT: &str = "/";
+
+/// A made-up absolute path for tests: `/<rest>` on macOS, `C:/<rest>` on
+/// Windows. Forward slashes only, so it goes into a TOML string as is.
+#[cfg(test)]
+pub fn absolute_for_test(rest: &str) -> String {
+    format!("{TEST_ROOT}{rest}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn data_dir_override_accepts_only_absolute_paths() {
+        let absolute = absolute_for_test("tmp/nogoji-test");
         assert_eq!(
-            data_dir_override(Some("/tmp/nogoji-test")),
-            Some(PathBuf::from("/tmp/nogoji-test"))
+            data_dir_override(Some(&absolute)),
+            Some(PathBuf::from(&absolute))
         );
         assert_eq!(data_dir_override(Some("relative/dir")), None);
         assert_eq!(data_dir_override(Some("  ")), None);

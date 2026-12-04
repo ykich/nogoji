@@ -223,6 +223,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn labels_use_mac_symbols_for_non_character_keys() {
         assert_eq!(parsed("Ctrl+Shift+Space").label(), "⌃⇧Space");
@@ -235,10 +236,19 @@ mod tests {
         assert_eq!(parsed("Ctrl+F5").label(), "⌃F5");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn label_uses_mac_symbols() {
         assert_eq!(parsed("Ctrl+Option+X").label(), "⌃⌥X");
         assert_eq!(parsed("Cmd+Shift+KeyJ").label(), "⇧⌘J");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn labels_spell_out_the_modifiers_on_windows() {
+        assert_eq!(parsed("Ctrl+Option+X").label(), "Ctrl+Alt+X");
+        assert_eq!(parsed("Ctrl+Shift+Space").label(), "Ctrl+Shift+Space");
+        assert_eq!(parsed("Ctrl+F5").label(), "Ctrl+F5");
     }
 
     #[test]
@@ -263,12 +273,21 @@ mod tests {
         assert_eq!(Hotkey::parse("Shift+X"), Err(HotkeyError::NoModifier));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn copy_and_paste_shortcuts_are_rejected() {
         assert_eq!(Hotkey::parse("Cmd+C"), Err(HotkeyError::Reserved));
         assert_eq!(Hotkey::parse("Cmd+KeyV"), Err(HotkeyError::Reserved));
         assert!(Hotkey::parse("Cmd+Shift+V").is_ok());
         assert!(Hotkey::parse("Ctrl+C").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn copy_and_paste_shortcuts_are_rejected() {
+        assert_eq!(Hotkey::parse("Ctrl+C"), Err(HotkeyError::Reserved));
+        assert_eq!(Hotkey::parse("Ctrl+KeyV"), Err(HotkeyError::Reserved));
+        assert!(Hotkey::parse("Ctrl+Shift+V").is_ok());
     }
 
     #[test]

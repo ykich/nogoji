@@ -98,10 +98,13 @@ pub fn replaced(plan: &Plan) -> Vec<AssetId> {
 mod tests {
     use super::*;
     use crate::config;
-    use crate::paths::AppPaths;
+    use crate::paths::{absolute_for_test, AppPaths};
 
     fn paths() -> AppPaths {
-        AppPaths::in_data_dir(Path::new("/d/nogoji"), Path::new("/Users/u"))
+        AppPaths::in_data_dir(
+            Path::new(&absolute_for_test("d/nogoji")),
+            Path::new("/Users/u"),
+        )
     }
 
     fn models(text: &str) -> ModelSettings {
@@ -116,7 +119,7 @@ mod tests {
     }
 
     fn in_models(name: &str) -> Option<PathBuf> {
-        Some(PathBuf::from("/d/nogoji/models").join(name))
+        Some(PathBuf::from(absolute_for_test("d/nogoji/models")).join(name))
     }
 
     /// The file nogoji writes on first launch names all three files: they
@@ -136,17 +139,16 @@ mod tests {
 
     #[test]
     fn an_explicit_models_dir_means_nothing_is_downloaded() {
-        for text in ["models_dir = \"/elsewhere\"", "models_dir = \"~/models\""] {
+        let elsewhere = format!("models_dir = \"{}\"", absolute_for_test("elsewhere"));
+        for text in [elsewhere.as_str(), "models_dir = \"~/models\""] {
             assert!(dests(text).iter().all(|(_, dest)| dest.is_none()), "{text}");
         }
     }
 
     #[test]
     fn models_dir_set_to_the_default_folder_is_not_an_override() {
-        assert_eq!(
-            dests("models_dir = \"/d/nogoji/models\""),
-            dests(&config::default_text())
-        );
+        let text = format!("models_dir = \"{}\"", absolute_for_test("d/nogoji/models"));
+        assert_eq!(dests(&text), dests(&config::default_text()));
     }
 
     #[test]
@@ -164,7 +166,10 @@ mod tests {
 
     #[test]
     fn an_absolute_path_to_the_default_place_still_counts_as_the_default() {
-        let found = dests("q_model = \"/d/nogoji/models/nogoji-proofread-v1-Q8_0.gguf\"");
+        let found = dests(&format!(
+            "q_model = \"{}\"",
+            absolute_for_test("d/nogoji/models/nogoji-proofread-v1-Q8_0.gguf")
+        ));
         assert_eq!(found[1], (AssetId::Proofread, in_models(DEFAULT_Q_MODEL)));
     }
 

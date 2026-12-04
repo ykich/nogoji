@@ -1,4 +1,5 @@
 use super::*;
+use crate::paths::absolute_for_test;
 
 fn paths() -> AppPaths {
     AppPaths::new(
@@ -29,7 +30,9 @@ fn hotkey(text: &str) -> Hotkey {
 #[test]
 fn empty_file_gives_the_documented_defaults() {
     let config = parse("", &paths()).expect("defaults");
-    assert_eq!(config.hotkey, hotkey("Ctrl+Option+X"));
+    #[cfg(target_os = "macos")]
+    assert_eq!(DEFAULT_HOTKEY, "Ctrl+Option+X");
+    assert_eq!(config.hotkey, hotkey(DEFAULT_HOTKEY));
     assert_eq!(config.copy_timeout, Duration::from_millis(500));
     assert_eq!(config.restore_delay, Duration::from_millis(300));
     assert_eq!(config.paste_delay, Duration::from_millis(100));
@@ -47,19 +50,22 @@ fn default_text_parses_to_the_defaults() {
 
 #[test]
 fn all_keys_are_applied() {
-    let text = r#"
+    let models_dir = absolute_for_test("Volumes/models");
+    let text = format!(
+        r#"
 hotkey = "Cmd+Shift+J"
 copy_timeout_ms = 800
 restore_delay_ms = 0
 paste_delay_ms = 250
-models_dir = "/Volumes/models"
-"#;
-    let config = parse(text, &paths()).expect("valid");
+models_dir = "{models_dir}"
+"#
+    );
+    let config = parse(&text, &paths()).expect("valid");
     assert_eq!(config.hotkey, hotkey("Cmd+Shift+J"));
     assert_eq!(config.copy_timeout, Duration::from_millis(800));
     assert_eq!(config.restore_delay, Duration::ZERO);
     assert_eq!(config.paste_delay, Duration::from_millis(250));
-    assert_eq!(config.models_dir, Path::new("/Volumes/models"));
+    assert_eq!(config.models_dir, Path::new(&models_dir));
 }
 
 #[test]
@@ -105,16 +111,23 @@ fn model_files_default_to_the_known_names_in_models_dir() {
 
 #[test]
 fn model_file_names_are_relative_to_models_dir_or_absolute() {
-    let text = r#"
-models_dir = "/Volumes/m"
+    let models_dir = absolute_for_test("Volumes/m");
+    let q_model = absolute_for_test("opt/q.gguf");
+    let text = format!(
+        r#"
+models_dir = "{models_dir}"
 zenz_model = "zenz/z.gguf"
-q_model = "/opt/q.gguf"
+q_model = "{q_model}"
 sudachi_dict = "~/dic/system.dic"
 stage2_enabled = false
-"#;
-    let models = parse(text, &paths()).expect("valid").models;
-    assert_eq!(models.zenz_model, Path::new("/Volumes/m/zenz/z.gguf"));
-    assert_eq!(models.q_model, Path::new("/opt/q.gguf"));
+"#
+    );
+    let models = parse(&text, &paths()).expect("valid").models;
+    assert_eq!(
+        models.zenz_model,
+        Path::new(&absolute_for_test("Volumes/m/zenz/z.gguf"))
+    );
+    assert_eq!(models.q_model, Path::new(&q_model));
     assert_eq!(models.sudachi_dict, Path::new("/Users/u/dic/system.dic"));
     assert!(!models.stage2_enabled);
 }
@@ -208,7 +221,7 @@ fn with_hotkey_changes_only_the_hotkey() {
     let updated = with_hotkey(&original, &hotkey("Cmd+Shift+KeyJ")).expect("update");
     assert!(updated.contains("hotkey = \"Shift+Cmd+J\""));
     assert_eq!(
-        updated.replace("\"Shift+Cmd+J\"", "\"Ctrl+Option+X\""),
+        updated.replace("\"Shift+Cmd+J\"", &format!("\"{DEFAULT_HOTKEY}\"")),
         original
     );
     let config = parse(&updated, &paths()).expect("still valid");
