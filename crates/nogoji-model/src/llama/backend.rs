@@ -76,7 +76,16 @@ pub(crate) fn backend() -> Result<&'static LlamaBackend, ModelError> {
 /// llama.cpp に GPU（内蔵 GPU を含む）の装置が見えているか。
 ///
 /// 見えていなければ、モデルは CPU で動く（`n_gpu_layers` を指定しても、黙って CPU に載る）。
-/// GPU の組み立て（Metal・Vulkan・CUDA）をしていない版では、いつも `false` になる。
+///
+/// # 限界（Q129 のお知らせには、これで足りるとした）
+/// - 見ているのは「装置が見えるか」だけ。実際に何層を GPU に載せたかは見ていない
+///   （それを返す安全な API が llama-cpp-2 に無い）。
+/// - GPU の組み立て（Metal・Vulkan・CUDA）をしていない版では、いつも `false` になる。
+///   Windows は `--features vulkan` で組む前提。
+/// - 内蔵 GPU も GPU に数える（Vulkan が使う。ただし専用の GPU より遅い）。
+/// - Vulkan のドライバが無い Windows で `false` になるかは、まだ確かめていない。
+/// - アプリでは、読み込みの後に 1 回だけ聞く。設定のウィンドウを開いたまま読み込みが
+///   終わると、次に開くまで表示に出ない。
 pub fn gpu_found() -> Result<bool, ModelError> {
     backend()?;
     Ok(list_llama_ggml_backend_devices()

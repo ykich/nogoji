@@ -20,7 +20,7 @@ const PROOFREAD_REPLIES = {
 
 const SETTINGS_REPLIES = {
   settings_get: {
-    hotkey: { hotkey: "Ctrl+Option+X", label: "Ctrl+Alt+X" },
+    hotkey: { hotkey: "Ctrl+Alt+X", label: "Ctrl+Alt+X" },
     strength: "strong",
     select_all_when_empty: true,
     kana_style: true,
