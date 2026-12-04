@@ -167,8 +167,14 @@ pub fn reveal_in_finder(path: &Path) {
 
 /// Opens the OS settings where nogoji is allowed to send keys (macOS:
 /// System Settings at Privacy & Security > Accessibility). Waits for the
-/// OS to return: call it off the main thread.
+/// OS to return: call it off the main thread. Windows has no such
+/// permission (`os::input_permitted` is always true there) and its pages
+/// never offer the button, so a call is only logged.
 pub fn open_accessibility_pane() {
+    if !cfg!(target_os = "macos") {
+        log::line("open system settings: no input permission on this OS");
+        return;
+    }
     match shell::open_permission_settings() {
         Ok(()) => {}
         Err(ShellError::Exit(status)) => log::line(&format!("open system settings: exit {status}")),
