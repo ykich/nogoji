@@ -85,6 +85,9 @@ pub enum FailureKind {
     Create,
     /// Reading or applying the words panicked (none is known).
     Panic,
+    /// The file's volume cannot tell one file from another, so a changed
+    /// file could not be noticed (Windows: FAT32, exFAT). Never on macOS.
+    UnsupportedFileSystem,
 }
 
 impl FailureKind {
@@ -97,6 +100,7 @@ impl FailureKind {
             Self::Read => "read",
             Self::Create => "create",
             Self::Panic => "panic",
+            Self::UnsupportedFileSystem => "unsupported-file-system",
         }
     }
 }
@@ -108,6 +112,8 @@ pub enum Seen {
     File(Stamp),
     NotFile(Stamp),
     StatFailed,
+    /// See [`FailureKind::UnsupportedFileSystem`].
+    Unsupported,
 }
 
 /// Where the current words came from.
@@ -148,8 +154,12 @@ pub fn decide(state: State, seen: Seen) -> Decision {
         }
         (_, Seen::File(stamp)) => Decision::Read(stamp),
         (_, Seen::NotFile(stamp)) => Decision::Fail(FailureKind::NotFile, Some(stamp)),
-        (State::Failed(FailureKind::Stat, None), Seen::StatFailed) => Decision::Keep,
+        (State::Failed(FailureKind::Stat, None), Seen::StatFailed)
+        | (State::Failed(FailureKind::UnsupportedFileSystem, None), Seen::Unsupported) => {
+            Decision::Keep
+        }
         (_, Seen::StatFailed) => Decision::Fail(FailureKind::Stat, None),
+        (_, Seen::Unsupported) => Decision::Fail(FailureKind::UnsupportedFileSystem, None),
     }
 }
 
@@ -162,7 +172,19 @@ pub fn look(path: &Path) -> Seen {
         }
         Ok((metadata, identity)) => Seen::NotFile(Stamp::of(&metadata, identity)),
         Err(error) if error.kind() == ErrorKind::NotFound => Seen::Missing,
-        Err(_) => Seen::StatFailed,
+        Err(error) => match look_failure(&error) {
+            FailureKind::UnsupportedFileSystem => Seen::Unsupported,
+            _ => Seen::StatFailed,
+        },
+    }
+}
+
+/// Why a look at which file it is failed: a volume that cannot say
+/// (`ErrorKind::Unsupported`) or anything else (`Stat`).
+pub fn look_failure(error: &std::io::Error) -> FailureKind {
+    match error.kind() {
+        ErrorKind::Unsupported => FailureKind::UnsupportedFileSystem,
+        _ => FailureKind::Stat,
     }
 }
 
@@ -178,7 +200,8 @@ pub fn read(path: &Path) -> Result<(UserWords, Stamp), FailureKind> {
         return Err(FailureKind::NotFile);
     }
     // macOS: from `metadata`, no further call.
-    let identity = os_fs::opened_identity(&file, &metadata).map_err(|_| FailureKind::Stat)?;
+    let identity =
+        os_fs::opened_identity(&file, &metadata).map_err(|error| look_failure(&error))?;
     let stamp = Stamp::of(&metadata, identity);
     if stamp.len > max_file_len() {
         return Err(FailureKind::TooLarge);

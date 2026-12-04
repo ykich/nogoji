@@ -33,6 +33,7 @@ export type DownloadError =
   | { kind: "zip-entry-size"; expected: number; actual: number }
   | { kind: "zip-invalid" }
   | { kind: "disk-full" }
+  | { kind: "unsupported-file-system" }
   | { kind: "already-running" }
   | { kind: "internal" }
   | { kind: "io"; op: string };
@@ -49,6 +50,8 @@ export function gb(bytes: number, rounding: "round" | "ceil" | "floor" = "round"
 
 const RETRY = "「もう一度」を押してください。";
 const CHECK_CONNECTION = `インターネットへの接続を確かめてから、${RETRY}`;
+/** The volume cannot tell files apart (Windows: FAT32, exFAT). */
+const NTFS_INSTEAD = "NTFS のドライブ（ふつうは C: ドライブ）のフォルダを使ってください。";
 const NOT_AS_EXPECTED = `届いたファイルが、予定のものと違いました。そのファイルは使っていません。${RETRY}`;
 
 function networkMessage(cause: NetworkCause): string {
@@ -116,6 +119,8 @@ export function messageFor(error: unknown, modelsDir: string): string {
       return `${unsafeReason(known.reason)}モデルのフォルダを確かめてください: ${modelsDir}`;
     case "disk-full":
       return `保存の途中でディスクがいっぱいになりました。空きを作ってから、${RETRY}`;
+    case "unsupported-file-system":
+      return `モデルのフォルダがあるドライブの形式（FAT32 や exFAT など）では、モデルを安全に保存できないので、保存しませんでした。config.toml の models_dir には、${NTFS_INSTEAD}いまのフォルダ: ${modelsDir}`;
     case "already-running":
       return "ダウンロードはもう始まっています。";
     case "not-running":

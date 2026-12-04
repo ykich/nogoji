@@ -22,7 +22,7 @@ use std::sync::{Mutex, PoisonError};
 use nogoji_model::romaji_full::user_words::{UserWords, MAX_FILE_BYTES};
 
 use super::edit::{self, EditError, WordList};
-use super::{max_file_len, Stamp};
+use super::{look_failure, max_file_len, FailureKind, Stamp};
 use crate::fsutil::{self, WriteError};
 use crate::platform::os::fs as os_fs;
 use crate::platform::{LinkMode, OpenFlags};
@@ -85,7 +85,11 @@ fn read_current(path: &Path, follow: bool) -> Result<Option<(Vec<u8>, Stamp)>, E
         return Err(TOO_LARGE);
     }
     // Before the read takes the file. macOS: from `metadata`, no further call.
-    let identity = os_fs::opened_identity(&file, &metadata).map_err(|_| EditError::Read)?;
+    let identity =
+        os_fs::opened_identity(&file, &metadata).map_err(|error| match look_failure(&error) {
+            FailureKind::UnsupportedFileSystem => EditError::UnsupportedFileSystem,
+            _ => EditError::Read,
+        })?;
     let mut bytes = Vec::new();
     // One byte over the limit: a file that grew after the stat is refused.
     file.take(max_file_len().saturating_add(1))

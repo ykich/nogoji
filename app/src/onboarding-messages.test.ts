@@ -28,6 +28,7 @@ const EVERY_ERROR: DownloadError[] = [
   { kind: "zip-entry-size", expected: 2, actual: 1 },
   { kind: "zip-invalid" },
   { kind: "disk-full" },
+  { kind: "unsupported-file-system" },
   { kind: "already-running" },
   { kind: "internal" },
   { kind: "io", op: "write" },
@@ -92,6 +93,13 @@ test("an unsafe destination names the reason and shows the models folder", () =>
     assert.ok(message.endsWith(`モデルのフォルダを確かめてください: ${DIR}`), reason);
   }
   assert.ok(messageFor({ kind: "unsafe-destination", reason: "symlink" }, DIR).startsWith("保存先がシンボリックリンク"));
+});
+
+test("a drive that cannot tell files apart is named by its format, with NTFS as the way out", () => {
+  const message = messageFor({ kind: "unsupported-file-system" }, DIR);
+  assert.ok(message.includes("FAT32 や exFAT"), message);
+  assert.ok(message.includes("NTFS のドライブ"), message);
+  assert.ok(message.endsWith(`いまのフォルダ: ${DIR}`), message);
 });
 
 test("anything else thrown is shown as it is", () => {

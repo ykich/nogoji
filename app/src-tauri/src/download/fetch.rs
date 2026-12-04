@@ -224,12 +224,13 @@ fn still_the_file_at(file: &File, part: &Path) -> Result<(), DownloadError> {
     };
     let written = file.metadata().map_err(DownloadError::io(IoOp::Stat))?;
     // macOS: from `written`, no further call.
-    let written = os_fs::opened_identity(file, &written).map_err(DownloadError::io(IoOp::Stat))?;
+    let written =
+        os_fs::opened_identity(file, &written).map_err(DownloadError::of_look(IoOp::Stat))?;
     // One look at the path itself (macOS: one lstat, as `symlink_metadata`).
     let on_disk = match os_fs::path_identity(part, LinkMode::NoFollow) {
         Ok((_, identity)) => identity,
         Err(error) if error.kind() == ErrorKind::NotFound => return Err(replaced),
-        Err(_) => return Err(DownloadError::Io { op: IoOp::Stat }),
+        Err(error) => return Err(DownloadError::of_look(IoOp::Stat)(error)),
     };
     if written.key != on_disk.key {
         return Err(replaced);

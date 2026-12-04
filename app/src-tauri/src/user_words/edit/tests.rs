@@ -262,6 +262,7 @@ fn errors_serialize_as_kinds_for_the_window() {
         EditError::NotFound,
         EditError::Symlink,
         EditError::TooLarge { max_bytes: 1 },
+        EditError::UnsupportedFileSystem,
     ] {
         assert!(json(error).contains(error.as_str()), "{error:?}");
     }

@@ -24,6 +24,7 @@ export type WordsError =
   | { kind: "not-file" }
   | { kind: "too-large"; max_bytes: number }
   | { kind: "changed" }
+  | { kind: "unsupported-file-system" }
   | { kind: "read" }
   | { kind: "write" };
 
@@ -99,6 +100,8 @@ export function messageFor(error: unknown): string {
       return `words.txt が大きすぎて（${kib(error.max_bytes)} KiB まで）、この画面からは読めず、変えられません。${FIX_BY_HAND}`;
     case "changed":
       return "保存の途中で words.txt がほかから書き換えられたので、変えませんでした。一覧を読み直したので、もう一度試してください。";
+    case "unsupported-file-system":
+      return "words.txt があるドライブの形式（FAT32 や exFAT など）では、ほかからの書き換えに気づけないので、この画面からは読めず、変えられません。words.txt は NTFS のドライブ（ふつうは C: ドライブ）に置いてください。";
     case "read":
       return "words.txt を読めませんでした。";
     case "write":

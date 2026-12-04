@@ -48,6 +48,10 @@ pub enum DownloadError {
     ZipInvalid,
     /// The volume ran out of space while a file was written.
     DiskFull,
+    /// The models folder's volume cannot tell one file from another, so a
+    /// swapped file could not be noticed (Windows: FAT32, exFAT; the
+    /// identity calls fail with `ErrorKind::Unsupported`). Never on macOS.
+    UnsupportedFileSystem,
     /// A job is already running in this process.
     AlreadyRunning,
     /// The job thread panicked (a bug); the log has where.
@@ -145,6 +149,7 @@ impl DownloadError {
             Self::ZipEntrySize { .. } => "zip-entry-size",
             Self::ZipInvalid => "zip-invalid",
             Self::DiskFull => "disk-full",
+            Self::UnsupportedFileSystem => "unsupported-file-system",
             Self::AlreadyRunning => "already-running",
             Self::Internal => "internal",
             Self::Io { .. } => "io",
@@ -153,6 +158,16 @@ impl DownloadError {
 
     pub(super) fn io(op: IoOp) -> impl FnOnce(std::io::Error) -> Self {
         move |_| Self::Io { op }
+    }
+
+    /// A failed look at which file a path or an open file is: a volume
+    /// that cannot say ([`std::io::ErrorKind::Unsupported`]) is
+    /// [`Self::UnsupportedFileSystem`], anything else `Io { op }`.
+    pub(super) fn of_look(op: IoOp) -> impl Fn(std::io::Error) -> Self {
+        move |error| match error.kind() {
+            std::io::ErrorKind::Unsupported => Self::UnsupportedFileSystem,
+            _ => Self::Io { op },
+        }
     }
 
     /// A failed write or fsync: a full volume (or quota) is [`Self::DiskFull`].

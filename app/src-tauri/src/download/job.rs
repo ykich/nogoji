@@ -290,7 +290,7 @@ fn check_folder(folder: &Path) -> Result<(), DownloadError> {
     };
     // One look at the folder, in the OS module (a failed look is an I/O
     // error, as before).
-    let private = os_fs::folder_is_private(folder).map_err(DownloadError::io(IoOp::Stat))?;
+    let private = os_fs::folder_is_private(folder).map_err(DownloadError::of_look(IoOp::Stat))?;
     if !private {
         return Err(unsafe_folder);
     }

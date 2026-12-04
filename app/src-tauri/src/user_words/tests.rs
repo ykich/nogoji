@@ -146,6 +146,35 @@ fn a_failed_version_is_not_retried_until_it_changes() {
     );
 }
 
+/// A volume that cannot tell files apart (Windows: FAT32, exFAT) is its own
+/// reason, logged once like a failed look.
+#[test]
+fn an_unsupported_volume_is_its_own_reason_and_logged_once() {
+    let unsupported = FailureKind::UnsupportedFileSystem;
+    assert_eq!(
+        look_failure(&std::io::Error::from(ErrorKind::Unsupported)),
+        unsupported
+    );
+    assert_eq!(
+        look_failure(&std::io::Error::from(ErrorKind::PermissionDenied)),
+        FailureKind::Stat
+    );
+    assert_eq!(
+        decide(State::Loaded(stamp(3, 1)), Seen::Unsupported),
+        Decision::Fail(unsupported, None)
+    );
+    let failed = State::Failed(unsupported, None);
+    assert_eq!(decide(failed, Seen::Unsupported), Decision::Keep);
+    assert_eq!(
+        decide(failed, Seen::StatFailed),
+        Decision::Fail(FailureKind::Stat, None)
+    );
+    assert_eq!(
+        failure_line(unsupported),
+        "user_words failed kind=unsupported-file-system"
+    );
+}
+
 #[test]
 fn too_large_and_non_files_are_refused_without_reading() {
     let big = stamp(max_file_len() + 1, 1);

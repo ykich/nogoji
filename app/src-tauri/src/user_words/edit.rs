@@ -74,6 +74,9 @@ pub enum EditError {
     },
     /// words.txt changed while it was being rewritten; nothing was written.
     Changed,
+    /// words.txt's volume cannot tell one file from another, so a change
+    /// by someone else could not be noticed (Windows: FAT32, exFAT).
+    UnsupportedFileSystem,
     Read,
     Write,
 }
@@ -97,6 +100,7 @@ impl EditError {
             Self::NotFile => "not-file",
             Self::TooLarge { .. } => "too-large",
             Self::Changed => "changed",
+            Self::UnsupportedFileSystem => "unsupported-file-system",
             Self::Read => "read",
             Self::Write => "write",
         }

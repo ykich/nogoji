@@ -73,6 +73,7 @@ test("every reason from Rust has its own Japanese message, with the limits it ca
     { kind: "not-file" },
     { kind: "too-large", max_bytes: 262144 },
     { kind: "changed" },
+    { kind: "unsupported-file-system" },
     { kind: "read" },
     { kind: "write" },
   ];

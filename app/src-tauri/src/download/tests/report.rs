@@ -40,6 +40,10 @@ fn errors_serialize_with_a_kind_tag() {
         ),
         (DownloadError::DiskFull, json!({"kind": "disk-full"})),
         (
+            DownloadError::UnsupportedFileSystem,
+            json!({"kind": "unsupported-file-system"}),
+        ),
+        (
             DownloadError::AlreadyRunning,
             json!({"kind": "already-running"}),
         ),
@@ -49,6 +53,21 @@ fn errors_serialize_with_a_kind_tag() {
         assert_eq!(serde_json::to_value(error).expect("json"), expected);
         assert_eq!(expected["kind"], error.as_str());
     }
+}
+
+/// Windows says `Unsupported` for a volume without stable file ids
+/// (FAT32, exFAT); that is its own reason, not a failed look.
+#[test]
+fn a_volume_that_cannot_tell_files_apart_is_its_own_reason() {
+    let look = DownloadError::of_look(IoOp::Stat);
+    assert_eq!(
+        look(std::io::Error::from(std::io::ErrorKind::Unsupported)),
+        DownloadError::UnsupportedFileSystem
+    );
+    assert_eq!(
+        look(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        DownloadError::Io { op: IoOp::Stat }
+    );
 }
 
 #[test]
