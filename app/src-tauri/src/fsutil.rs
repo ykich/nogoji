@@ -7,31 +7,14 @@
 //!   probably managed elsewhere (e.g. by chezmoi), and replacing the link
 //!   with a plain file would silently detach it.
 
-use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::log;
 use crate::platform::os::fs as os_fs;
-use crate::platform::OpenFlags;
+use crate::platform::PrivateFile;
 
 const TEMP_SUFFIX: &str = ".tmp";
-/// The temp file: new, for its owner only.
-const TEMP_FLAGS: OpenFlags = OpenFlags {
-    private: true,
-    no_follow: false,
-    no_block: false,
-    no_ctty: false,
-};
-/// O_NOFOLLOW closes the gap between the symlink check and the open;
-/// O_NONBLOCK keeps a FIFO planted there from blocking the open (it is then
-/// refused). Neither changes how a regular file behaves.
-const APPEND_FLAGS: OpenFlags = OpenFlags {
-    private: true,
-    no_follow: true,
-    no_block: true,
-    no_ctty: false,
-};
 
 #[derive(Debug)]
 pub enum WriteError {
@@ -125,10 +108,7 @@ pub fn write_private_atomically_if(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(as_error(error)),
     }
-    let mut file =
-        os_fs::apply_open_flags(OpenOptions::new().write(true).create_new(true), TEMP_FLAGS)
-            .open(&temp)
-            .map_err(as_error)?;
+    let mut file = os_fs::create_private_file(&temp, PrivateFile::Temp).map_err(as_error)?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
         .map_err(as_error)?;
@@ -150,22 +130,15 @@ pub fn append_line_private(path: &Path, line: &[u8]) -> Result<(), WriteError> {
         path: path.to_path_buf(),
         source,
     };
-    // See APPEND_FLAGS. A FIFO is refused below.
-    let refused_or = |source: std::io::Error| {
+    // See PrivateFile::AppendLog: a symlink is refused, a FIFO does not
+    // block (it is refused below).
+    let mut file = os_fs::create_private_file(path, PrivateFile::AppendLog).map_err(|source| {
         if os_fs::is_symlink_refusal(&source) {
             WriteError::Symlink(path.to_path_buf())
         } else {
             as_error(source)
         }
-    };
-    let mut file = os_fs::apply_open_flags(
-        OpenOptions::new().read(true).append(true).create(true),
-        APPEND_FLAGS,
-    )
-    .open(path)
-    .map_err(refused_or)?;
-    // macOS: no call (O_NOFOLLOW already refused a symlink).
-    os_fs::check_opened(&file, APPEND_FLAGS).map_err(refused_or)?;
+    })?;
     check_opened_file(&file, path)?;
     let mut bytes = Vec::with_capacity(line.len() + 1);
     if !ends_with_newline(&mut file).map_err(as_error)? {

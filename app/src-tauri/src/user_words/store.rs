@@ -59,7 +59,6 @@ fn read_current(path: &Path, follow: bool) -> Result<Option<(Vec<u8>, Stamp)>, E
     // O_NONBLOCK / O_NOCTTY as in the reader: a FIFO or a terminal at the
     // path neither blocks the open nor becomes the controlling terminal.
     let flags = OpenFlags {
-        private: false,
         no_follow: !follow,
         no_block: true,
         no_ctty: true,

@@ -32,7 +32,7 @@ use nogoji_model::romaji_full::user_words::{
 };
 
 use crate::platform::os::fs::{self as os_fs, FileIdentity};
-use crate::platform::{LinkMode, OpenFlags};
+use crate::platform::{LinkMode, OpenFlags, PrivateFile};
 
 pub mod edit;
 pub mod store;
@@ -43,17 +43,9 @@ pub const FILE_NAME: &str = "words.txt";
 /// refused). O_NOCTTY: a terminal swapped in is never made the controlling
 /// one. Neither changes how a regular file is read.
 const READ_FLAGS: OpenFlags = OpenFlags {
-    private: false,
     no_follow: false,
     no_block: true,
     no_ctty: true,
-};
-/// A new file for its owner only; never follows a symlink.
-const CREATE_FLAGS: OpenFlags = OpenFlags {
-    private: true,
-    no_follow: true,
-    no_block: false,
-    no_ctty: false,
 };
 
 /// The size limit as a file length.
@@ -351,18 +343,11 @@ pub fn create_if_missing(path: &Path) -> Result<bool, FailureKind> {
     }
     // O_EXCL (create_new) never follows a symlink and never replaces a file
     // that appeared after the check above.
-    let mut file: File = match os_fs::apply_open_flags(
-        OpenOptions::new().write(true).create_new(true),
-        CREATE_FLAGS,
-    )
-    .open(path)
-    {
+    let mut file: File = match os_fs::create_private_file(path, PrivateFile::NewNoFollow) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::AlreadyExists => return Ok(false),
         Err(_) => return Err(FailureKind::Create),
     };
-    // macOS: no call (O_NOFOLLOW already refused a symlink).
-    os_fs::check_opened(&file, CREATE_FLAGS).map_err(|_| FailureKind::Create)?;
     file.write_all(header().as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|_| FailureKind::Create)?;

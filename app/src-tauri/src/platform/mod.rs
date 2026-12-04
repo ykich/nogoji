@@ -67,12 +67,31 @@ pub enum ShellError {
     Failed(std::io::Error),
 }
 
-/// What an open must guarantee beyond the access mode (see
+/// Which owner-only file `os::fs::create_private_file` opens: one kind per
+/// place that creates one. The OS module creates the file for its owner
+/// only from the first moment (macOS: mode 0600), never by narrowing it
+/// afterwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateFile {
+    /// The temp file written and then renamed over its target (fsutil):
+    /// write only; must not exist yet, so a planted symlink is not followed.
+    Temp,
+    /// A download's `.part` file: read and write; must not exist yet.
+    DownloadPart,
+    /// A log that lines are appended to (feedback.jsonl): read and append,
+    /// created if missing. A symlink at the path is refused (macOS:
+    /// O_NOFOLLOW, closing the gap after the caller's symlink check) and a
+    /// FIFO never blocks the open (macOS: O_NONBLOCK; the caller refuses it).
+    AppendLog,
+    /// A new file filled once (words.txt with its header): write only; must
+    /// not exist yet, and a symlink is refused (macOS: O_NOFOLLOW).
+    NewNoFollow,
+}
+
+/// What a read-only open must guarantee beyond the access mode (see
 /// `os::fs::apply_open_flags`). Each OS maps these to its own flags.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenFlags {
-    /// A file this open creates is for its owner only (macOS: mode 0600).
-    pub private: bool,
     /// A symlink at the path is refused, not followed (macOS: O_NOFOLLOW).
     pub no_follow: bool,
     /// A FIFO or device at the path does not block the open (macOS:

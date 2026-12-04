@@ -15,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-use crate::platform::{LinkMode, OpenFlags};
+use crate::platform::{LinkMode, OpenFlags, PrivateFile};
 
 /// Mode of a folder only its owner may use.
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -147,13 +147,43 @@ pub fn restrict_dir(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, Permissions::from_mode(PRIVATE_DIR_MODE))
 }
 
-/// Sets what `flags` ask for on `options`, in one go. macOS: mode `0600`
-/// when `private`, then `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY` as asked,
-/// set with a single `custom_flags` (a second call would replace, not add).
+/// Creates (or for [`PrivateFile::AppendLog`], opens) the owner-only file
+/// `kind` names. macOS: exactly the open each caller made before, with mode
+/// `0600`:
+///
+/// | kind | access | create | custom flags |
+/// |---|---|---|---|
+/// | `Temp` | write | new | none |
+/// | `DownloadPart` | read, write | new | none |
+/// | `AppendLog` | read, append | if missing | `O_NOFOLLOW \| O_NONBLOCK` |
+/// | `NewNoFollow` | write | new | `O_NOFOLLOW` |
+pub fn create_private_file(path: &Path, kind: PrivateFile) -> std::io::Result<File> {
+    private_file_options(kind).open(path)
+}
+
+fn private_file_options(kind: PrivateFile) -> OpenOptions {
+    let mut options = OpenOptions::new();
+    match kind {
+        PrivateFile::Temp => options.write(true).create_new(true),
+        PrivateFile::DownloadPart => options.read(true).write(true).create_new(true),
+        PrivateFile::AppendLog => options
+            .read(true)
+            .append(true)
+            .create(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK),
+        PrivateFile::NewNoFollow => options
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW),
+    };
+    options.mode(PRIVATE_FILE_MODE);
+    options
+}
+
+/// Sets what `flags` ask for on `options` (a read-only open), in one go.
+/// macOS: `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY` as asked, set with a
+/// single `custom_flags` (a second call would replace, not add).
 pub fn apply_open_flags(options: &mut OpenOptions, flags: OpenFlags) -> &mut OpenOptions {
-    if flags.private {
-        options.mode(PRIVATE_FILE_MODE);
-    }
     let mut bits = 0;
     if flags.no_follow {
         bits |= libc::O_NOFOLLOW;
@@ -174,8 +204,9 @@ pub fn check_opened(_file: &File, _flags: OpenFlags) -> std::io::Result<()> {
     Ok(())
 }
 
-/// True when an open with [`OpenFlags::no_follow`] failed because the path
-/// is a symlink. macOS: `ELOOP`.
+/// True when an open with [`OpenFlags::no_follow`] (or a
+/// [`create_private_file`] that refuses symlinks) failed because the path is
+/// a symlink. macOS: `ELOOP`.
 pub fn is_symlink_refusal(error: &std::io::Error) -> bool {
     error.raw_os_error() == Some(libc::ELOOP)
 }
@@ -211,6 +242,57 @@ pub fn tighten_file(file: &File, metadata: &Metadata) -> std::io::Result<Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each kind opens exactly as its caller did before it moved here
+    /// (466bb98): same access, create mode, mode and custom flags.
+    #[test]
+    fn private_files_open_with_the_callers_former_options() {
+        let expected = [
+            (
+                PrivateFile::Temp,
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(PRIVATE_FILE_MODE)
+                    .clone(),
+            ),
+            (
+                PrivateFile::DownloadPart,
+                OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create_new(true)
+                    .mode(PRIVATE_FILE_MODE)
+                    .clone(),
+            ),
+            (
+                PrivateFile::AppendLog,
+                OpenOptions::new()
+                    .read(true)
+                    .append(true)
+                    .create(true)
+                    .mode(PRIVATE_FILE_MODE)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .clone(),
+            ),
+            (
+                PrivateFile::NewNoFollow,
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(PRIVATE_FILE_MODE)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .clone(),
+            ),
+        ];
+        for (kind, options) in expected {
+            assert_eq!(
+                format!("{:?}", private_file_options(kind)),
+                format!("{options:?}"),
+                "{kind:?}"
+            );
+        }
+    }
 
     /// The log line stays `<path> was mode 644; tightened to 600`, as it was
     /// when fsutil wrote it.

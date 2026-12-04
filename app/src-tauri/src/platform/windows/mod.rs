@@ -214,7 +214,7 @@ pub mod fs {
     use std::fs::{File, Metadata, OpenOptions};
     use std::path::Path;
 
-    use crate::platform::{LinkMode, OpenFlags};
+    use crate::platform::{LinkMode, OpenFlags, PrivateFile};
 
     /// Volume serial number and file id (`FileIdInfo`).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +279,10 @@ pub mod fs {
 
     pub fn restrict_dir(path: &Path) -> std::io::Result<()> {
         unimplemented!("windows: fs::restrict_dir")
+    }
+
+    pub fn create_private_file(path: &Path, kind: PrivateFile) -> std::io::Result<File> {
+        unimplemented!("windows: fs::create_private_file")
     }
 
     pub fn apply_open_flags(options: &mut OpenOptions, flags: OpenFlags) -> &mut OpenOptions {
