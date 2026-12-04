@@ -165,6 +165,11 @@ fn an_unsupported_volume_is_its_own_reason_and_logged_once() {
     );
     let failed = State::Failed(unsupported, None);
     assert_eq!(decide(failed, Seen::Unsupported), Decision::Keep);
+    // A change of reason is a new failure, logged again.
+    assert_eq!(
+        decide(State::Failed(FailureKind::Stat, None), Seen::Unsupported),
+        Decision::Fail(unsupported, None)
+    );
     assert_eq!(
         decide(failed, Seen::StatFailed),
         Decision::Fail(FailureKind::Stat, None)

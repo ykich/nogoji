@@ -170,6 +170,58 @@ mod tests {
             .contains("~/AppData/Local/nogoji/models"));
     }
 
+    /// The macOS file as it was before the template had OS words, byte for
+    /// byte.
+    #[cfg(target_os = "macos")]
+    const MACOS_TEXT: &str = r#"# nogoji の設定ファイルです。書き換えたら nogoji を起動し直してください。
+
+# 文章を修正するショートカット。設定画面からも変更できます。
+# 書き方の例: "Ctrl+Option+X"、"Cmd+Shift+J"
+hotkey = "Ctrl+Option+X"
+
+# コピー (⌘C) を送ってから、選択した文章が届くのを待つ上限 (ミリ秒)。
+copy_timeout_ms = 500
+
+# 貼り付け (⌘V) を送ってから、元のクリップボードへ戻すまでの待ち (ミリ秒)。
+restore_delay_ms = 300
+
+# 元のアプリが前面に戻ってから、貼り付けを送るまでの追加の待ち (ミリ秒)。
+paste_delay_ms = 100
+
+# モデルを置くフォルダ。指定しなければ、設定ファイルと同じ場所の models を使います。
+# models_dir = "~/Library/Application Support/nogoji/models"
+
+# モデルと辞書のファイル。models_dir からの相対名か、絶対パスで書きます。
+zenz_model = "zenz-v3.2-small-Q5_K_M.gguf"
+q_model = "nogoji-proofread-v1-Q8_0.gguf"
+sudachi_dict = "system.dic"
+
+# 段階2（小さな言語モデルでの見直し）を使うか。false にすると段階1 だけで修正します。
+stage2_enabled = true
+
+# 英字のまま残った打ち間違い（例: 詳細はmール → メール）を、ローマ字に戻して修正するか。
+romaji_enabled = true
+
+# 修正の強さ。"conservative"（控えめ。正しい文をなるべく変えない）か "strong"（強め。同じ読みの漢字の
+# 取り違えをもっと修正する。正しい文を変えることも少し増える）。設定画面からも変えられます。
+strength = "strong"
+
+# 何も選んでいないときに、カーソルのある入力欄の全文を修正するか（⌘A を送ってから読み取ります）。
+# 設定画面からも変えられます。やめた（Esc）ときは選択を解き、カーソルは文の末尾に移ります。
+select_all_when_empty = false
+
+# ひらがなで書くのがふつうの語を、最後にひらがなにするか（例: 殆ど → ほとんど、書いて下さい → 書いてください）。
+# 修正の強さには関わりません。設定画面からも変えられます。
+kana_style = true
+"#;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macos_file_is_unchanged_byte_for_byte() {
+        assert_eq!(default_text(), MACOS_TEXT);
+        assert_eq!(text_for(&MACOS), MACOS_TEXT);
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn the_macos_file_keeps_its_mac_words() {
