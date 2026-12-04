@@ -356,6 +356,132 @@ mod tests {
         assert_eq!(std::fs::read(&target).expect("read"), b"keep");
     }
 
+    #[cfg(windows)]
+    mod windows {
+        use super::*;
+        use crate::platform::os::fs::testing::{junction, open_to_others, others, owner_only};
+
+        #[test]
+        fn writes_the_content_as_a_private_file() {
+            let dir = TempDir::new("win-write");
+            open_to_others(&dir.0);
+            let path = dir.0.join("config.toml");
+            write_private_atomically(&path, b"a = 1\n").expect("write");
+            assert_eq!(std::fs::read(&path).expect("read"), b"a = 1\n");
+            assert!(owner_only(&path), "{:?}", others(&path));
+            assert!(!temp_path(&path).exists());
+        }
+
+        #[test]
+        fn replaces_an_existing_file_others_may_use_with_a_private_one() {
+            let dir = TempDir::new("win-replace");
+            let path = dir.0.join("config.toml");
+            std::fs::write(&path, "old").expect("seed");
+            open_to_others(&path);
+            write_private_atomically(&path, b"new").expect("write");
+            assert_eq!(std::fs::read(&path).expect("read"), b"new");
+            assert!(owner_only(&path), "{:?}", others(&path));
+        }
+
+        #[test]
+        fn refuses_a_junction_target_and_leaves_it_alone() {
+            let dir = TempDir::new("win-junction");
+            let managed = dir.0.join("managed");
+            std::fs::create_dir(&managed).expect("mkdir");
+            let path = dir.0.join("config.toml");
+            junction(&path, &managed);
+            let error = write_private_atomically(&path, b"new").expect_err("refused");
+            assert!(matches!(error, WriteError::Symlink(_)));
+            assert!(std::fs::symlink_metadata(&path)
+                .expect("still there")
+                .file_type()
+                .is_symlink());
+            let error = append_line_private(&path, b"x\n").expect_err("refused");
+            assert!(matches!(error, WriteError::Symlink(_)));
+            assert_eq!(std::fs::read_dir(&managed).expect("list").count(), 0);
+        }
+
+        #[test]
+        fn a_planted_temp_junction_is_not_followed() {
+            let dir = TempDir::new("win-temp-link");
+            let victim = dir.0.join("victim");
+            std::fs::create_dir(&victim).expect("mkdir");
+            let path = dir.0.join("window-state.json");
+            junction(&temp_path(&path), &victim);
+            // `remove_file` cannot remove a folder link on Windows, so the
+            // write stops (macOS removes the planted link and goes on).
+            // Either way nothing lands in the link's target.
+            let error = write_private_atomically(&path, b"{}").expect_err("stops");
+            assert!(matches!(error, WriteError::Io { .. }), "{error}");
+            assert_eq!(std::fs::read_dir(&victim).expect("list").count(), 0);
+            assert!(!path.exists());
+        }
+
+        #[test]
+        fn append_creates_a_private_file_and_adds_lines() {
+            let dir = TempDir::new("win-append");
+            open_to_others(&dir.0);
+            let path = dir.0.join("feedback.jsonl");
+            append_line_private(&path, b"{\"a\":1}\n").expect("first");
+            append_line_private(&path, b"{\"a\":2}\n").expect("second");
+            assert_eq!(
+                std::fs::read(&path).expect("read"),
+                b"{\"a\":1}\n{\"a\":2}\n"
+            );
+            assert!(owner_only(&path), "{:?}", others(&path));
+        }
+
+        #[test]
+        fn append_tightens_a_file_others_may_use() {
+            let dir = TempDir::new("win-append-acl");
+            let path = dir.0.join("feedback.jsonl");
+            std::fs::write(&path, b"{}\n").expect("seed");
+            open_to_others(&path);
+            append_line_private(&path, b"{}\n").expect("append");
+            assert!(owner_only(&path), "{:?}", others(&path));
+        }
+
+        #[test]
+        fn append_refuses_a_folder() {
+            let dir = TempDir::new("win-append-dir");
+            let path = dir.0.join("feedback.jsonl");
+            std::fs::create_dir(&path).expect("mkdir");
+            append_line_private(&path, b"x\n").expect_err("refused");
+        }
+
+        #[test]
+        fn directories_are_created_private() {
+            let dir = TempDir::new("win-dirs");
+            open_to_others(&dir.0);
+            let nested = dir.0.join("nogoji").join("models");
+            create_private_dir(&nested).expect("create");
+            assert!(owner_only(&nested), "{:?}", others(&nested));
+            assert!(owner_only(&dir.0.join("nogoji")));
+        }
+
+        #[test]
+        fn ensure_private_dir_leaves_a_junction_alone() {
+            let dir = TempDir::new("win-dir-link");
+            let elsewhere = dir.0.join("elsewhere");
+            std::fs::create_dir(&elsewhere).expect("mkdir");
+            open_to_others(&elsewhere);
+            let link = dir.0.join("nogoji");
+            junction(&link, &elsewhere);
+            ensure_private_dir(&link).expect("ensure");
+            assert!(!owner_only(&elsewhere), "the link target keeps its DACL");
+        }
+
+        #[test]
+        fn ensure_private_dir_tightens_an_existing_directory() {
+            let dir = TempDir::new("win-tighten");
+            let own = dir.0.join("nogoji");
+            std::fs::create_dir(&own).expect("mkdir");
+            open_to_others(&own);
+            ensure_private_dir(&own).expect("ensure");
+            assert!(owner_only(&own), "{:?}", others(&own));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn directories_are_created_private() {

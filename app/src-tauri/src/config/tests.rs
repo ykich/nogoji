@@ -346,6 +346,61 @@ fn existing_own_folders_are_tightened_on_load() {
     cleanup(&paths);
 }
 
+#[cfg(windows)]
+#[test]
+fn save_hotkey_refuses_a_symlinked_config_and_keeps_the_target() {
+    use crate::platform::os::fs::testing::symlink_file;
+    let paths = temp_paths("win-symlink");
+    std::fs::create_dir_all(&paths.data_dir).expect("dir");
+    let managed = paths.data_dir.join("managed.toml");
+    std::fs::write(&managed, "# managed by chezmoi\n").expect("write");
+    if symlink_file(&paths.config_file, &managed) {
+        let error = save_hotkey(&paths, &hotkey("Ctrl+Shift+J")).expect_err("refused");
+        assert!(matches!(error, ConfigError::Symlink(_)), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&managed).expect("read"),
+            "# managed by chezmoi\n"
+        );
+    }
+    cleanup(&paths);
+}
+
+#[cfg(windows)]
+#[test]
+fn created_files_and_folders_are_owner_only() {
+    use crate::platform::os::fs::testing::{open_to_others, others, owner_only};
+    let paths = temp_paths("win-acl");
+    let root = paths.data_dir.parent().expect("test root");
+    std::fs::create_dir_all(root).expect("dir");
+    open_to_others(root);
+    load_or_create(&paths).expect("load");
+    for path in [
+        &paths.config_file,
+        &paths.data_dir,
+        &paths.default_models_dir,
+    ] {
+        assert!(owner_only(path), "{}: {:?}", path.display(), others(path));
+    }
+    cleanup(&paths);
+}
+
+#[cfg(windows)]
+#[test]
+fn existing_own_folders_are_made_owner_only_on_load() {
+    use crate::platform::os::fs::testing::{open_to_others, others, owner_only};
+    let paths = temp_paths("win-tighten");
+    std::fs::create_dir_all(&paths.default_models_dir).expect("dirs");
+    for dir in [&paths.data_dir, &paths.default_models_dir] {
+        open_to_others(dir);
+    }
+    std::fs::write(&paths.config_file, "").expect("write");
+    load_or_create(&paths).expect("load");
+    for dir in [&paths.data_dir, &paths.default_models_dir] {
+        assert!(owner_only(dir), "{}: {:?}", dir.display(), others(dir));
+    }
+    cleanup(&paths);
+}
+
 #[test]
 fn save_hotkey_backs_up_an_invalid_file_before_replacing_it() {
     let paths = temp_paths("backup");

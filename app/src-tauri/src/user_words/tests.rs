@@ -423,3 +423,84 @@ fn log_lines_never_carry_words() {
     assert_eq!(line, "user_words reload entries=1 skipped=1");
     assert!(log_line(&Refresh::Unchanged).is_none());
 }
+
+/// The same refresh rules on Windows (DACLs for modes, a folder for a FIFO,
+/// a file symlink only where Developer Mode allows one).
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::platform::os::fs::testing::{lock, others, owner_only, symlink_file, unlock};
+
+    #[test]
+    fn fixing_only_the_permissions_retries_an_unreadable_file() {
+        let root = temp_dir("win-acl");
+        let path = root.join(FILE_NAME);
+        write_at(&path, "Zenn\n", 1_000);
+        lock(&path);
+        let mut file = UserWordsFile::new(path.clone());
+        let unreadable = file.refresh();
+        // Windows reads a file's id and change time through a handle, and
+        // a file the user may not open cannot give one: the look fails
+        // (macOS: the look works and the open fails).
+        assert!(
+            matches!(unreadable, Refresh::Failed(FailureKind::Stat)),
+            "{unreadable:?}"
+        );
+        assert!(matches!(file.refresh(), Refresh::Unchanged), "logged once");
+        unlock(&path);
+        assert_eq!(replaced(file.refresh()).0.len(), 1);
+        cleanup(&root);
+    }
+
+    #[test]
+    fn symlinks_are_followed_like_config_toml() {
+        let root = temp_dir("win-symlink");
+        let target = root.join("managed-words.txt");
+        let path = root.join(FILE_NAME);
+        write_at(&target, "Hono\n", 5);
+        if symlink_file(&path, &target) {
+            let mut file = UserWordsFile::new(path.clone());
+            let (entries, _, _) = replaced(file.refresh());
+            assert_eq!(entries, [("hono".to_owned(), "Hono".to_owned())]);
+            write_at(&target, "Hono\nZenn\n", 6);
+            assert_eq!(replaced(file.refresh()).0.len(), 2);
+            std::fs::remove_file(&target).expect("delete target");
+            assert_eq!(replaced(file.refresh()).0.len(), 0);
+            assert_eq!(create_if_missing(&path), Ok(false));
+        }
+        cleanup(&root);
+    }
+
+    #[test]
+    fn a_folder_is_refused() {
+        let root = temp_dir("win-folder");
+        let path = root.join(FILE_NAME);
+        std::fs::create_dir(&path).expect("mkdir");
+        assert_eq!(read(&path).map(|_| ()), Err(FailureKind::NotFile));
+        let mut file = UserWordsFile::new(path);
+        assert!(matches!(
+            file.refresh(),
+            Refresh::Failed(FailureKind::NotFile)
+        ));
+        cleanup(&root);
+    }
+
+    #[test]
+    fn the_header_is_created_once_and_holds_no_words() {
+        let root = temp_dir("win-header");
+        let path = root.join(FILE_NAME);
+        assert_eq!(create_if_missing(&path), Ok(true));
+        assert_eq!(create_if_missing(&path), Ok(false));
+        let words = parse_user_words_bytes(&std::fs::read(&path).expect("read")).expect("small");
+        assert!(words.is_empty() && words.skipped_count() == 0);
+        assert!(owner_only(&path), "{:?}", others(&path));
+        write_at(&path, "Zenn\n", 5);
+        assert_eq!(create_if_missing(&path), Ok(false));
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "Zenn\n");
+        assert_eq!(
+            create_if_missing(&root.join("no-such-dir").join(FILE_NAME)),
+            Err(FailureKind::Create)
+        );
+        cleanup(&root);
+    }
+}

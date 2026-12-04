@@ -219,3 +219,77 @@ fn log_lines_carry_counts_and_kinds_but_no_words() {
     assert_eq!(line, "user_words edit failed op=add kind=duplicate");
     assert!(!line.to_lowercase().contains("kibako"));
 }
+
+/// The same file rules on Windows: DACLs for modes, a folder for "not a
+/// regular file" (Windows has no FIFO a path can name), and a file symlink
+/// only where Developer Mode allows one.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::platform::os::fs::testing::{open_to_others, others, owner_only, symlink_file};
+
+    #[test]
+    fn add_to_a_missing_file_creates_it_with_the_header() {
+        let dir = TempDir::new("win-add-missing");
+        open_to_others(&dir.0);
+        let list = add(&dir.words(), "Zenn").expect("add");
+        assert_eq!(list.entries, ["Zenn"]);
+        assert_eq!(read(&dir.words()), format!("{}Zenn\n", header()));
+        assert!(owner_only(&dir.words()), "{:?}", others(&dir.words()));
+    }
+
+    #[test]
+    fn add_and_remove_rewrite_the_file_and_keep_the_other_lines() {
+        let dir = TempDir::new("win-add-remove");
+        let path = dir.words();
+        std::fs::write(&path, "# mine\n\nZenn\nde\n").expect("seed");
+        open_to_others(&path);
+        let list = add(&path, "Hono").expect("add");
+        assert_eq!(list.entries, ["Zenn", "Hono"]);
+        assert_eq!(list.skipped, 1);
+        assert_eq!(read(&path), "# mine\n\nZenn\nde\nHono\n");
+        assert!(owner_only(&path), "{:?}", others(&path));
+        let list = remove(&path, "Zenn").expect("remove");
+        assert_eq!(list.entries, ["Hono"]);
+        assert_eq!(read(&path), "# mine\n\nde\nHono\n");
+        assert!(!path.with_file_name("words.txt.tmp").exists());
+    }
+
+    #[test]
+    fn a_symlink_is_listed_but_never_rewritten() {
+        let dir = TempDir::new("win-symlink");
+        let managed = dir.0.join("managed.txt");
+        std::fs::write(&managed, "Zenn\n").expect("seed");
+        let path = dir.words();
+        if !symlink_file(&path, &managed) {
+            return;
+        }
+        let list = list(&path).expect("list");
+        assert_eq!(list.entries, ["Zenn"]);
+        assert_eq!(list.blocked, Some(EditError::Symlink));
+        assert_eq!(add(&path, "Hono"), Err(EditError::Symlink));
+        assert_eq!(remove(&path, "Zenn"), Err(EditError::Symlink));
+        assert_eq!(read(&managed), "Zenn\n");
+    }
+
+    #[test]
+    fn a_dangling_symlink_is_not_replaced() {
+        let dir = TempDir::new("win-dangling");
+        let path = dir.words();
+        if !symlink_file(&path, &dir.0.join("gone.txt")) {
+            return;
+        }
+        assert_eq!(add(&path, "Zenn"), Err(EditError::Symlink));
+        assert!(!dir.0.join("gone.txt").exists());
+    }
+
+    #[test]
+    fn a_folder_is_neither_read_nor_written() {
+        let dir = TempDir::new("win-not-file");
+        let path = dir.words();
+        std::fs::create_dir(&path).expect("folder");
+        assert_eq!(list(&path), Err(EditError::NotFile));
+        assert_eq!(add(&path, "Zenn"), Err(EditError::NotFile));
+        assert!(path.is_dir());
+    }
+}

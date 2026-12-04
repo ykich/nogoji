@@ -331,3 +331,236 @@ fn a_private_models_folder_behind_a_link_is_accepted() {
         .expect("downloaded");
     assert_eq!(std::fs::read(models.join("zenz")).expect("read"), b"zenz");
 }
+
+/// The same checks on Windows, with junctions for links and DACLs for
+/// modes. A folder junction stands in for every symlink: creating a symlink
+/// needs Developer Mode.
+#[cfg(windows)]
+mod windows {
+    use super::*;
+    use crate::platform::os::fs::testing::{
+        junction, lock, open_to_others, others, owner_only, readable_by_others, unlock,
+    };
+
+    #[test]
+    fn the_models_folder_is_created_or_made_owner_only() {
+        let dir = TempDir::new("win-dest-acl");
+        let asset = plain_asset(AssetId::Zenz, b"zenz");
+        let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        run_with(&one(asset, &dir.join("new").join("zenz")), &transport)
+            .0
+            .expect("downloaded");
+        assert!(
+            owner_only(&dir.join("new")),
+            "{:?}",
+            others(&dir.join("new"))
+        );
+        assert!(owner_only(&dir.join("new").join("zenz")));
+
+        let existing = dir.join("existing");
+        std::fs::create_dir(&existing).expect("mkdir");
+        open_to_others(&existing);
+        let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        run_with(&one(asset, &existing.join("zenz")), &transport)
+            .0
+            .expect("downloaded");
+        assert!(owner_only(&existing), "{:?}", others(&existing));
+    }
+
+    #[test]
+    fn a_models_folder_behind_a_junction_keeps_its_acl() {
+        let dir = TempDir::new("win-dest-dir-link");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("mkdir");
+        readable_by_others(&elsewhere);
+        junction(&dir.join("models"), &elsewhere);
+        let asset = plain_asset(AssetId::Zenz, b"zenz");
+        let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        run_with(&one(asset, &dir.join("models").join("zenz")), &transport)
+            .0
+            .expect("downloaded");
+        assert!(!owner_only(&elsewhere), "left as it was");
+        assert_eq!(
+            std::fs::read(elsewhere.join("zenz")).expect("read"),
+            b"zenz"
+        );
+    }
+
+    #[test]
+    fn a_junction_or_folder_at_a_destination_is_refused_before_any_download() {
+        let dir = TempDir::new("win-dest-unsafe");
+        let zenz = plain_asset(AssetId::Zenz, b"zenz");
+        let q = plain_asset(AssetId::Proofread, b"proofread");
+        let target = dir.join("target");
+        std::fs::create_dir(&target).expect("mkdir");
+        junction(&dir.join("q"), &target);
+        let transport = FakeTransport::new()
+            .serve(zenz.url, b"zenz")
+            .serve(q.url, b"proofread");
+        let plan = plan(&[
+            Target::new(zenz, Some(dir.join("zenz"))),
+            Target::new(q, Some(dir.join("q"))),
+        ]);
+        let (result, _) = run_with(&plan, &transport);
+        assert_eq!(
+            result,
+            Err(DownloadError::UnsafeDestination {
+                reason: UnsafeReason::Symlink
+            })
+        );
+        assert!(transport.requests().is_empty());
+        assert!(std::fs::symlink_metadata(dir.join("q"))
+            .expect("link kept")
+            .file_type()
+            .is_symlink());
+
+        std::fs::create_dir(dir.join("folder")).expect("mkdir");
+        let folder = one(plain_asset(AssetId::Zenz, b"zenz"), &dir.join("folder"));
+        assert_eq!(
+            run_with(&folder, &transport).0,
+            Err(DownloadError::UnsafeDestination {
+                reason: UnsafeReason::NotFile
+            })
+        );
+    }
+
+    #[test]
+    fn a_destination_that_cannot_be_looked_at_is_an_io_error_not_a_folder() {
+        let dir = TempDir::new("win-dest-stat");
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).expect("mkdir");
+        lock(&locked);
+        let asset = plain_asset(AssetId::Zenz, b"zenz");
+        let plan = one(asset, &locked.join("zenz"));
+        let result = run_with(&plan, &FakeTransport::new()).0;
+        unlock(&locked);
+        assert_eq!(plan.needed_ids(), [AssetId::Zenz]);
+        // Windows skips traverse checks, so the destination inside looks
+        // missing (macOS: stat fails there). The step that then cannot open
+        // the folder, to make it owner-only, is the I/O error.
+        assert_eq!(
+            result,
+            Err(DownloadError::Io {
+                op: IoOp::CreateDir
+            })
+        );
+    }
+
+    /// `remove_file` cannot remove a folder link on Windows, so a planted
+    /// `.part` junction stops the job (macOS removes the link and goes on).
+    /// Either way nothing is written through it.
+    #[test]
+    fn a_planted_part_junction_is_not_followed() {
+        let dir = TempDir::new("win-dest-stale");
+        let body = b"zenz model";
+        let asset = plain_asset(AssetId::Zenz, body);
+        let dest = dir.join("zenz.gguf");
+        let victim = dir.join("victim");
+        std::fs::create_dir(&victim).expect("mkdir");
+        junction(&part(&dest), &victim);
+        let transport = FakeTransport::new().serve(asset.url, body);
+        let result = run_with(&one(asset, &dest), &transport).0;
+        assert_eq!(
+            result,
+            Err(DownloadError::Io {
+                op: IoOp::RemoveStale
+            })
+        );
+        assert_eq!(std::fs::read_dir(&victim).expect("list").count(), 0);
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn a_part_junction_planted_during_the_job_is_not_followed() {
+        let dir = TempDir::new("win-dest-planted-part");
+        let zenz = plain_asset(AssetId::Zenz, b"zenz model");
+        let q = plain_asset(AssetId::Proofread, b"proofread model");
+        let victim = dir.join("victim");
+        std::fs::create_dir(&victim).expect("mkdir");
+        let q_part = part(&dir.join("q"));
+        let planted_victim = victim.clone();
+        let mut reply = Reply::body(b"zenz model", 4);
+        reply.hook = Some(Box::new(move |served| {
+            if served == 0 {
+                junction(&q_part, &planted_victim);
+            }
+        }));
+        let transport = FakeTransport::new()
+            .reply(zenz.url, Ok(reply))
+            .serve(q.url, b"proofread model");
+        let plan = plan(&[
+            Target::new(zenz, Some(dir.join("zenz"))),
+            Target::new(q, Some(dir.join("q"))),
+        ]);
+        run_with(&plan, &transport)
+            .0
+            .expect_err("stops at the junction");
+        assert_eq!(std::fs::read_dir(&victim).expect("list").count(), 0);
+        assert!(!dir.join("q").exists());
+    }
+
+    #[test]
+    fn a_destination_that_becomes_a_junction_during_the_download_is_left_alone() {
+        let dir = TempDir::new("win-dest-late-link");
+        let body = b"zenz model";
+        let asset = plain_asset(AssetId::Zenz, body);
+        let dest = dir.join("zenz");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("mkdir");
+        let (link, target) = (dest.clone(), elsewhere.clone());
+        let mut reply = Reply::body(body, 4);
+        reply.hook = Some(Box::new(move |served| {
+            if served == 1 {
+                junction(&link, &target);
+            }
+        }));
+        let transport = FakeTransport::new().reply(asset.url, Ok(reply));
+        assert_eq!(
+            run_with(&one(asset, &dest), &transport).0,
+            Err(DownloadError::UnsafeDestination {
+                reason: UnsafeReason::Symlink
+            })
+        );
+        assert_eq!(std::fs::read_dir(&elsewhere).expect("list").count(), 0);
+        assert!(std::fs::symlink_metadata(&dest)
+            .expect("link kept")
+            .file_type()
+            .is_symlink());
+        assert!(!part(&dest).exists());
+    }
+
+    #[test]
+    fn a_models_folder_others_can_write_to_is_refused_before_any_download() {
+        let dir = TempDir::new("win-dest-writable");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("mkdir");
+        open_to_others(&elsewhere);
+        let models = dir.join("models");
+        junction(&models, &elsewhere);
+        let asset = plain_asset(AssetId::Zenz, b"zenz");
+        let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        assert_eq!(
+            run_with(&one(asset, &models.join("zenz")), &transport).0,
+            Err(DownloadError::UnsafeDestination {
+                reason: UnsafeReason::Folder
+            })
+        );
+        assert!(transport.requests().is_empty());
+        assert!(!models.join("zenz").exists());
+    }
+
+    #[test]
+    fn a_private_models_folder_behind_a_junction_is_accepted() {
+        let dir = TempDir::new("win-dest-private-link");
+        let elsewhere = dir.join("elsewhere");
+        crate::platform::os::fs::create_private_dir(&elsewhere).expect("mkdir");
+        let models = dir.join("models");
+        junction(&models, &elsewhere);
+        let asset = plain_asset(AssetId::Zenz, b"zenz");
+        let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        run_with(&one(asset, &models.join("zenz")), &transport)
+            .0
+            .expect("downloaded");
+        assert_eq!(std::fs::read(models.join("zenz")).expect("read"), b"zenz");
+    }
+}

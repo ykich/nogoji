@@ -276,4 +276,21 @@ mod tests {
         let targets = plan::app_targets(Some(dir.join(DEFAULT_ZENZ_MODEL)), None, None);
         assert_eq!(replaced(&plan::plan(&targets)), Vec::<AssetId>::new());
     }
+
+    /// Windows: a file symlink needs Developer Mode; without it there is
+    /// nothing to show here.
+    #[cfg(windows)]
+    #[test]
+    fn a_symlink_is_not_counted_as_replaced() {
+        use crate::platform::os::fs::testing::symlink_file;
+        let scratch = Scratch::new("win-symlink");
+        let dir = &scratch.0;
+        let elsewhere = dir.join("elsewhere.gguf");
+        std::fs::write(&elsewhere, b"short").expect("write");
+        if !symlink_file(&dir.join(DEFAULT_ZENZ_MODEL), &elsewhere) {
+            return;
+        }
+        let targets = plan::app_targets(Some(dir.join(DEFAULT_ZENZ_MODEL)), None, None);
+        assert_eq!(replaced(&plan::plan(&targets)), Vec::<AssetId>::new());
+    }
 }

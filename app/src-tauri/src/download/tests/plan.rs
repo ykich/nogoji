@@ -94,3 +94,32 @@ fn a_symlink_to_a_file_of_the_right_size_counts_as_present() {
         [AssetId::Proofread, AssetId::SudachiDict]
     );
 }
+
+/// Windows: a file symlink needs Developer Mode, so this part is skipped
+/// without it; a junction to a folder and a plain folder are always tested.
+#[cfg(windows)]
+#[test]
+fn a_symlink_to_a_file_of_the_right_size_counts_as_present() {
+    use crate::platform::os::fs::testing::{junction, symlink_file};
+    let dir = TempDir::new("win-plan-link");
+    let zenz = plain_asset(AssetId::Zenz, b"zenz model");
+    write(&dir.join("elsewhere"), b"zenz model");
+    let linked = symlink_file(&dir.join("zenz"), &dir.join("elsewhere"));
+    std::fs::create_dir(dir.join("target")).expect("mkdir");
+    junction(&dir.join("junction"), &dir.join("target"));
+    std::fs::create_dir(dir.join("folder")).expect("mkdir");
+    let q = plain_asset(AssetId::Proofread, b"proofread model");
+    let dict = plain_asset(AssetId::SudachiDict, b"dictionary");
+    let mut targets = vec![
+        Target::new(q, Some(dir.join("junction"))),
+        Target::new(dict, Some(dir.join("folder"))),
+    ];
+    if linked {
+        targets.push(Target::new(zenz, Some(dir.join("zenz"))));
+    }
+    // A junction and a folder are needed; the job then refuses them.
+    assert_eq!(
+        plan(&targets).needed_ids(),
+        [AssetId::Proofread, AssetId::SudachiDict]
+    );
+}
