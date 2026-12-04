@@ -3,22 +3,14 @@
 //! `platform/mod.rs`; nothing else leaves `platform`).
 //!
 //! - **`fs` is implemented**: owner-only files and folders, link refusal,
-//!   file identity. Its module doc says how each rule maps to Windows
-//!   (protected DACLs, name-surrogate reparse points, `FileIdInfo` +
-//!   `ChangeTime`, `ErrorKind::Unsupported` off NTFS/ReFS).
+//!   file identity, and the `.part` rename through its open handle. Its
+//!   module doc says how each rule maps to Windows (protected DACLs,
+//!   name-surrogate reparse points, `FileIdInfo` + `ChangeTime`,
+//!   `ErrorKind::Unsupported` off NTFS/ReFS).
 //! - **Everything else is still a compile-only stub**: every function
 //!   panics with `unimplemented!`, and the constants are placeholders. A
 //!   window handle is kept as `isize`, not as the `windows` crate's `HWND`,
 //!   so `Target` stays `Send + Sync`.
-//!
-//! # Still open in `fs`
-//!
-//! - **The download `.part` file** is renamed by path while open, so it is
-//!   shared with `FILE_SHARE_DELETE`. The plan: a seam function that renames
-//!   it through its handle (`SetFileInformationByHandle` with
-//!   `FileRenameInfoEx`), after which the share flag goes.
-//! - **A failed rename** of fsutil's `.tmp` file must remove it; that is
-//!   common code.
 //!
 //! # Open questions for the rest
 //!

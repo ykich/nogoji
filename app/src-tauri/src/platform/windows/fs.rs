@@ -30,6 +30,7 @@
 //!   only there so that a folder can be opened at all.
 
 mod identity;
+mod rename;
 mod security;
 #[cfg(test)]
 pub mod testing;
@@ -58,6 +59,7 @@ use windows::Win32::Storage::FileSystem::{
 
 use self::identity::info_by_handle;
 pub use self::identity::FileIdentity;
+pub use self::rename::rename_open;
 use self::security::{
     handle, io_error, wide_path, Inherit, PrivateDescriptor, Security, UserSid, Win32Io,
 };
@@ -260,17 +262,20 @@ fn owned_security(file: &File) -> std::io::Result<Security> {
 /// a planted link is never followed: the new kinds then fail, and
 /// `AppendLog` refuses it as a link.
 ///
-/// | kind | access | create |
-/// |---|---|---|
-/// | `Temp` | write | new |
-/// | `DownloadPart` | read, write | new |
-/// | `AppendLog` | read, append | if missing |
-/// | `NewNoFollow` | write | new |
+/// | kind | access | sharing | create |
+/// |---|---|---|---|
+/// | `Temp` | write | read, write, delete | new |
+/// | `DownloadPart` | read, write, delete | read, write | new |
+/// | `AppendLog` | read, append | read, write, delete | if missing |
+/// | `NewNoFollow` | write | read, write, delete | new |
 ///
-/// Every kind shares read, write and delete: the common code renames the
-/// temp and `.part` files by path, the `.part` file while it is open.
+/// `DownloadPart` is renamed through its handle ([`rename_open`], which
+/// needs `DELETE`) and shares no delete, so nobody can rename, replace or
+/// delete the `.part` file while it is open. The others are closed before
+/// the common code renames or removes them by path.
 struct Open {
     access: u32,
+    share: FILE_SHARE_MODE,
     disposition: FILE_CREATION_DISPOSITION,
 }
 
@@ -281,11 +286,16 @@ impl Open {
         let append = FILE_GENERIC_WRITE.0 & !FILE_WRITE_DATA.0;
         let (access, disposition) = match kind {
             PrivateFile::Temp | PrivateFile::NewNoFollow => (GENERIC_WRITE.0, CREATE_NEW),
-            PrivateFile::DownloadPart => (GENERIC_READ.0 | GENERIC_WRITE.0, CREATE_NEW),
+            PrivateFile::DownloadPart => (GENERIC_READ.0 | GENERIC_WRITE.0 | DELETE.0, CREATE_NEW),
             PrivateFile::AppendLog => (FILE_GENERIC_READ.0 | append, OPEN_ALWAYS),
+        };
+        let share = match kind {
+            PrivateFile::DownloadPart => FILE_SHARE_READ | FILE_SHARE_WRITE,
+            _ => share_all(),
         };
         Self {
             access,
+            share,
             disposition,
         }
     }
@@ -308,7 +318,7 @@ pub fn create_private_file(path: &Path, kind: PrivateFile) -> std::io::Result<Fi
         CreateFileW(
             &wide,
             open.access,
-            share_all(),
+            open.share,
             Some(&raw const attributes),
             open.disposition,
             flags,
@@ -467,14 +477,4 @@ pub fn tighten_file(file: &File, _metadata: &Metadata) -> std::io::Result<Option
         others,
         unprotected,
     }))
-}
-
-/// Renames `from`, which the caller holds open as `file`, to `to` (over a
-/// file already there).
-// TODO(windows batch 2): rename by handle (SetFileInformationByHandle
-// FileRenameInfoEx with FILE_RENAME_FLAG_REPLACE_IF_EXISTS |
-// FILE_RENAME_FLAG_POSIX_SEMANTICS), so the file renamed is the one held
-// open. Until then, a rename by path.
-pub fn rename_open(_file: &File, from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::rename(from, to)
 }

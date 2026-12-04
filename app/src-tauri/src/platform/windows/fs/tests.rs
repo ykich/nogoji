@@ -515,3 +515,99 @@ fn free_space_and_sync_dir_work_on_a_folder() {
     assert!(free_space(&dir.0).expect("free space") > 0);
     sync_dir(&dir.0).expect("sync");
 }
+
+#[test]
+fn rename_open_moves_the_held_file_over_an_existing_one() {
+    let dir = Scratch::new("rename-open");
+    let part = dir.0.join("model.gguf.part");
+    let dest = dir.0.join("model.gguf");
+    std::fs::write(&dest, b"old").expect("seed the destination");
+    let mut file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    file.write_all(b"new").expect("write");
+    let (_, held) = path_identity(&part, LinkMode::NoFollow).expect("look");
+    rename_open(&file, &part, &dest).expect("rename");
+    assert!(!part.exists());
+    let (_, moved) = path_identity(&dest, LinkMode::NoFollow).expect("look again");
+    assert_eq!(held.key, moved.key);
+    drop(file);
+    assert_eq!(std::fs::read(&dest).expect("read"), b"new");
+    assert!(owner_only(&dest), "{:?}", others(&dest));
+}
+
+#[test]
+fn rename_open_replaces_a_destination_someone_holds_open() {
+    let dir = Scratch::new("rename-open-busy");
+    let part = dir.0.join("model.gguf.part");
+    let dest = dir.0.join("model.gguf");
+    std::fs::write(&dest, b"old").expect("seed the destination");
+    // Someone reading the old file with delete sharing, as std does.
+    let reader = File::open(&dest).expect("hold the old file open");
+    let file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    rename_open(&file, &part, &dest).expect("rename over an open file");
+    drop((reader, file));
+    assert_eq!(std::fs::read(&dest).expect("read"), b"");
+}
+
+#[test]
+fn a_held_part_file_cannot_be_swapped_or_deleted_by_path() {
+    let dir = Scratch::new("part-locked");
+    let part = dir.0.join("model.gguf.part");
+    let file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    let other = dir.0.join("planted");
+    std::fs::write(&other, b"planted").expect("seed");
+    assert!(std::fs::remove_file(&part).is_err(), "deleted while held");
+    assert!(
+        std::fs::rename(&other, &part).is_err(),
+        "replaced while held"
+    );
+    assert!(
+        std::fs::rename(&part, dir.0.join("moved")).is_err(),
+        "moved while held"
+    );
+    drop(file);
+    assert!(part.exists() && other.exists());
+}
+
+#[test]
+fn rename_open_refuses_another_folder() {
+    let dir = Scratch::new("rename-open-folder");
+    let part = dir.0.join("model.gguf.part");
+    let file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    std::fs::create_dir(dir.0.join("sub")).expect("mkdir");
+    let error =
+        rename_open(&file, &part, &dir.0.join("sub").join("model.gguf")).expect_err("refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(part.exists());
+}
+
+#[test]
+fn the_older_rename_class_also_replaces_the_destination() {
+    use super::rename::set_rename;
+    use windows::Win32::Storage::FileSystem::FileRenameInfo;
+    let dir = Scratch::new("rename-plain");
+    let part = dir.0.join("model.gguf.part");
+    let dest = dir.0.join("model.gguf");
+    std::fs::write(&dest, b"old").expect("seed the destination");
+    let mut file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    file.write_all(b"new").expect("write");
+    let name: Vec<u16> = wide_path(&dest).expect("wide").to_vec();
+    // `ReplaceIfExists = TRUE`, as rename_open's fallback passes it.
+    set_rename(handle(&file), FileRenameInfo, 0x1, &name).expect("rename");
+    drop(file);
+    assert!(!part.exists());
+    assert_eq!(std::fs::read(&dest).expect("read"), b"new");
+}
+
+#[test]
+fn rename_open_does_not_replace_a_folder() {
+    let dir = Scratch::new("rename-open-onto-folder");
+    let part = dir.0.join("model.gguf.part");
+    let dest = dir.0.join("model.gguf");
+    std::fs::create_dir(&dest).expect("a folder where the file goes");
+    std::fs::write(dest.join("inside"), b"kept").expect("seed");
+    let file = create_private_file(&part, PrivateFile::DownloadPart).expect("create");
+    rename_open(&file, &part, &dest).expect_err("a folder is not replaced");
+    drop(file);
+    assert!(part.exists());
+    assert_eq!(std::fs::read(dest.join("inside")).expect("read"), b"kept");
+}
