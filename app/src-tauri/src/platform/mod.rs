@@ -1,6 +1,6 @@
-//! OS-specific code, one submodule per operating system. Only macOS exists
-//! today (the crate builds only there), so the `cfg` below is a marker for
-//! where a Windows module will sit later.
+//! OS-specific code, one submodule per operating system. The app runs only
+//! on macOS today; the Windows module is a compile-only stub (see
+//! `platform/windows/mod.rs`) that panics if called.
 //!
 //! Code outside `platform` names only `platform::os::…`, never an OS module
 //! directly: each OS module offers the same functions and types under the
@@ -12,11 +12,15 @@ use std::time::Duration;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 
 /// The OS module built for this target, under one name.
 pub mod os {
     #[cfg(target_os = "macos")]
     pub use super::macos::*;
+    #[cfg(windows)]
+    pub use super::windows::*;
 }
 
 /// Whether a look at a path follows a symlink there (see
