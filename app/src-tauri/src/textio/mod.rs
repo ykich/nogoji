@@ -52,6 +52,13 @@ pub(crate) fn recheck_can_drive(target: &Target, stage: &str) -> Result<(), Outc
         .map_err(Outcome::TargetRefused)
 }
 
+/// What the window says when the OS refused the target right before Cmd+V:
+/// that the paste stopped, then why (`refusal_text`, the refusal's own
+/// message). Takes the text, not the refusal, so it is testable on every OS.
+pub fn paste_refused_message(refusal_text: &str) -> String {
+    format!("貼り付けを中止しました。{refusal_text}")
+}
+
 /// Why a confirmed paste was dropped. Each has a short Japanese message for
 /// the window; none of them carries text content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +138,19 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), messages.len());
+    }
+
+    #[test]
+    fn a_refusal_at_the_paste_says_the_paste_stopped_then_why() {
+        let reason = "パスワードなどを入力する欄では修正しません。";
+        let message = paste_refused_message(reason);
+        assert!(message.starts_with("貼り付けを中止しました。"), "{message}");
+        assert!(message.contains(reason), "{message}");
+        assert!(!message.contains('\n'), "{message}");
+        // Never mistaken for one of the paste-abort messages.
+        for abort in PasteAbort::ALL {
+            assert_ne!(message, abort.message());
+        }
     }
 
     #[test]

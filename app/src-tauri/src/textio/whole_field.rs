@@ -27,7 +27,8 @@ const SELECT_ALL_SETTLE: Duration = Duration::from_millis(50);
 
 /// The whole text of the focused field and the changeCount after the copy.
 /// `Err` carries the outcome; a refusal holds the reason for the window.
-/// After any failure past Cmd+A, the selection is undone (→).
+/// After any failure past Cmd+A, the selection is undone (→), unless the
+/// target is no longer frontmost or may not be driven.
 pub fn copy_whole_field(
     app: &AppHandle,
     config: &Config,

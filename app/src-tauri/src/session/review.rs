@@ -21,7 +21,7 @@ use crate::platform::ChangeCount;
 use crate::state::{Effect, Event};
 use crate::textio::capture::Captured;
 use crate::textio::guard::RestoreGuard;
-use crate::textio::Outcome;
+use crate::textio::{paste_refused_message, Outcome};
 use crate::transform::char_count;
 
 enum Decision {
@@ -278,7 +278,9 @@ fn unchanged(
 
 /// Enter: paste, and if the paste was dropped (or the OS refused the
 /// target right before Cmd+V), say why. `guard` is dropped inside `apply`,
-/// so the clipboard is back before the notice is shown.
+/// so the clipboard is back before the notice is shown. After a refusal, a
+/// whole-field selection may stay selected on purpose: no key (→) is sent
+/// to a target that may not be driven.
 pub(super) fn apply_and_report(
     app: &AppHandle,
     config: &Config,
@@ -295,7 +297,7 @@ pub(super) fn apply_and_report(
         }
         Outcome::TargetRefused(refusal) => {
             undo_select_all(app, target);
-            show_message(app, refusal.message());
+            show_message(app, &paste_refused_message(refusal.message()));
         }
         _ => {}
     }
