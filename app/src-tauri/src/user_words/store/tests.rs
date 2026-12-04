@@ -1,9 +1,11 @@
 //! The words below (Zenn, Hono, Kibako) are made up for these tests.
 
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::PathBuf;
 
 use super::*;
+#[cfg(unix)]
 use crate::platform::os::fs::PRIVATE_FILE_MODE;
 use crate::user_words::{header, Refresh, UserWordsFile};
 
@@ -39,6 +41,7 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read")
 }
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path)
         .expect("metadata")
@@ -56,6 +59,7 @@ fn a_missing_file_lists_no_words_and_is_not_created() {
     assert!(!dir.words().exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn add_to_a_missing_file_creates_it_with_the_header() {
     let dir = TempDir::new("add-missing");
@@ -65,6 +69,7 @@ fn add_to_a_missing_file_creates_it_with_the_header() {
     assert_eq!(mode(&dir.words()), PRIVATE_FILE_MODE);
 }
 
+#[cfg(unix)]
 #[test]
 fn add_and_remove_rewrite_the_file_and_keep_the_other_lines() {
     let dir = TempDir::new("add-remove");
@@ -108,6 +113,7 @@ fn a_change_after_reading_is_noticed_before_the_rename() {
     assert!(!unchanged(&path, Some(stamp)));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_is_listed_but_never_rewritten() {
     let dir = TempDir::new("symlink");
@@ -125,6 +131,7 @@ fn a_symlink_is_listed_but_never_rewritten() {
     assert!(metadata.file_type().is_symlink());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_dangling_symlink_is_not_replaced() {
     let dir = TempDir::new("dangling");
@@ -134,6 +141,7 @@ fn a_dangling_symlink_is_not_replaced() {
     assert!(!dir.0.join("gone.txt").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn something_that_is_not_a_regular_file_is_neither_read_nor_written() {
     let dir = TempDir::new("not-file");

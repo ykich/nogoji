@@ -213,6 +213,7 @@ fn a_copy_that_keeps_size_and_time_is_still_noticed() {
     cleanup(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn fixing_only_the_permissions_retries_an_unreadable_file() {
     use std::os::unix::fs::PermissionsExt;
@@ -342,6 +343,7 @@ fn a_file_over_the_limit_is_refused_and_named_by_kind_only() {
     cleanup(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn symlinks_are_followed_like_config_toml() {
     let root = temp_dir("symlink");
@@ -366,6 +368,7 @@ fn symlinks_are_followed_like_config_toml() {
     cleanup(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_without_blocking() {
     let root = temp_dir("fifo");
@@ -383,6 +386,7 @@ fn a_fifo_is_refused_without_blocking() {
     cleanup(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn the_header_is_created_once_and_holds_no_words() {
     let root = temp_dir("header");

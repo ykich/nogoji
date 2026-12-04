@@ -162,6 +162,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_utf8_is_refused() {
         use std::ffi::OsStr;

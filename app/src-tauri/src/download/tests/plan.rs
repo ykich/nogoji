@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::os::unix::fs::symlink;
 
 use super::support::{plain_asset, write, TempDir};
@@ -71,6 +72,7 @@ fn nothing_is_needed_when_every_file_is_in_place() {
     assert_eq!(plan.peak_disk_bytes(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_to_a_file_of_the_right_size_counts_as_present() {
     let dir = TempDir::new("plan-link");

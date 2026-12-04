@@ -362,6 +362,7 @@ fn no_space_while_creating_writing_or_syncing_is_disk_full() {
     let no_space = [
         std::io::Error::from(std::io::ErrorKind::StorageFull),
         std::io::Error::from(std::io::ErrorKind::QuotaExceeded),
+        #[cfg(unix)]
         std::io::Error::from_raw_os_error(libc::ENOSPC),
     ];
     for op in [IoOp::Create, IoOp::Write, IoOp::Sync] {

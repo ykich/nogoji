@@ -286,6 +286,7 @@ fn save_hotkey_keeps_the_rest_of_a_valid_file() {
     cleanup(&paths);
 }
 
+#[cfg(unix)]
 #[test]
 fn save_hotkey_refuses_a_symlinked_config_and_keeps_the_target() {
     let paths = temp_paths("symlink");
@@ -303,6 +304,7 @@ fn save_hotkey_refuses_a_symlinked_config_and_keeps_the_target() {
     cleanup(&paths);
 }
 
+#[cfg(unix)]
 #[test]
 fn created_files_and_folders_are_private() {
     use std::os::unix::fs::PermissionsExt;
@@ -321,6 +323,7 @@ fn created_files_and_folders_are_private() {
     cleanup(&paths);
 }
 
+#[cfg(unix)]
 #[test]
 fn existing_own_folders_are_tightened_on_load() {
     use std::os::unix::fs::PermissionsExt;

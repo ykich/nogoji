@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(replaced(&plan::plan(&targets)), vec![AssetId::Zenz]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlink_is_not_counted_as_replaced() {
         let scratch = Scratch::new("symlink");

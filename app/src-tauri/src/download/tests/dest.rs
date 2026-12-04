@@ -1,6 +1,7 @@
 //! Destination safety: links, folders, stale and planted `.part` files, the
 //! models folder's mode, unreadable paths and the free-space check.
 
+#[cfg(unix)]
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
@@ -12,6 +13,7 @@ use crate::download::job::{run, JobEnv};
 use crate::download::plan::{plan, Target, DISK_MARGIN_BYTES};
 use crate::download::progress::JobControl;
 
+#[cfg(unix)]
 fn mode(path: &Path) -> u32 {
     std::fs::metadata(path)
         .expect("metadata")
@@ -20,6 +22,7 @@ fn mode(path: &Path) -> u32 {
         & 0o777
 }
 
+#[cfg(unix)]
 #[test]
 fn the_models_folder_is_created_or_tightened_to_0700() {
     let dir = TempDir::new("dest-mode");
@@ -40,6 +43,7 @@ fn the_models_folder_is_created_or_tightened_to_0700() {
     assert_eq!(mode(&existing), 0o700);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlinked_models_folder_keeps_its_mode() {
     let dir = TempDir::new("dest-dir-link");
@@ -59,6 +63,7 @@ fn a_symlinked_models_folder_keeps_its_mode() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_symlink_or_folder_at_a_destination_is_refused_before_any_download() {
     let dir = TempDir::new("dest-unsafe");
@@ -95,6 +100,7 @@ fn a_symlink_or_folder_at_a_destination_is_refused_before_any_download() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_destination_that_cannot_be_looked_at_is_an_io_error_not_a_folder() {
     let dir = TempDir::new("dest-stat");
@@ -110,6 +116,7 @@ fn a_destination_that_cannot_be_looked_at_is_an_io_error_not_a_folder() {
     assert_eq!(result, Err(DownloadError::Io { op: IoOp::Stat }));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_stale_part_file_is_replaced_and_a_planted_link_is_not_followed() {
     let dir = TempDir::new("dest-stale");
@@ -142,6 +149,7 @@ fn stale_part_files_of_present_files_are_cleaned_at_the_start() {
     assert!(!part(&dest).exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_part_file_planted_during_the_job_is_removed_not_followed() {
     let dir = TempDir::new("dest-planted-part");
@@ -198,6 +206,7 @@ fn a_part_file_swapped_during_the_download_is_not_renamed_into_place() {
     assert!(!dest.exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_destination_that_becomes_a_symlink_during_the_download_is_left_alone() {
     let dir = TempDir::new("dest-late-link");
@@ -280,6 +289,7 @@ fn a_failed_free_space_check_is_an_io_error() {
     );
 }
 
+#[cfg(unix)]
 /// A models folder that is a link to `mode`d folder elsewhere (a link is not
 /// tightened, so its target's mode is what the job sees).
 fn linked_models(dir: &TempDir, mode: u32) -> std::path::PathBuf {
@@ -290,6 +300,7 @@ fn linked_models(dir: &TempDir, mode: u32) -> std::path::PathBuf {
     dir.join("models")
 }
 
+#[cfg(unix)]
 #[test]
 fn a_models_folder_others_can_write_to_is_refused_before_any_download() {
     for mode in [0o775, 0o757] {
@@ -308,6 +319,7 @@ fn a_models_folder_others_can_write_to_is_refused_before_any_download() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn a_private_models_folder_behind_a_link_is_accepted() {
     let dir = TempDir::new("dest-private-link");

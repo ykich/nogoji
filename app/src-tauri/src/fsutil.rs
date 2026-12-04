@@ -214,8 +214,11 @@ fn is_symlink(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::platform::os::fs::{PRIVATE_DIR_MODE, PRIVATE_FILE_MODE};
+    #[cfg(unix)]
     use std::fs::Permissions;
+    #[cfg(unix)]
     use std::os::unix::fs::{symlink, PermissionsExt};
 
     /// A fresh directory under the system temp dir, removed on drop.
@@ -240,6 +243,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn mode(path: &Path) -> u32 {
         std::fs::metadata(path)
             .expect("metadata")
@@ -248,6 +252,7 @@ mod tests {
             & 0o777
     }
 
+    #[cfg(unix)]
     #[test]
     fn writes_the_content_as_a_private_file() {
         let dir = TempDir::new("write");
@@ -258,6 +263,7 @@ mod tests {
         assert!(!temp_path(&path).exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn replaces_an_existing_file_and_tightens_its_mode() {
         let dir = TempDir::new("replace");
@@ -269,6 +275,7 @@ mod tests {
         assert_eq!(mode(&path), PRIVATE_FILE_MODE);
     }
 
+    #[cfg(unix)]
     #[test]
     fn refuses_a_symlinked_target_and_leaves_the_link_target_alone() {
         let dir = TempDir::new("symlink");
@@ -299,6 +306,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"new");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_planted_temp_symlink_is_not_followed() {
         let dir = TempDir::new("temp-link");
@@ -311,6 +319,7 @@ mod tests {
         assert_eq!(std::fs::read(&path).expect("read"), b"{}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn append_creates_a_private_file_and_adds_lines() {
         let dir = TempDir::new("append");
@@ -336,6 +345,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn append_refuses_something_that_is_not_a_regular_file() {
         let dir = TempDir::new("append-fifo");
@@ -349,6 +359,7 @@ mod tests {
         assert!(matches!(error, WriteError::NotRegularFile(_)), "{error}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn append_tightens_a_file_that_is_readable_by_others() {
         let dir = TempDir::new("append-mode");
@@ -359,6 +370,7 @@ mod tests {
         assert_eq!(mode(&path), PRIVATE_FILE_MODE);
     }
 
+    #[cfg(unix)]
     #[test]
     fn append_refuses_a_symlink_and_leaves_its_target_alone() {
         let dir = TempDir::new("append-link");
@@ -371,6 +383,7 @@ mod tests {
         assert_eq!(std::fs::read(&target).expect("read"), b"keep");
     }
 
+    #[cfg(unix)]
     #[test]
     fn directories_are_created_private() {
         let dir = TempDir::new("dirs");
@@ -380,6 +393,7 @@ mod tests {
         assert_eq!(mode(&dir.0.join("nogoji")), PRIVATE_DIR_MODE);
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_private_dir_leaves_a_symlinked_directory_alone() {
         let dir = TempDir::new("dir-link");
@@ -392,6 +406,7 @@ mod tests {
         assert_eq!(mode(&elsewhere), 0o755);
     }
 
+    #[cfg(unix)]
     #[test]
     fn ensure_private_dir_tightens_an_existing_directory() {
         let dir = TempDir::new("tighten");
