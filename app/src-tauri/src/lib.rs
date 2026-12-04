@@ -1,7 +1,6 @@
 //! nogoji: menu-bar app that fixes typos in the selected text.
 //! This step is the app shell; a dummy transform stands in for the models.
 
-mod app_location;
 mod app_menu;
 mod app_state;
 mod commands;

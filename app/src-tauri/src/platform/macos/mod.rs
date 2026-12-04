@@ -26,6 +26,7 @@
 //! the spike did.
 
 mod apps;
+pub mod autostart;
 pub mod clipboard;
 mod focus;
 pub mod fs;

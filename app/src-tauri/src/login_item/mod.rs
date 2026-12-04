@@ -10,12 +10,12 @@
 //! binary, so nothing is read or changed there.
 //!
 //! Turning it on is refused unless the app is in an 「アプリケーション」
-//! folder ([`app_location::check`]). At each release start, an item that is
+//! folder ([`autostart::location_check`]). At each release start, an item that is
 //! on is written again, so the plist follows the app if it was replaced.
 
 use std::path::Path;
 
-use crate::app_location::{self, LocationProblem};
+use crate::platform::os::autostart::{self, LocationProblem};
 
 pub mod os;
 
@@ -78,7 +78,7 @@ pub struct Launch<'a> {
 
 impl Launch<'_> {
     fn location(&self) -> Result<(), LocationProblem> {
-        app_location::check(self.exe, self.home)
+        autostart::location_check(self.exe, self.home)
     }
 }
 
@@ -167,5 +167,7 @@ pub fn refresh_at_startup(items: &impl LoginItems, launch: &Launch) -> Refresh {
     }
 }
 
-#[cfg(test)]
+// The cases name macOS locations (/Applications, ~/Applications) and the
+// macOS `LocationProblem` values.
+#[cfg(all(test, target_os = "macos"))]
 mod tests;

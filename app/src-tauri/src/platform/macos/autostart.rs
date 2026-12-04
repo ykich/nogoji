@@ -1,5 +1,6 @@
-//! Where nogoji.app is, as far as the login item cares. Pure: the
-//! executable path and the home folder are passed in.
+//! Where nogoji.app is, as far as the login item cares (the decisions are
+//! in `crate::login_item`). Pure: the executable path and the home folder
+//! are passed in.
 //!
 //! The LaunchAgent plist stores the executable's absolute path, unescaped
 //! (auto-launch 0.6 writes it into `<string>` as is). So it is registered
@@ -32,7 +33,7 @@ impl LocationProblem {
 
 /// `exe` is the canonical path of the running executable (the plugin
 /// writes the same path), `home` the user's home folder.
-pub fn check(exe: &Path, home: &Path) -> Result<(), LocationProblem> {
+pub fn location_check(exe: &Path, home: &Path) -> Result<(), LocationProblem> {
     if !in_applications(exe, home) {
         return Err(LocationProblem::NotInApplications);
     }
@@ -85,7 +86,7 @@ mod tests {
     const HOME: &str = "/Users/someone";
 
     fn check_str(exe: &str) -> Result<(), LocationProblem> {
-        check(&PathBuf::from(exe), Path::new(HOME))
+        location_check(&PathBuf::from(exe), Path::new(HOME))
     }
 
     #[test]
@@ -162,7 +163,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_path_that_is_not_utf8_is_refused() {
         use std::ffi::OsStr;
@@ -171,7 +171,7 @@ mod tests {
         exe.push(OsStr::from_bytes(b"n\xffgoji.app"));
         exe.push("Contents/MacOS/nogoji");
         assert_eq!(
-            check(&exe, Path::new(HOME)),
+            location_check(&exe, Path::new(HOME)),
             Err(LocationProblem::UnsafeCharacters)
         );
     }

@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 use super::*;
-use crate::app_location::LocationProblem;
+use crate::platform::os::autostart::LocationProblem;
 
 const HOME: &str = "/Users/someone";
 const INSTALLED: &str = "/Applications/nogoji.app/Contents/MacOS/nogoji";
