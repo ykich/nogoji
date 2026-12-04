@@ -98,13 +98,16 @@ pub fn path_identity(path: &Path, links: LinkMode) -> std::io::Result<(Metadata,
     Ok((metadata, identity))
 }
 
-/// True when the folder whose `metadata` the caller read is the user's own
-/// and not writable by group or others. macOS: owner uid is the effective
-/// uid and the mode has no group/other write bit (`folder` is not used).
-pub fn folder_is_private(_folder: &Path, metadata: &Metadata) -> bool {
+/// True when `folder` (a symlink followed) is a folder of the user's own
+/// that group and others cannot write to; `Err` when it cannot be looked
+/// at. macOS, the sequence `download::job` ran before it moved here: one
+/// `stat`, then `geteuid`, then: a directory, owned by the effective uid,
+/// with no group/other write bit.
+pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
+    let metadata = std::fs::metadata(folder)?;
     // SAFETY: geteuid has no preconditions and cannot fail.
     let euid = unsafe { libc::geteuid() };
-    metadata.uid() == euid && metadata.mode() & GROUP_OTHER_WRITE == 0
+    Ok(metadata.is_dir() && metadata.uid() == euid && metadata.mode() & GROUP_OTHER_WRITE == 0)
 }
 
 /// Bytes an unprivileged process may still write on the volume of `path`

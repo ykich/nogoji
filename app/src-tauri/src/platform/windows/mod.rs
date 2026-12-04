@@ -261,7 +261,7 @@ pub mod fs {
         unimplemented!("windows: fs::path_identity")
     }
 
-    pub fn folder_is_private(folder: &Path, metadata: &Metadata) -> bool {
+    pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
         unimplemented!("windows: fs::folder_is_private")
     }
 
