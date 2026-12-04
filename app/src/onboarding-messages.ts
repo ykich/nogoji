@@ -119,7 +119,7 @@ export function messageFor(error: unknown, modelsDir: string): string {
       return `保存の途中でディスクがいっぱいになりました。空きを作ってから、${RETRY}`;
     case "unsupported-file-system":
       // The volume cannot tell files apart (Windows: FAT32, exFAT).
-      return `モデルのフォルダがあるドライブの形式（FAT32 や exFAT など）では、ファイルの入れ替わりに気づけません。そのため、保存しませんでした。config.toml の models_dir に、NTFS のドライブ（ふつうは C: ドライブ）のフォルダを指定してください。書き換えたら nogoji を起動し直してください。いまのフォルダ: ${modelsDir}`;
+      return `モデルのフォルダがあるドライブの形式（FAT32 や exFAT など）では、ファイルの入れ替わりに気づけません。そのため、保存しませんでした。config.toml の models_dir に、NTFS のドライブ（ふつうは C: ドライブ）のフォルダを指定してください。そこにはダウンロードしないので、モデルを自分で置いてください。書き換えたら nogoji を起動し直してください。いまのフォルダ: ${modelsDir}`;
     case "already-running":
       return "ダウンロードはもう始まっています。";
     case "not-running":

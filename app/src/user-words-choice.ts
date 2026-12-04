@@ -104,7 +104,7 @@ export function messageFor(error: unknown): string {
       // The volume cannot tell files apart (Windows: FAT32, exFAT). Only the
       // developer override (NOGOJI_DATA_DIR) moves the folder, so the user
       // is told what to check, not to move the file.
-      return "words.txt があるドライブの形式（FAT32 や exFAT など）では、ファイルの入れ替わりに気づけません。そのため、この画面からは読めず、変えられません。words.txt のあるフォルダ（%APPDATA%\\nogoji）が NTFS のドライブにあるか確かめてください。";
+      return "words.txt があるドライブの形式（FAT32 や exFAT など）では、ファイルの入れ替わりに気づけません。そのため、この画面からは読めず、変えられません。words.txt のあるフォルダ（%APPDATA%\\nogoji）が NTFS のドライブにあるか確かめてください。NTFS でなければ、この画面では words.txt を変えられません。";
     case "read":
       return "words.txt を読めませんでした。";
     case "write":

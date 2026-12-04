@@ -100,6 +100,7 @@ test("a drive that cannot tell files apart is named by its format, with NTFS as 
   assert.ok(message.includes("FAT32 や exFAT"), message);
   assert.ok(message.includes("ファイルの入れ替わりに気づけません。"), message);
   assert.ok(message.includes("NTFS のドライブ"), message);
+  assert.ok(message.includes("そこにはダウンロードしないので、モデルを自分で置いてください。"), message);
   assert.ok(message.includes("書き換えたら nogoji を起動し直してください。"), message);
   assert.ok(message.endsWith(`いまのフォルダ: ${DIR}`), message);
 });
