@@ -359,7 +359,23 @@ mod tests {
     #[cfg(windows)]
     mod windows {
         use super::*;
-        use crate::platform::os::fs::testing::{junction, open_to_others, others, owner_only};
+        use crate::platform::os::fs::testing::{
+            junction, open_to_others, others, owner_only, wof_compress,
+        };
+
+        #[test]
+        fn append_adds_to_a_wof_compressed_log() {
+            let dir = TempDir::new("win-wof-append");
+            let path = dir.0.join("feedback.jsonl");
+            let old = "{\"made_up\":true}\n".repeat(1_000);
+            std::fs::write(&path, &old).expect("seed");
+            wof_compress(&path);
+            append_line_private(&path, b"{}\n").expect("append");
+            assert_eq!(
+                std::fs::read_to_string(&path).expect("read"),
+                format!("{old}{{}}\n")
+            );
+        }
 
         #[test]
         fn writes_the_content_as_a_private_file() {

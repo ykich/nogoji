@@ -1,71 +1,27 @@
-//! Windows: **compile-only stub**. It has the same names and signatures as
-//! the macOS module (the names the common code may use are the one list in
-//! `seam_names!` in `platform/mod.rs`; nothing else leaves `platform`), so
-//! `cargo check` on Windows can show that the common code builds without
-//! macOS-only code. Nothing here works yet: every
-//! function panics with `unimplemented!`, and the constants are placeholders.
-//! It adds no dependency (a window handle is kept as `isize`, not as the
-//! `windows` crate's `HWND`, so `Target` stays `Send + Sync`).
+//! Windows. Same names and signatures as the macOS module (the names the
+//! common code may use are the one list in `seam_names!` in
+//! `platform/mod.rs`; nothing else leaves `platform`).
 //!
-//! # Open questions for the Windows implementation
+//! - **`fs` is implemented**: owner-only files and folders, link refusal,
+//!   file identity. Its module doc says how each rule maps to Windows
+//!   (protected DACLs, name-surrogate reparse points, `FileIdInfo` +
+//!   `ChangeTime`, `ErrorKind::Unsupported` off NTFS/ReFS).
+//! - **Everything else is still a compile-only stub**: every function
+//!   panics with `unimplemented!`, and the constants are placeholders. A
+//!   window handle is kept as `isize`, not as the `windows` crate's `HWND`,
+//!   so `Target` stays `Send + Sync`.
 //!
-//! - **File identity** (`fs::opened_identity`, `fs::path_identity`): stable
-//!   std's `Metadata` has no file index, volume serial number or change
-//!   time on Windows (`windows_by_handle` is unstable). They need a handle:
-//!   `GetFileInformationByHandleEx` with `FileIdInfo` (volume `u64` + file
-//!   id `u128`) and `FILE_BASIC_INFO.ChangeTime` (the ctime equivalent, in
-//!   100 ns units; keep them all). `opened_identity` already gets the open
-//!   `File`; `path_identity` has to open the path itself
-//!   (`FILE_FLAG_BACKUP_SEMANTICS`, and `FILE_FLAG_OPEN_REPARSE_POINT` for
-//!   `LinkMode::NoFollow`). The macOS side makes no extra call for either.
-//!   A file id of 0, or a volume that is not NTFS or ReFS (ids not
-//!   stable), must count as "changed".
-//! - **Reads** (`fs::apply_open_flags`, `fs::check_opened`): `no_block` and
-//!   `no_ctty` are no-ops. `no_follow` is
-//!   `FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS`, and then
-//!   `check_opened` refuses the file if it has **any**
-//!   `FILE_ATTRIBUTE_REPARSE_POINT` (junctions and mount points too, not
-//!   only the symlink tag), with an error that `fs::is_symlink_refusal`
-//!   recognises (macOS keeps its `ELOOP` check).
+//! # Still open in `fs`
 //!
-//! # Security requirements for the Windows implementation
+//! - **The download `.part` file** is renamed by path while open, so it is
+//!   shared with `FILE_SHARE_DELETE`. The plan: a seam function that renames
+//!   it through its handle (`SetFileInformationByHandle` with
+//!   `FileRenameInfoEx`), after which the share flag goes.
+//! - **A failed rename** of fsutil's `.tmp` file must remove it; that is
+//!   common code.
 //!
-//! - **Owner-only from creation.** `fs::create_private_file` and
-//!   `fs::create_private_dir` create with a *protected* DACL (no inherited
-//!   entries) that grants only the user, SYSTEM and Administrators
-//!   (`CreateFileW` / `CreateDirectoryW` with `SECURITY_ATTRIBUTES`). Never
-//!   rely on the ACL inherited from the parent folder. `AppendLog` and the
-//!   symlink-refusing kinds also run the `check_opened` rule above, inside
-//!   `create_private_file`.
-//! - **Change a DACL through the handle**, never by path:
-//!   `ReOpenFile(.., WRITE_DAC)` then `SetSecurityInfo` (not
-//!   `SetNamedSecurityInfoW`). This is `fs::tighten_file` and
-//!   `fs::restrict_dir`; `fs::Tightened` has its own Windows text (the macOS
-//!   log line stays as it is).
-//! - **Owner check.** Refuse a file or folder whose owner SID is not the
-//!   user. `fs::folder_is_private` opens the folder once and reads owner and
-//!   DACL from that handle (no stat-then-reopen), returning `Err` when the
-//!   security information cannot be read.
-//! - **The download `.part` file** is opened without `FILE_SHARE_DELETE`
-//!   and renamed by its handle (`SetFileInformationByHandle`), so nobody can
-//!   swap it between the checks and the rename.
-//! - **A failed rename** of fsutil's `.tmp` file removes it (or retries);
-//!   it must not be left behind holding a copy.
-//! - **No `SeBackupPrivilege`**: `FILE_FLAG_BACKUP_SEMANTICS` is only for
-//!   opening folders; never enable the privilege.
-//! - **Tests**: add Windows tests (a junction, a symlink, an ACL that others
-//!   can read, a reparse point at each refused path) to stand in for the
-//!   about 30 `#[cfg(unix)]` file tests.
-//! - **Check in std's source** before relying on it: whether `create_new`
-//!   adds `FILE_FLAG_OPEN_REPARSE_POINT`; what `FileType::is_symlink` says
-//!   for a junction; that `OpenOptions` and `DirBuilder` have no stable way
-//!   to pass `SECURITY_ATTRIBUTES` (so creation goes through `CreateFileW` /
-//!   `CreateDirectoryW` directly).
+//! # Open questions for the rest
 //!
-//! # Other open questions
-//!
-//! - **Free space and durability**: `fs::free_space` is
-//!   `GetDiskFreeSpaceExW`; `fs::sync_dir` may do nothing.
 //! - **Clipboard**: `ClipboardCallError::is_busy` is true when
 //!   `OpenClipboard` kept failing (another app holds it); the common flow
 //!   then stops with "clipboard busy" instead of "main thread unavailable".
@@ -75,7 +31,8 @@
 //!   keys, the focused element, placing the window) are in the private
 //!   repository's .grill/2026-12-03-windows-port-design.md.
 
-// A stub: fields and arguments are not used until the real code is written.
+// The stub: fields and arguments are not used until the real code is
+// written. `fs` turns the lints back on for itself.
 #![allow(dead_code, unused_variables)]
 
 use std::time::Duration;
@@ -246,6 +203,7 @@ pub mod clipboard {
     }
 }
 
+#[warn(dead_code, unused_variables)]
 pub mod fs;
 
 pub mod shell {

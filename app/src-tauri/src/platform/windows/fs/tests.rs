@@ -1,4 +1,4 @@
-use super::testing::{junction, open_to_others, others, owner_only, symlink_file};
+use super::testing::{junction, open_to_others, others, owner_only, symlink_file, wof_compress};
 use super::*;
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -229,17 +229,127 @@ fn restrict_dir_makes_a_folder_owner_only() {
 }
 
 #[test]
-fn restrict_dir_reaches_what_the_folder_passed_on_before() {
+fn restrict_dir_changes_only_the_folder_itself() {
     let dir = Scratch::new("restrict-children");
     let own = dir.0.join("nogoji");
     std::fs::create_dir(&own).expect("mkdir");
     open_to_others(&own);
     let child = own.join("config.toml");
     std::fs::write(&child, b"# test\n").expect("seed");
-    assert!(others(&child).iter().any(|sid| sid.starts_with("S-1-")));
+    let open_to = ["S-1-5-32-545", "S-1-5-11"];
+    let (_, before) = path_identity(&child, LinkMode::NoFollow).expect("look");
+    assert!(open_to
+        .iter()
+        .all(|sid| others(&child).iter().any(|s| s == sid)));
+    std::thread::sleep(CLOCK_STEP);
     restrict_dir(&own).expect("restrict");
-    // Inherited from the folder again, now owner-only.
-    assert_eq!(others(&child), ["(DACL not protected)"]);
+    assert!(owner_only(&own), "{:?}", others(&own));
+    // Nothing was written to the child (as chmod on one folder): its
+    // ChangeTime stays, and so do the entries it inherited before. Whether
+    // they show as inherited depends on the folder: GetSecurityInfo works
+    // that out by comparing the two, so that part is not checked.
+    let (_, after) = path_identity(&child, LinkMode::NoFollow).expect("look again");
+    assert_eq!(before, after);
+    assert!(open_to
+        .iter()
+        .all(|sid| others(&child).iter().any(|s| s == sid)));
+    // What is made inside from now on inherits the owner-only entries.
+    let new_child = own.join("new.txt");
+    std::fs::write(&new_child, b"x").expect("write");
+    assert_eq!(others(&new_child), ["(DACL not protected)"]);
+}
+
+#[test]
+fn restrict_dir_does_not_write_a_folder_that_is_already_private() {
+    let dir = Scratch::new("restrict-private");
+    let own = dir.0.join("nogoji");
+    create_private_dir(&own).expect("mkdir");
+    let (_, before) = path_identity(&own, LinkMode::NoFollow).expect("look");
+    // Past one clock step, so a write would move ChangeTime.
+    std::thread::sleep(CLOCK_STEP);
+    restrict_dir(&own).expect("restrict");
+    let (_, after) = path_identity(&own, LinkMode::NoFollow).expect("look again");
+    assert_eq!(before, after);
+}
+
+#[test]
+fn restrict_dir_leaves_a_folder_behind_a_junction_inside_alone() {
+    let dir = Scratch::new("restrict-inner-junction");
+    let own = dir.0.join("nogoji");
+    std::fs::create_dir(&own).expect("mkdir");
+    open_to_others(&own);
+    let outside = dir.0.join("outside");
+    std::fs::create_dir(&outside).expect("mkdir");
+    open_to_others(&outside);
+    junction(&own.join("models"), &outside);
+    let before = others(&outside);
+    restrict_dir(&own).expect("restrict");
+    assert!(owner_only(&own), "{:?}", others(&own));
+    assert_eq!(others(&outside), before);
+}
+
+#[test]
+fn a_dangling_junction_is_not_a_folder_to_create_in() {
+    let dir = Scratch::new("dangling-junction");
+    let gone = dir.0.join("gone");
+    std::fs::create_dir(&gone).expect("mkdir");
+    let link = dir.0.join("models");
+    junction(&link, &gone);
+    std::fs::remove_dir(&gone).expect("remove the target");
+    assert!(create_private_dir(&link).is_err());
+    assert!(create_private_dir(&link.join("zenz")).is_err());
+    assert!(!gone.exists());
+}
+
+#[test]
+fn a_junction_to_a_folder_counts_as_that_folder() {
+    let dir = Scratch::new("junction-to-folder");
+    let target = dir.0.join("target");
+    std::fs::create_dir(&target).expect("mkdir");
+    let link = dir.0.join("models");
+    junction(&link, &target);
+    create_private_dir(&link.join("zenz")).expect("made through the junction");
+    assert!(target.join("zenz").is_dir());
+}
+
+/// A WOF-compressed file is a reparse point that is not a link: a
+/// no-follow read and an append treat it as the file it is.
+fn wof_file(dir: &Scratch, name: &str) -> (PathBuf, String) {
+    let path = dir.0.join(name);
+    let text = "Zenn\n".repeat(20_000);
+    std::fs::write(&path, &text).expect("seed");
+    wof_compress(&path);
+    (path, text)
+}
+
+#[test]
+fn a_no_follow_read_returns_a_wof_compressed_file_s_content() {
+    let dir = Scratch::new("wof-read");
+    let (path, text) = wof_file(&dir, "words.txt");
+    let flags = OpenFlags {
+        no_follow: true,
+        ..OpenFlags::default()
+    };
+    let mut file = apply_open_flags(OpenOptions::new().read(true), flags)
+        .open(&path)
+        .expect("open");
+    check_opened(&file, flags).expect("not a link");
+    let mut read = String::new();
+    file.read_to_string(&mut read).expect("read");
+    assert_eq!(read, text);
+}
+
+#[test]
+fn append_log_appends_to_a_wof_compressed_file() {
+    let dir = Scratch::new("wof-append");
+    let (path, text) = wof_file(&dir, "feedback.jsonl");
+    let mut file = create_private_file(&path, PrivateFile::AppendLog).expect("open");
+    file.write_all(b"{}\n").expect("append");
+    drop(file);
+    assert_eq!(
+        std::fs::read_to_string(&path).expect("read"),
+        format!("{text}{{}}\n")
+    );
 }
 
 #[test]
@@ -269,7 +379,7 @@ fn tighten_file_protects_a_file_that_inherits_from_its_folder() {
     let tightened = tighten_file(&file, &metadata).expect("tighten");
     assert_eq!(
         tightened.map(|t| t.to_string()).as_deref(),
-        Some("took its DACL from its folder; made owner-only on its own")
+        Some("its DACL was not protected; made owner-only on its own")
     );
     assert!(owner_only(&path), "{:?}", others(&path));
     assert!(tighten_file(&file, &metadata).expect("again").is_none());

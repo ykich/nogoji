@@ -13,14 +13,14 @@ use windows::core::{BOOL, HSTRING, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LocalFree, HANDLE, HLOCAL, WIN32_ERROR};
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
-    SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+    SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows::Win32::Security::{
-    AclSizeInformation, EqualSid, GetAce, GetAclInformation, GetLengthSid,
+    AclSizeInformation, CopySid, EqualSid, GetAce, GetAclInformation, GetLengthSid,
     GetSecurityDescriptorControl, GetSecurityDescriptorDacl, GetTokenInformation, IsWellKnownSid,
-    TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid, WinCreatorOwnerSid,
-    WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION,
-    DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    SetKernelObjectSecurity, TokenUser, WinBuiltinAdministratorsSid, WinCreatorOwnerRightsSid,
+    WinCreatorOwnerSid, WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL,
+    ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -117,8 +117,9 @@ fn backslashes(units: &[u16]) -> Vec<u16> {
         .collect()
 }
 
-/// The current user's SID, copied out of the process token once.
-pub(super) struct UserSid(Vec<u8>);
+/// The current user's SID, copied out of the process token once (into
+/// `u32`s, so it is aligned as a SID must be).
+pub(super) struct UserSid(Vec<u32>);
 
 impl UserSid {
     pub(super) fn current() -> std::io::Result<&'static Self> {
@@ -162,7 +163,7 @@ impl UserSid {
         // SAFETY: the call filled the buffer with a TOKEN_USER, whose SID
         // points into the same buffer and is valid while it lives.
         let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        Ok(Self(copy_sid(sid)))
+        copy_sid(sid).map(Self)
     }
 
     fn psid(&self) -> PSID {
@@ -174,12 +175,15 @@ impl UserSid {
     }
 }
 
-/// Copies a valid SID into owned bytes.
-fn copy_sid(sid: PSID) -> Vec<u8> {
+/// Copies a valid SID into an owned, aligned buffer.
+fn copy_sid(sid: PSID) -> std::io::Result<Vec<u32>> {
     // SAFETY: `sid` is a valid SID; its length is read from its own header.
-    let len = unsafe { GetLengthSid(sid) } as usize;
-    // SAFETY: a valid SID is `len` readable bytes.
-    unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), len) }.to_vec()
+    let len = unsafe { GetLengthSid(sid) };
+    let mut buffer = vec![0u32; (len as usize).div_ceil(size_of::<u32>())];
+    // SAFETY: `buffer` is writable for at least `len` bytes and `sid` is
+    // valid.
+    unsafe { CopySid(len, PSID(buffer.as_mut_ptr().cast::<c_void>()), sid).io()? };
+    Ok(buffer)
 }
 
 fn sid_string(sid: PSID) -> std::io::Result<String> {
@@ -381,8 +385,12 @@ impl PrivateDescriptor {
         }
     }
 
-    /// Sets this DACL, protected, on the object behind `target` (open with
-    /// WRITE_DAC).
+    /// Sets this DACL on the one object behind `target` (open with
+    /// WRITE_DAC). `SetKernelObjectSecurity` passes nothing down to a
+    /// folder's contents, unlike `SetSecurityInfo`. The descriptor's own
+    /// "protected" bit (SDDL `D:P`) says whether the object still takes
+    /// entries from its folder. A descriptor without a DACL is refused: it
+    /// would mean "everyone may do anything".
     pub(super) fn apply(&self, target: HANDLE) -> std::io::Result<()> {
         let mut present = BOOL::default();
         let mut defaulted = BOOL::default();
@@ -393,12 +401,15 @@ impl PrivateDescriptor {
             GetSecurityDescriptorDacl(self.0, &raw mut present, &raw mut dacl, &raw mut defaulted)
                 .io()?;
         }
-        let wanted = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-        // SAFETY: `target` is open with WRITE_DAC and `dacl` points into
-        // the descriptor, valid for the call.
-        win32(unsafe {
-            SetSecurityInfo(target, SE_FILE_OBJECT, wanted, None, None, Some(dacl), None)
-        })
+        if !present.as_bool() || dacl.is_null() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "security descriptor has no DACL",
+            ));
+        }
+        // SAFETY: `target` is open with WRITE_DAC and the descriptor is
+        // valid for the call.
+        unsafe { SetKernelObjectSecurity(target, DACL_SECURITY_INFORMATION, self.0).io() }
     }
 }
 

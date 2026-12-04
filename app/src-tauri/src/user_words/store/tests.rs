@@ -226,7 +226,21 @@ fn log_lines_carry_counts_and_kinds_but_no_words() {
 #[cfg(windows)]
 mod windows {
     use super::*;
-    use crate::platform::os::fs::testing::{open_to_others, others, owner_only, symlink_file};
+    use crate::platform::os::fs::testing::{
+        open_to_others, others, owner_only, symlink_file, wof_compress,
+    };
+
+    #[test]
+    fn a_wof_compressed_file_is_read_as_its_content() {
+        let dir = TempDir::new("win-wof");
+        let path = dir.words();
+        let padding = "# a made-up note to make the file worth compressing\n".repeat(300);
+        std::fs::write(&path, format!("Zenn\n{padding}Hono\n")).expect("seed");
+        wof_compress(&path);
+        let list = list(&path).expect("list");
+        assert_eq!(list.entries, ["Zenn", "Hono"]);
+        assert_eq!(list.blocked, None);
+    }
 
     #[test]
     fn add_to_a_missing_file_creates_it_with_the_header() {
