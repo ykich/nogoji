@@ -172,10 +172,10 @@ pub enum ConfigError {
 /// says it. `~` is taken on every OS (see `resolve_models_dir`).
 #[cfg(any(target_os = "macos", test))]
 const MACOS_ABSOLUTE_PATH: &str = "/ か ~ で始まるパス";
-/// A TOML string takes `C:/` as written; `C:\\` must be doubled there.
+/// Only the `/` form: a `\` in a TOML string starts an escape, and the
+/// template already says to write separators as `/`.
 #[cfg(any(windows, test))]
-const WINDOWS_ABSOLUTE_PATH: &str =
-    "C:\\ や C:/ のようにドライブから始まるパス（または \\\\server で始まるパス）か、~ で始まるパス";
+const WINDOWS_ABSOLUTE_PATH: &str = "C:/ のようにドライブから始まるパス（または ~ で始まるパス）";
 
 #[cfg(target_os = "macos")]
 const THIS_OS_ABSOLUTE_PATH: &str = MACOS_ABSOLUTE_PATH;
@@ -588,13 +588,15 @@ mod relative_models_dir_tests {
     }
 
     #[test]
-    fn the_windows_message_names_a_drive_a_share_and_tilde() {
+    fn the_windows_message_names_a_drive_with_slashes_and_tilde() {
+        let message = relative_models_dir_message("models", WINDOWS_ABSOLUTE_PATH);
         assert_eq!(
-            relative_models_dir_message("models", WINDOWS_ABSOLUTE_PATH),
+            message,
             "models_dir の値 \"models\" は相対パスです。\
-             C:\\ や C:/ のようにドライブから始まるパス（または \\\\server で始まるパス）か、\
-             ~ で始まるパスを指定してください。"
+             C:/ のようにドライブから始まるパス（または ~ で始まるパス）を指定してください。"
         );
+        // No backslash: in config.toml it would start an escape.
+        assert!(!message.contains('\\'), "{message}");
     }
 
     #[test]
