@@ -256,7 +256,7 @@ mod tests {
                 OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(PRIVATE_FILE_MODE)
+                    .mode(0o600)
                     .clone(),
             ),
             (
@@ -265,7 +265,7 @@ mod tests {
                     .read(true)
                     .write(true)
                     .create_new(true)
-                    .mode(PRIVATE_FILE_MODE)
+                    .mode(0o600)
                     .clone(),
             ),
             (
@@ -274,7 +274,7 @@ mod tests {
                     .read(true)
                     .append(true)
                     .create(true)
-                    .mode(PRIVATE_FILE_MODE)
+                    .mode(0o600)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                     .clone(),
             ),
@@ -283,7 +283,7 @@ mod tests {
                 OpenOptions::new()
                     .write(true)
                     .create_new(true)
-                    .mode(PRIVATE_FILE_MODE)
+                    .mode(0o600)
                     .custom_flags(libc::O_NOFOLLOW)
                     .clone(),
             ),
