@@ -10,7 +10,6 @@
 //! - Every job gets a fresh [`JobControl`], so a cancel never carries over.
 
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +18,6 @@ use std::thread::JoinHandle;
 use super::archive;
 use super::assets::{AssetId, ZipEntry};
 use super::clock::{Clock, MonotonicClock};
-use super::disk;
 use super::error::{DownloadError, IoOp, UnsafeReason};
 use super::fetch::{self, Expected, Streaming};
 use super::http::HttpTransport;
@@ -28,16 +26,15 @@ use super::progress::{JobControl, JobState, Snapshot, Stage};
 use super::transport::Transport;
 use crate::fsutil;
 use crate::log;
+use crate::platform::os::fs as os_fs;
 
 const THREAD_NAME: &str = "nogoji-download";
-/// Write permission for group or others.
-const GROUP_OTHER_WRITE: u32 = 0o022;
 
 /// Set while a job thread runs.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Free bytes on the volume holding a folder (the app uses
-/// [`disk::free_space`]).
+/// [`os_fs::free_space`]).
 pub type FreeSpace<'a> = dyn Fn(&Path) -> std::io::Result<u64> + Send + 'a;
 
 /// What a job runs with, borrowed.
@@ -61,7 +58,7 @@ impl Services {
     pub fn real() -> Self {
         Self {
             transport: Box::new(HttpTransport::new()),
-            free_space: Box::new(disk::free_space),
+            free_space: Box::new(os_fs::free_space),
             clock: Box::new(MonotonicClock::new()),
         }
     }
@@ -292,9 +289,9 @@ fn check_folder(folder: &Path) -> Result<(), DownloadError> {
         reason: UnsafeReason::Folder,
     };
     let metadata = std::fs::metadata(folder).map_err(DownloadError::io(IoOp::Stat))?;
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let euid = unsafe { libc::geteuid() };
-    if !metadata.is_dir() || metadata.uid() != euid || metadata.mode() & GROUP_OTHER_WRITE != 0 {
+    // Asked before the folder check, as the owner was looked up before.
+    let private = os_fs::folder_is_private(folder, &metadata);
+    if !metadata.is_dir() || !private {
         return Err(unsafe_folder);
     }
     Ok(())

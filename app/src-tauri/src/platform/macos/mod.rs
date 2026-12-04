@@ -28,6 +28,7 @@
 mod apps;
 pub mod clipboard;
 mod focus;
+pub mod fs;
 mod keys;
 mod main_thread;
 mod pasteboard;

@@ -19,6 +19,16 @@ pub mod os {
     pub use super::macos::*;
 }
 
+/// Whether a look at a path follows a symlink there (see
+/// `os::fs::path_identity`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkMode {
+    /// Look at the file the link points at.
+    Follow,
+    /// Look at the link itself.
+    NoFollow,
+}
+
 /// Focus is back on the target (see `os::return_focus`).
 pub struct Refocused {
     pub waited: Duration,

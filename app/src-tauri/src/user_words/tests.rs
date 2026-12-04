@@ -7,9 +7,7 @@ fn stamp(len: u64, seconds: u64) -> Stamp {
     Stamp {
         len,
         modified: Some(UNIX_EPOCH + Duration::from_secs(seconds)),
-        device: 1,
-        inode: 1,
-        changed: (i64::try_from(seconds).unwrap_or(0), 0),
+        identity: FileIdentity::for_test(1, 1, (i64::try_from(seconds).unwrap_or(0), 0)),
     }
 }
 
@@ -104,15 +102,15 @@ fn every_part_of_the_stamp_counts() {
     let loaded = State::Loaded(stamp(10, 100));
     let changes = [
         Stamp {
-            inode: 2,
+            identity: FileIdentity::for_test(1, 2, (100, 0)),
             ..stamp(10, 100)
         },
         Stamp {
-            device: 2,
+            identity: FileIdentity::for_test(2, 1, (100, 0)),
             ..stamp(10, 100)
         },
         Stamp {
-            changed: (100, 1),
+            identity: FileIdentity::for_test(1, 1, (100, 1)),
             ..stamp(10, 100)
         },
     ];

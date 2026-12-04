@@ -22,7 +22,7 @@
 
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -33,6 +33,8 @@ use nogoji_model::romaji_full::user_words::{
 };
 
 use crate::fsutil::PRIVATE_FILE_MODE;
+use crate::platform::os::fs::{self as os_fs, FileIdentity};
+use crate::platform::LinkMode;
 
 pub mod edit;
 pub mod store;
@@ -49,21 +51,18 @@ fn max_file_len() -> u64 {
 pub struct Stamp {
     pub len: u64,
     pub modified: Option<SystemTime>,
-    pub device: u64,
-    pub inode: u64,
-    /// Status-change time (seconds, nanoseconds): changes on every write,
-    /// rename and `chmod`, and cannot be set back by `cp -p` or `touch`.
-    pub changed: (i64, i64),
+    /// Which file it is and when its status last changed (see
+    /// [`FileIdentity`]; macOS: device, inode and status-change time).
+    pub identity: FileIdentity,
 }
 
 impl Stamp {
-    pub fn of(metadata: &Metadata) -> Self {
+    /// `identity` comes from the same look as `metadata`.
+    pub fn of(metadata: &Metadata, identity: FileIdentity) -> Self {
         Self {
             len: metadata.len(),
             modified: metadata.modified().ok(),
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            identity,
         }
     }
 }
@@ -149,9 +148,12 @@ pub fn decide(state: State, seen: Seen) -> Decision {
 
 /// Looks at the path, following symlinks.
 pub fn look(path: &Path) -> Seen {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => Seen::File(Stamp::of(&metadata)),
-        Ok(metadata) => Seen::NotFile(Stamp::of(&metadata)),
+    // One look (macOS: one stat, as `std::fs::metadata`).
+    match os_fs::path_identity(path, LinkMode::Follow) {
+        Ok((metadata, identity)) if metadata.is_file() => {
+            Seen::File(Stamp::of(&metadata, identity))
+        }
+        Ok((metadata, identity)) => Seen::NotFile(Stamp::of(&metadata, identity)),
         Err(error) if error.kind() == ErrorKind::NotFound => Seen::Missing,
         Err(_) => Seen::StatFailed,
     }
@@ -172,7 +174,9 @@ pub fn read(path: &Path) -> Result<(UserWords, Stamp), FailureKind> {
     if !metadata.is_file() {
         return Err(FailureKind::NotFile);
     }
-    let stamp = Stamp::of(&metadata);
+    // macOS: from `metadata`, no further call.
+    let identity = os_fs::opened_identity(&file, &metadata).map_err(|_| FailureKind::Stat)?;
+    let stamp = Stamp::of(&metadata, identity);
     if stamp.len > max_file_len() {
         return Err(FailureKind::TooLarge);
     }

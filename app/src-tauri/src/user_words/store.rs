@@ -25,6 +25,8 @@ use nogoji_model::romaji_full::user_words::{UserWords, MAX_FILE_BYTES};
 use super::edit::{self, EditError, WordList};
 use super::{max_file_len, Stamp};
 use crate::fsutil::{self, WriteError};
+use crate::platform::os::fs as os_fs;
+use crate::platform::LinkMode;
 
 /// One add or remove at a time (read, change and write as one step).
 static EDIT_LOCK: Mutex<()> = Mutex::new(());
@@ -74,6 +76,8 @@ fn read_current(path: &Path, follow: bool) -> Result<Option<(Vec<u8>, Stamp)>, E
     if metadata.len() > max_file_len() {
         return Err(TOO_LARGE);
     }
+    // Before the read takes the file. macOS: from `metadata`, no further call.
+    let identity = os_fs::opened_identity(&file, &metadata).map_err(|_| EditError::Read)?;
     let mut bytes = Vec::new();
     // One byte over the limit: a file that grew after the stat is refused.
     file.take(max_file_len().saturating_add(1))
@@ -82,7 +86,7 @@ fn read_current(path: &Path, follow: bool) -> Result<Option<(Vec<u8>, Stamp)>, E
     if bytes.len() > MAX_FILE_BYTES {
         return Err(TOO_LARGE);
     }
-    Ok(Some((bytes, Stamp::of(&metadata))))
+    Ok(Some((bytes, Stamp::of(&metadata, identity))))
 }
 
 /// The entries for the window. A symlink is listed but marked blocked.
@@ -143,8 +147,11 @@ fn rewrite(
 /// True if the path still holds the version that was read (`None`: still
 /// nothing there).
 fn unchanged(path: &Path, expected: Option<Stamp>) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => expected == Some(Stamp::of(&metadata)),
+    // One look at the path itself (macOS: one lstat, as `symlink_metadata`).
+    match os_fs::path_identity(path, LinkMode::NoFollow) {
+        Ok((metadata, identity)) if metadata.is_file() => {
+            expected == Some(Stamp::of(&metadata, identity))
+        }
         Ok(_) => false,
         Err(error) => error.kind() == ErrorKind::NotFound && expected.is_none(),
     }

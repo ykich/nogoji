@@ -8,12 +8,12 @@ use serde_json::json;
 use super::fake::{FakeTransport, PanickingTransport, Reply};
 use super::support::{part, plain_asset, plenty, spawn_lock, FakeClock, TempDir};
 use crate::download::assets::AssetId;
-use crate::download::disk::free_space;
 use crate::download::error::{DownloadError, IoOp, UnsafeReason};
 use crate::download::job::{spawn, spawn_with_control, start, JobHandle, Services};
 use crate::download::plan::{plan, Plan, Target};
 use crate::download::progress::{JobControl, JobState};
 use crate::download::transport::Transport;
+use crate::platform::os::fs::free_space;
 
 #[test]
 fn errors_serialize_with_a_kind_tag() {

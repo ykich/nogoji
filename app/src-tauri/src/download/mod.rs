@@ -3,7 +3,6 @@
 mod archive;
 pub mod assets;
 pub mod clock;
-pub mod disk;
 pub mod error;
 mod fetch;
 pub mod http;

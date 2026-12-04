@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,6 +30,8 @@ use super::redirect;
 use super::transport::Transport;
 use crate::fsutil::PRIVATE_FILE_MODE;
 use crate::log;
+use crate::platform::os::fs as os_fs;
+use crate::platform::LinkMode;
 
 const PART_SUFFIX: &str = ".part";
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -227,12 +229,15 @@ fn still_the_file_at(file: &File, part: &Path) -> Result<(), DownloadError> {
         reason: UnsafeReason::Replaced,
     };
     let written = file.metadata().map_err(DownloadError::io(IoOp::Stat))?;
-    let on_disk = match std::fs::symlink_metadata(part) {
-        Ok(metadata) => metadata,
+    // macOS: from `written`, no further call.
+    let written = os_fs::opened_identity(file, &written).map_err(DownloadError::io(IoOp::Stat))?;
+    // One look at the path itself (macOS: one lstat, as `symlink_metadata`).
+    let on_disk = match os_fs::path_identity(part, LinkMode::NoFollow) {
+        Ok((_, identity)) => identity,
         Err(error) if error.kind() == ErrorKind::NotFound => return Err(replaced),
         Err(_) => return Err(DownloadError::Io { op: IoOp::Stat }),
     };
-    if (written.dev(), written.ino()) != (on_disk.dev(), on_disk.ino()) {
+    if written.key != on_disk.key {
         return Err(replaced);
     }
     Ok(())
@@ -247,10 +252,7 @@ fn sync_folder(dest: &Path) {
     else {
         return;
     };
-    if File::open(folder)
-        .and_then(|folder| folder.sync_all())
-        .is_err()
-    {
+    if os_fs::sync_dir(folder).is_err() {
         log::line(&format!(
             "download: could not fsync the folder kind={}",
             DownloadError::Io { op: IoOp::SyncDir }.as_str()
