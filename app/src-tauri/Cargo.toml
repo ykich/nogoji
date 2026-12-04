@@ -64,3 +64,9 @@ objc2-core-foundation = "=0.3.2"
 # unix-only tests (already in the tree via tauri).
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.191"
+
+# GPU backends outside macOS, passed through to nogoji-model (see its
+# Cargo.toml). macOS uses Metal and turns neither on.
+[features]
+vulkan = ["nogoji-model/vulkan"]
+cuda = ["nogoji-model/cuda"]
