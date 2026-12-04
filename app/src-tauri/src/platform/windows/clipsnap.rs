@@ -59,7 +59,14 @@ pub(super) struct Entry {
 pub struct ClipboardSnapshot {
     pub(super) entries: Vec<Entry>,
     pub(super) change_count: ChangeCount,
+    /// The format list ended on an error: the formats after it have no
+    /// entry at all.
+    pub(super) ended_early: bool,
 }
+
+/// What [`ClipboardSnapshot::lost_formats`] names for formats that a cut
+/// short format list never showed.
+const CUT_SHORT_MARK: &str = "<format list cut short>";
 
 impl ClipboardSnapshot {
     /// The sequence number the snapshot was taken at.
@@ -71,12 +78,14 @@ impl ClipboardSnapshot {
     /// `<read failed>`), by their log names: a restore would not bring them
     /// back. Formats left out on purpose (handle formats, OLE bookkeeping,
     /// formats with no data: `<no data>`) are not lost; nor are the opt-out
-    /// formats, which are always kept.
+    /// formats, which are always kept. A format list cut short by an error
+    /// adds [`CUT_SHORT_MARK`]: the formats after it were never seen.
     pub fn lost_formats(&self) -> Vec<String> {
         self.entries
             .iter()
             .filter(|entry| is_lost(&entry.content))
             .map(|entry| entry.label.clone())
+            .chain(self.ended_early.then(|| CUT_SHORT_MARK.to_owned()))
             .collect()
     }
 
@@ -114,12 +123,11 @@ pub(super) fn take_snapshot(_open: &Open) -> ClipboardSnapshot {
     let mut kept_bytes = 0usize;
     let mut entries = Vec::new();
     let mut format = 0;
-    loop {
+    let ended_early = loop {
         // SAFETY: the clipboard is open (`_open`); 0 ends the list.
         format = unsafe { EnumClipboardFormats(format) };
         if format == 0 {
-            log_early_end();
-            break;
+            break list_ended_early();
         }
         let registered = registered_name(format);
         let out_of_time = started.elapsed() >= SNAPSHOT_TIME_BUDGET;
@@ -136,10 +144,11 @@ pub(super) fn take_snapshot(_open: &Open) -> ClipboardSnapshot {
             registered,
             content,
         });
-    }
+    };
     ClipboardSnapshot {
         entries,
         change_count: sequence_number(),
+        ended_early,
     }
 }
 
@@ -168,14 +177,17 @@ fn snapshot_content(
 }
 
 /// `EnumClipboardFormats` gave 0: the end of the list, or an error that
-/// cut it short (logged; the snapshot then lacks the formats after it).
-fn log_early_end() {
+/// cut it short (logged and true; the snapshot then lacks the formats
+/// after it).
+fn list_ended_early() -> bool {
     let error = std::io::Error::last_os_error();
-    if let Some(code) = error.raw_os_error().filter(|code| *code != 0) {
-        log::line(&format!(
-            "clipboard: format list ended early (os error {code})"
-        ));
-    }
+    let Some(code) = error.raw_os_error().filter(|code| *code != 0) else {
+        return false;
+    };
+    log::line(&format!(
+        "clipboard: format list ended early (os error {code})"
+    ));
+    true
 }
 
 /// The bytes of `format`, unless absent, not a block of memory, or larger
@@ -244,6 +256,7 @@ mod tests {
                 entry_for_test(1, "", Content::ReadFailed),
             ],
             change_count: 7,
+            ended_early: false,
         };
         assert_eq!(
             snapshot.describe(),
@@ -253,6 +266,7 @@ mod tests {
         let empty = ClipboardSnapshot {
             entries: Vec::new(),
             change_count: 0,
+            ended_early: false,
         };
         assert_eq!(empty.describe(), "items=0 []");
     }
@@ -273,6 +287,7 @@ mod tests {
                 entry_for_test(0xC0FF, "HTML Format", Content::ReadFailed),
             ],
             change_count: 7,
+            ended_early: false,
         };
         assert_eq!(
             snapshot.lost_formats(),
@@ -284,8 +299,17 @@ mod tests {
                 entry_for_test(2, "", Content::NoData),
             ],
             change_count: 7,
+            ended_early: false,
         };
         assert!(complete.lost_formats().is_empty());
+        // A list cut short by an error lost the formats after it, even
+        // when every format it showed was kept.
+        let cut_short = ClipboardSnapshot {
+            entries: vec![entry_for_test(13, "", Content::Bytes(vec![0, 0]))],
+            change_count: 7,
+            ended_early: true,
+        };
+        assert_eq!(cut_short.lost_formats(), [CUT_SHORT_MARK]);
     }
 
     #[test]

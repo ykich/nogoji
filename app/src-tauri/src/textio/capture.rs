@@ -442,7 +442,8 @@ mod tests {
         );
         let message = super::super::SNAPSHOT_INCOMPLETE_MESSAGE;
         assert!(message.contains("クリップボード"), "{message}");
-        assert!(message.ends_with("修正しませんでした。"), "{message}");
+        assert!(message.contains("修正しませんでした。"), "{message}");
+        assert!(message.ends_with("もう一度お試しください。"), "{message}");
         assert!(!message.contains('\n'), "{message}");
     }
 

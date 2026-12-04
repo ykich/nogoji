@@ -47,9 +47,11 @@ pub enum Outcome {
     SnapshotIncomplete,
 }
 
-/// What the window says for [`Outcome::SnapshotIncomplete`].
+/// What the window says for [`Outcome::SnapshotIncomplete`]: why, then
+/// what to do.
 pub const SNAPSHOT_INCOMPLETE_MESSAGE: &str =
-    "クリップボードの内容が大きすぎるか読み取れなかったため、元に戻せません。修正しませんでした。";
+    "クリップボードの内容が大きすぎるか読み取れなかったため、元に戻せません。修正しませんでした。\
+     別の短い文字をコピーしてから、もう一度お試しください。";
 
 /// Asks the OS again, right before a key goes to `target`, whether it may
 /// be driven: the focus can move after the first check (during the key
