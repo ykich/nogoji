@@ -35,10 +35,12 @@ pub(super) const MACOS: OsWords = OsWords {
 # models_dir = \"~/Library/Application Support/nogoji/models\"",
 };
 
-/// Windows: no Ctrl+Alt example (it is AltGr on some layouts). The models
-/// folder is the default one (`%LOCALAPPDATA%\nogoji\models`, see
-/// `AppPaths`); a `\` in a TOML string starts an escape, so the examples
-/// use `/`.
+/// Windows: no Ctrl+Alt example (it is AltGr on some layouts). The
+/// default models folder (`%LOCALAPPDATA%\nogoji\models`, see `AppPaths`)
+/// is named but not given as an example: written out, a path that only
+/// looks the same (a redirected folder) would count as another place and
+/// skip the download. A `\` in a TOML string starts an escape, so the
+/// example uses `/`.
 #[cfg(any(windows, test))]
 pub(super) const WINDOWS: OsWords = OsWords {
     hotkey_examples: ["Ctrl+Shift+J", "Ctrl+Shift+F9"],
@@ -47,8 +49,10 @@ pub(super) const WINDOWS: OsWords = OsWords {
     select_all: "Ctrl+A",
     models_dir_lines: "\
 # モデルを置くフォルダ。指定しなければ、%LOCALAPPDATA%\\nogoji\\models を使います（設定ファイルとは別の場所です）。
-# models_dir = \"~/AppData/Local/nogoji/models\"
-# 区切りは / で書きます（例: \"D:/nogoji-models\"）。",
+# その場所のままでよければ、書かないでください。
+# 別の場所を書くと、モデルはダウンロードしません。そこに置いたモデルを使います。
+# 区切りは / で書きます。
+# models_dir = \"D:/nogoji-models\"",
 };
 
 #[cfg(target_os = "macos")]
@@ -164,10 +168,12 @@ mod tests {
                 assert!(!field.contains(mac), "{field}");
             }
         }
-        // The default folder is the local one, not the roaming data folder.
-        assert!(WINDOWS
-            .models_dir_lines
-            .contains("~/AppData/Local/nogoji/models"));
+        // The default folder is the local one, not the roaming data folder,
+        // and it is not offered as a value to write.
+        let lines = WINDOWS.models_dir_lines;
+        assert!(lines.contains("%LOCALAPPDATA%\\nogoji\\models"), "{lines}");
+        assert!(lines.contains("書かないでください"), "{lines}");
+        assert!(!lines.contains("models_dir = \"~"), "{lines}");
     }
 
     /// The macOS file as it was before the template had OS words, byte for
