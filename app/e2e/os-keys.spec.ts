@@ -131,5 +131,5 @@ test("the no-GPU note shows only when Rust says the models run on the CPU", asyn
 
   const cpuOnly = { ...SETTINGS_REPLIES, settings_get: { ...SETTINGS_REPLIES.settings_get, cpu_only: true } };
   await openWithFake("/settings.html", onboardingState({ replies: cpuOnly }));
-  await expect(page.locator("#gpu-note")).toHaveText("GPU が見つからないため、直しに数秒かかります。");
+  await expect(page.locator("#gpu-note")).toHaveText("GPU が見つからないため、文章の修正に数秒かかります。");
 });

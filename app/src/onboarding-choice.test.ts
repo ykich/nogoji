@@ -181,7 +181,7 @@ test("models ready on the CPU: the done part says a correction takes seconds", (
   const ready = progress({ state: "done" }, { kind: "ready" });
   const cpu = pageView(status({ needed: false }), { ...ready, cpu_only: true }, "windows");
   assert.deepEqual(cpu.lines, [DONE_LINE, "準備できました。文章を選んで ⌃⌥X を押すと、修正できます。", NO_GPU_LINE]);
-  assert.equal(NO_GPU_LINE, "GPU が見つからないため、直しに数秒かかります。");
+  assert.equal(NO_GPU_LINE, "GPU が見つからないため、文章の修正に数秒かかります。");
   // With a GPU, or when the field is absent (macOS never sets it), nothing.
   for (const view of [
     pageView(status({ needed: false }), { ...ready, cpu_only: false }, "windows"),

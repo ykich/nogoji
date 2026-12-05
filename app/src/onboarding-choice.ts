@@ -142,7 +142,7 @@ export function engineLine(engine: EngineStatus, hotkey: string): string {
 }
 
 /** Q129: without a GPU the models run on the CPU, and a correction is slow. */
-export const NO_GPU_LINE = "GPU が見つからないため、直しに数秒かかります。";
+export const NO_GPU_LINE = "GPU が見つからないため、文章の修正に数秒かかります。";
 
 /** The no-GPU line once the models are ready on the CPU; none otherwise. */
 export function noGpuLines(progress: Progress): string[] {
