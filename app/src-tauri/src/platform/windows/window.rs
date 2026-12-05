@@ -1,8 +1,11 @@
 //! Placing the proofread window: the displays and the mouse position come
-//! from Tauri, the geometry from `crate::placement`, and the move from
-//! `SetWindowPos`. Everything is in physical pixels of the virtual screen
-//! (y grows downwards; centring does not care), except the stored size,
-//! which is in the display's logical units.
+//! from Tauri, the caret from the foreground window's GUI thread
+//! (`winfocus`), the geometry from `crate::placement` and below, and the
+//! move from `SetWindowPos`. Everything is in physical pixels of the
+//! virtual screen (y grows downwards; a display left of or above the
+//! primary one has negative coordinates), except the stored size, which
+//! is in the display's logical units. nogoji is per-monitor DPI aware, so
+//! Windows hands it physical pixels on every display.
 
 use tauri::{AppHandle, Monitor, WebviewWindow};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -10,16 +13,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
 };
 
+use super::winfocus::foreground_caret;
 use super::CallError;
 use crate::placement::{self, Point, Rect, Screen};
 use crate::platform::PlaceError;
 use crate::window_size::WindowSize;
 
-/// Puts `window` on the display under the mouse pointer, centred in its
-/// work area (the part the taskbar leaves), with the `stored` size
-/// (shrunk if the display is smaller). Without a mouse position, the
-/// primary display. `Ok(Some(index))`: the display used (the primary is
-/// 0); `Ok(None)`: no display found, the window was left where it was.
+/// Puts `window` with the `stored` size (shrunk if the display is
+/// smaller) next to the caret of the program in front, just below its
+/// line (above when there is no room), inside the work area (the part the
+/// taskbar leaves) of the caret's display. Without a caret (browsers,
+/// Electron and other programs that draw their own), on the display under
+/// the mouse pointer, centred in its work area; without a mouse position,
+/// the primary display. `Ok(Some(index))`: the display used (the primary
+/// is 0); `Ok(None)`: no display found, the window was left where it was.
 pub fn place_window(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -28,11 +35,20 @@ pub fn place_window(
     let hwnd = HWND(window.hwnd().map_err(PlaceError::NoNativeWindow)?.0);
     let monitors = primary_first(app)?;
     let screens: Vec<Screen> = monitors.iter().map(screen_of).collect();
+    // The caret only counts when it is on a display (a hidden caret can
+    // sit at an odd place).
+    let caret = foreground_caret().filter(|caret| {
+        screens
+            .iter()
+            .any(|screen| screen.frame.contains(caret_point(caret)))
+    });
     let mouse = app
         .cursor_position()
         .ok()
         .map(|at| Point { x: at.x, y: at.y });
-    let Some(index) = placement::choose_screen(&screens, mouse, None) else {
+    let Some(index) =
+        placement::choose_screen(&screens, caret.as_ref().map(caret_point).or(mouse), None)
+    else {
         return Ok(None);
     };
     let scale = monitors[index].scale_factor();
@@ -50,7 +66,10 @@ pub fn place_window(
             rescale,
         ),
     };
-    let frame = frame_on(screens[index].visible, scale, stored, border);
+    let centred = frame_on(screens[index].visible, scale, stored, border);
+    let frame = caret.map_or(centred, |caret| {
+        near_caret(work_of(&screens[index]), caret, centred, gap(scale))
+    });
     // Twice: moving onto a display with another scale lets Windows (and
     // Tauri) rescale the window, so the second call sets the size again.
     for _ in 0..2 {
@@ -113,6 +132,51 @@ fn frame_on(visible: Rect, scale: f64, stored: Option<WindowSize>, border: Borde
         width: width as i32,
         height: height as i32,
     }
+}
+
+/// Space between the caret's line and the window, in logical pixels.
+const CARET_GAP: f64 = 8.0;
+
+fn gap(scale: f64) -> i32 {
+    (CARET_GAP * scale).round() as i32
+}
+
+/// Where the caret is, for choosing the display: its top-left corner.
+fn caret_point(caret: &RECT) -> Point {
+    Point {
+        x: f64::from(caret.left),
+        y: f64::from(caret.top),
+    }
+}
+
+/// The work area in whole pixels.
+fn work_of(screen: &Screen) -> RECT {
+    let visible = screen.visible;
+    RECT {
+        left: visible.x.round() as i32,
+        top: visible.y.round() as i32,
+        right: (visible.x + visible.width).round() as i32,
+        bottom: (visible.y + visible.height).round() as i32,
+    }
+}
+
+/// `sized` (already fitting `work`) moved next to the caret: its left
+/// edge at the caret, `gap` below the caret's line, or above it when
+/// there is no room below; kept inside `work` sideways. When it fits
+/// neither below nor above, it stays where `sized` is (centred), so it
+/// never covers the caret's line by being pushed onto it.
+fn near_caret(work: RECT, caret: RECT, sized: Frame, gap: i32) -> Frame {
+    let below = caret.bottom + gap;
+    let above = caret.top - gap - sized.height;
+    let y = if below + sized.height <= work.bottom {
+        below
+    } else if above >= work.top {
+        above
+    } else {
+        return sized;
+    };
+    let x = caret.left.min(work.right - sized.width).max(work.left);
+    Frame { x, y, ..sized }
 }
 
 /// The displays, the primary one first (as `placement` expects).
@@ -200,5 +264,67 @@ mod tests {
         let frame = frame_on(WORK, 1.0, Some(stored), BORDER);
         assert!(frame.width <= 2560 && frame.height <= 1400, "{frame:?}");
         assert!(frame.x >= 1920 && frame.y >= 0, "{frame:?}");
+    }
+
+    /// A display left of and above the primary one: negative coordinates.
+    const LEFT_WORK: RECT = RECT {
+        left: -1920,
+        top: -300,
+        right: 0,
+        bottom: 732,
+    };
+    const SIZED: Frame = Frame {
+        x: -1500,
+        y: -100,
+        width: 800,
+        height: 500,
+    };
+
+    fn caret(left: i32, top: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right: left + 2,
+            bottom: top + 20,
+        }
+    }
+
+    #[test]
+    fn the_window_goes_below_the_caret_line_and_keeps_its_size() {
+        let frame = near_caret(LEFT_WORK, caret(-1800, -250), SIZED, 12);
+        assert_eq!(
+            frame,
+            Frame {
+                x: -1800,
+                y: -250 + 20 + 12,
+                ..SIZED
+            }
+        );
+    }
+
+    #[test]
+    fn without_room_below_it_goes_above_and_stays_inside_sideways() {
+        let frame = near_caret(LEFT_WORK, caret(-100, 600), SIZED, 12);
+        assert_eq!(frame.y, 600 - 12 - 500);
+        // Pushed left so its right edge stays on the display.
+        assert_eq!(frame.x, -800);
+        assert_eq!((frame.width, frame.height), (800, 500));
+    }
+
+    #[test]
+    fn with_room_neither_below_nor_above_it_stays_centred() {
+        let tall = Frame {
+            height: 700,
+            ..SIZED
+        };
+        let frame = near_caret(LEFT_WORK, caret(-1000, 200), tall, 12);
+        assert_eq!(frame, tall);
+    }
+
+    #[test]
+    fn the_gap_follows_the_display_scale() {
+        assert_eq!(gap(1.0), 8);
+        assert_eq!(gap(1.5), 12);
+        assert_eq!(gap(2.25), 18);
     }
 }

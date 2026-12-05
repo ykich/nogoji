@@ -7,10 +7,15 @@ use std::mem::size_of;
 use std::thread::sleep;
 use std::time::Duration;
 
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+use windows::Win32::UI::HiDpi::{
+    GetAwarenessFromDpiAwarenessContext, GetDpiForMonitor, GetDpiForWindow,
+    GetWindowDpiAwarenessContext, DPI_AWARENESS_PER_MONITOR_AWARE, MDT_EFFECTIVE_DPI,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetAncestor, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowThreadProcessId, ES_PASSWORD,
-    GA_ROOT, GUITHREADINFO, GWL_STYLE,
+    GetAncestor, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW,
+    GetWindowThreadProcessId, ES_PASSWORD, GA_ROOT, GUITHREADINFO, GWL_STYLE,
 };
 
 use super::apps::class_name;
@@ -71,6 +76,78 @@ fn caret_in(window: HWND) -> bool {
     !info.hwndCaret.is_invalid() && unsafe { GetAncestor(info.hwndCaret, GA_ROOT) } == window
 }
 
+/// The caret of the foreground window, in screen pixels, when another
+/// program's foreground window shows one (its own Win32 caret: classic
+/// edit controls, Notepad, Office; browsers and Electron show none).
+pub(super) fn foreground_caret() -> Option<RECT> {
+    // SAFETY: plain queries; a stale or null handle gives null or 0.
+    unsafe {
+        let window = GetForegroundWindow();
+        let mut pid = 0;
+        if window.is_invalid()
+            || GetWindowThreadProcessId(window, Some(&raw mut pid)) == 0
+            || pid == std::process::id()
+        {
+            return None;
+        }
+        let info = thread_info(window)?;
+        let caret = info.hwndCaret;
+        if caret.is_invalid()
+            || GetAncestor(caret, GA_ROOT) != window
+            || !has_size(&info.rcCaret)
+            || !in_physical_pixels(caret)
+        {
+            return None;
+        }
+        let rect = info.rcCaret;
+        // Client coordinates of the caret's window to screen ones.
+        let mut top_left = POINT {
+            x: rect.left,
+            y: rect.top,
+        };
+        let mut bottom_right = POINT {
+            x: rect.right,
+            y: rect.bottom,
+        };
+        if !ClientToScreen(caret, &raw mut top_left).as_bool()
+            || !ClientToScreen(caret, &raw mut bottom_right).as_bool()
+        {
+            return None;
+        }
+        Some(RECT {
+            left: top_left.x,
+            top: top_left.y,
+            right: bottom_right.x,
+            bottom: bottom_right.y,
+        })
+    }
+}
+
+/// A caret with a height (its width may be 0); an empty rectangle is a
+/// caret that was hidden or never placed.
+fn has_size(caret: &RECT) -> bool {
+    caret.bottom > caret.top && caret.right >= caret.left
+}
+
+/// `window`'s client coordinates are its display's physical pixels: it is
+/// per-monitor DPI aware, or its DPI is its display's (Windows does not
+/// scale it). Otherwise its caret would be in scaled units and is not used.
+fn in_physical_pixels(window: HWND) -> bool {
+    // SAFETY: plain queries (a stale handle gives an unaware context and
+    // DPI 0); the out-pointers are valid locals.
+    unsafe {
+        let awareness = GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(window));
+        if awareness == DPI_AWARENESS_PER_MONITOR_AWARE {
+            return true;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        let (mut dpi, mut unused) = (0, 0);
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut unused).is_ok()
+            && dpi != 0
+            && GetDpiForWindow(window) == dpi
+    }
+}
+
 /// True when the window with keyboard focus in `window`'s thread is an
 /// edit control with `ES_PASSWORD`. Catches password fields of programs
 /// whose UI Automation support is missing: they report `IsPassword` false
@@ -110,6 +187,20 @@ mod tests {
         for class in ["Chrome_RenderWidgetHostHWND", "Button", "Notepad", "editor"] {
             assert!(!is_edit_class(class), "{class}");
         }
+    }
+
+    #[test]
+    fn an_empty_caret_rectangle_is_no_caret() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        assert!(has_size(&rect(10, 20, 12, 40)));
+        assert!(has_size(&rect(10, 20, 10, 40)));
+        assert!(!has_size(&rect(0, 0, 0, 0)));
+        assert!(!has_size(&rect(10, 20, 12, 20)));
     }
 
     #[test]
