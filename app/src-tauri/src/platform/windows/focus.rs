@@ -12,13 +12,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::apps::Target;
+use super::com::ComApartment;
 use super::winfocus::caret_in_soon;
 use crate::log;
 use crate::select_all::{ElementRole, FocusInfo};
 use windows::core::Interface;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
-};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, UIA_ButtonControlTypeId,
     UIA_ComboBoxControlTypeId, UIA_CustomControlTypeId, UIA_DataGridControlTypeId,
@@ -121,7 +120,7 @@ pub fn focused_element(target: &Target) -> FocusInfo {
 /// The focused element, or [`FocusUnknown`] when whether it is a password
 /// field could not be read.
 pub(super) fn query(target: &Target) -> Result<FocusInfo, FocusUnknown> {
-    let _apartment = ComApartment::enter();
+    let _apartment = ComApartment::multithreaded();
     let focused = ask_focused()?;
     let in_target = focused.pid.is_some_and(|pid| target.owns_process(pid));
     let Some(control_type) = focused.control_type.filter(|_| in_target) else {
@@ -161,7 +160,7 @@ struct Focused {
 }
 
 fn ask_focused() -> Result<Focused, FocusUnknown> {
-    // SAFETY: COM calls on this thread's apartment (see ComApartment, which
+    // SAFETY: COM calls on this thread's apartment (see `ComApartment`, which
     // the caller holds); every interface is released on drop, before it.
     unsafe {
         let automation: IUIAutomation =
@@ -262,37 +261,6 @@ fn element_role(control_type: UIA_CONTROLTYPE_ID, is_password: bool) -> ElementR
     .into_iter()
     .find(|(id, _)| *id == control_type)
     .map_or(ElementRole::Other, |(_, role)| role)
-}
-
-/// This thread's COM apartment for the duration of one call. Joins the
-/// multithreaded apartment; a thread already in another apartment keeps
-/// it (and is not uninitialised here).
-struct ComApartment {
-    entered: bool,
-    /// Not `Send`: it must be dropped on the thread that entered.
-    _this_thread: std::marker::PhantomData<*const ()>,
-}
-
-impl ComApartment {
-    fn enter() -> Self {
-        // SAFETY: plain initialisation; S_OK and S_FALSE both need a
-        // matching CoUninitialize, a mode clash (an error) does not.
-        let result = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-        Self {
-            entered: result.is_ok(),
-            _this_thread: std::marker::PhantomData,
-        }
-    }
-}
-
-impl Drop for ComApartment {
-    fn drop(&mut self) {
-        if self.entered {
-            // SAFETY: matches the successful CoInitializeEx above, on the
-            // same thread (the value is not Send).
-            unsafe { CoUninitialize() };
-        }
-    }
 }
 
 #[cfg(test)]

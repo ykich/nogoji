@@ -62,6 +62,8 @@ pub enum RevealAs {
 #[derive(Debug)]
 pub enum ShellError {
     /// The helper ran and reported failure.
+    // Windows calls the Shell in-process and runs no helper.
+    #[cfg_attr(windows, allow(dead_code))]
     Exit(std::process::ExitStatus),
     /// The helper could not be run or waited for.
     Failed(std::io::Error),

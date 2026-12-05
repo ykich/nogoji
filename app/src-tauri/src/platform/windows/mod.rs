@@ -54,6 +54,8 @@ mod clipformat;
 #[warn(dead_code, unused_variables)]
 mod clipsnap;
 #[warn(dead_code, unused_variables)]
+mod com;
+#[warn(dead_code, unused_variables)]
 mod drive;
 #[warn(dead_code, unused_variables)]
 mod focus;
@@ -75,6 +77,19 @@ pub use focus::{focused_element, loggable_role};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use window::place_window;
 
+/// `\\?\C:\…` (what `canonicalize` gives) as `C:\…`, the form the Shell
+/// and the Run key take; any other path as it is.
+fn without_verbatim_disk(path: &std::path::Path) -> &std::path::Path {
+    use std::path::{Component, Prefix};
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => path
+            .to_str()
+            .and_then(|text| text.strip_prefix(r"\\?\"))
+            .map_or(path, std::path::Path::new),
+        _ => path,
+    }
+}
+
 /// A Tauri or Win32 call that placing the window needed did not complete.
 #[derive(Debug)]
 pub enum CallError {
@@ -92,19 +107,8 @@ impl std::fmt::Display for CallError {
 #[warn(dead_code, unused_variables)]
 pub mod fs;
 
-pub mod shell {
-    use std::path::Path;
-
-    use crate::platform::{RevealAs, ShellError};
-
-    pub fn reveal(path: &Path, how: RevealAs) -> Result<(), ShellError> {
-        unimplemented!("windows: shell::reveal")
-    }
-
-    pub fn open_permission_settings() -> Result<(), ShellError> {
-        unimplemented!("windows: shell::open_permission_settings")
-    }
-}
+#[warn(dead_code, unused_variables)]
+pub mod shell;
 
 pub mod autostart {
     use std::path::Path;
@@ -145,4 +149,20 @@ pub mod hotkey {
         (Modifiers::CONTROL, Code::KeyC),
         (Modifiers::CONTROL, Code::KeyV),
     ];
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    #[test]
+    fn only_the_verbatim_prefix_before_a_drive_letter_is_dropped() {
+        let plain = |path: &str| super::without_verbatim_disk(Path::new(path)).to_owned();
+        assert_eq!(plain(r"\\?\C:\a\b.txt"), Path::new(r"C:\a\b.txt"));
+        assert_eq!(plain(r"C:\a\b.txt"), Path::new(r"C:\a\b.txt"));
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\b.txt"),
+            Path::new(r"\\?\UNC\server\share\b.txt")
+        );
+    }
 }
