@@ -182,9 +182,10 @@ mod tests {
         assert!(!lines.contains("models_dir = \"~"), "{lines}");
     }
 
-    /// The Windows default is Ctrl+Alt+X (see `platform::os::hotkey`): the
-    /// text with it is still a valid file with that hotkey, and its
-    /// examples still avoid Ctrl+Alt.
+    /// The Windows default is Ctrl+Shift+X now (see `platform::os::hotkey`),
+    /// but the value on the `hotkey` line may be any hotkey: with Ctrl+Alt+X
+    /// (the old Windows default) the text is still a valid file with that
+    /// hotkey, and its examples still avoid Ctrl+Alt.
     #[test]
     fn the_windows_text_takes_a_ctrl_alt_default() {
         let text = text_for(&WINDOWS, "Ctrl+Alt+X");
