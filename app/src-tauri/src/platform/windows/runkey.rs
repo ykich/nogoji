@@ -34,9 +34,6 @@ const APPROVED_KEY: &str =
 /// Run value so an earlier 「無効」 there does not silently win.
 const APPROVED_ENABLED: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-/// A stopped item carries the time it was stopped in its last 8 bytes.
-const STOPPED_AT_LEN: usize = 8;
-
 /// The bit of the mark's first byte that Task Manager sets for a stopped
 /// item (01, 03, 07).
 const STOPPED_BIT: u8 = 0x01;
@@ -101,31 +98,46 @@ impl<V: UserValues> SignInItem<V> {
         self.values.delete(RUN_KEY, RUN_VALUE_NAME)
     }
 
-    /// The Run value holds exactly `command`, as [`Self::enable`] writes
-    /// it.
+    /// The Run value holds `command` (a quoted path, as [`Self::enable`]
+    /// writes it), stopped in Task Manager or not. Letter case is ignored,
+    /// as Windows ignores it in paths; anything more (an argument) or less
+    /// (no quotes) is another command. So a value written by hand in
+    /// another form reads as another copy's, and the startup refresh
+    /// keeps it: nogoji only ever writes this form.
     pub fn holds(&self, command: &str) -> Result<bool, String> {
-        Ok(self.values.read(RUN_KEY, RUN_VALUE_NAME)? == Some(reg_sz(command)))
+        let Some(data) = self.values.read(RUN_KEY, RUN_VALUE_NAME)? else {
+            return Ok(false);
+        };
+        Ok(string_data(&data).is_some_and(|held| held.to_lowercase() == command.to_lowercase()))
     }
 }
 
 /// Task Manager lets the item start. Its mark is a state byte, three zero
-/// bytes, and the time the item was stopped (8 bytes, zero when on). The
-/// state's lowest bit means stopped: on a Windows 11 PC (2026-12-05) Task
-/// Manager showed 02 as on and 01 and 03 as off, 01 also with a zero time
-/// (so the time alone, auto-launch 0.6.0's `last_eight_bytes_all_zeros`,
-/// would read that stop as on). Off when that bit is set, in a mark of any
-/// length, or when the time is not zero. No mark is on, and so is one too
-/// short to hold a time whose state bit is clear.
+/// bytes, and the time the item was stopped. The state's lowest bit alone
+/// decides: on a Windows 11 PC (2026-12-05) Task Manager showed 02 (zero
+/// time) as on and 01 and 03 as off, 01 with a zero time as well, which
+/// auto-launch 0.6.0's time rule (`last_eight_bytes_all_zeros`) reads as
+/// on. The time is not used: 02 or 06 with a time was not seen. No mark,
+/// or an empty one, is on.
 fn approved(mark: Option<&[u8]>) -> bool {
-    let Some(bytes) = mark else {
-        return true;
-    };
-    let state_off = bytes.first().is_some_and(|state| state & STOPPED_BIT != 0);
-    let stopped_at = bytes.len() >= STOPPED_AT_LEN
-        && bytes[bytes.len() - STOPPED_AT_LEN..]
-            .iter()
-            .any(|byte| *byte != 0);
-    !state_off && !stopped_at
+    !mark
+        .and_then(<[u8]>::first)
+        .is_some_and(|state| state & STOPPED_BIT != 0)
+}
+
+/// The text of a string value's data (UTF-16 little-endian), without the
+/// NULs that end it; `None` for data that is not such text.
+fn string_data(data: &[u8]) -> Option<String> {
+    let (pairs, rest) = data.as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    let end = units
+        .iter()
+        .rposition(|unit| *unit != 0)
+        .map_or(0, |last| last + 1);
+    String::from_utf16(&units[..end]).ok()
 }
 
 /// A `REG_SZ` value's data: UTF-16 little-endian with its terminating NUL.

@@ -177,6 +177,28 @@ fn the_item_holds_only_the_command_it_was_written_with() {
     item.enable(COMMAND).expect("enable");
     assert_eq!(item.holds(COMMAND), Ok(true));
     assert_eq!(item.holds(r#""D:\Apps\nogoji\nogoji.exe""#), Ok(false));
+    // Also while Task Manager has it stopped.
+    item.values.put(APPROVED_KEY, RUN_VALUE_NAME, &STOPPED);
+    assert_eq!(item.holds(COMMAND), Ok(true));
+}
+
+#[test]
+fn the_held_command_is_compared_without_letter_case_but_whole() {
+    let item = item(FakeValues::default());
+    item.enable(r#""c:\program files\NOGOJI\nogoji.EXE""#)
+        .expect("enable");
+    assert_eq!(item.holds(COMMAND), Ok(true));
+    item.enable(&format!("{COMMAND} --hidden")).expect("enable");
+    assert_eq!(item.holds(COMMAND), Ok(false));
+    // Not text: an odd number of bytes.
+    item.values.put(RUN_KEY, RUN_VALUE_NAME, &[0x22, 0, 0x43]);
+    assert_eq!(item.holds(COMMAND), Ok(false));
+}
+
+#[test]
+fn a_failed_read_of_the_held_command_is_reported() {
+    let item = item(FakeValues::default().failing(Call::Read));
+    assert_eq!(item.holds(COMMAND), Err("Read failed".to_owned()));
 }
 
 #[test]
@@ -218,8 +240,9 @@ fn a_value_stopped_in_task_manager_is_off() {
 }
 
 #[test]
-fn task_managers_mark_is_read_by_its_state_bit_and_its_time() {
+fn task_managers_mark_is_read_by_its_state_bit_alone() {
     assert!(approved(None));
+    assert!(approved(Some(&[])));
     // Marks as Task Manager wrote them on a Windows 11 PC (2026-12-05),
     // with the state it showed.
     // 「有効」: 02, zero time.
@@ -233,13 +256,11 @@ fn task_managers_mark_is_read_by_its_state_bit_and_its_time() {
     // The other states reported for Task Manager: 06 on, 07 off.
     assert!(approved(Some(&[0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])));
     assert!(!approved(Some(&[0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])));
-    // A time alone also means stopped.
-    assert!(!approved(Some(&[
+    // A time with the bit clear is not read as a stop (not seen; the bit
+    // decides), and a short mark is read by its bit too.
+    assert!(approved(Some(&[
         0x02, 0, 0, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x01
     ])));
-    assert!(!approved(Some(&[0, 0, 0, 0, 0, 0, 0, 1])));
-    // Too short to hold a time: the state bit alone decides.
     assert!(!approved(Some(&[0x03, 0, 0])));
     assert!(approved(Some(&[0x02, 0, 0])));
-    assert!(approved(Some(&[])));
 }
