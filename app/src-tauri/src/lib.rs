@@ -150,8 +150,8 @@ fn single_instance(builder: Builder<Wry>) -> Builder<Wry> {
     builder
 }
 
-/// tauri-plugin-autostart, on macOS only: Windows writes its Run value
-/// through auto-launch itself (`login_item::os`). The plugin's own
+/// tauri-plugin-autostart, on macOS only: Windows writes its HKCU Run value
+/// itself (`platform::windows::autostart`). The plugin's own
 /// commands are granted to no window (capabilities/*.json); the settings
 /// window goes through `commands::settings_*login_item`.
 fn with_autostart(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
@@ -202,7 +202,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let start_now = onboarding::manage(handle, targets, spec, startup);
 
     create_tray(handle, startup)?;
-    ui_windows::prepare_proofread(handle);
+    ui_windows::create_at_startup(handle)?;
     if let Some(problem) = &loaded.problem {
         log::line(&format!("config problem: {problem}"));
         notices::config_problem(handle, &config_file, problem);

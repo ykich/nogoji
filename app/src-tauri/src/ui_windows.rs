@@ -1,9 +1,10 @@
 //! The windows: show, hide, and the proofread window's size. The first-run
 //! window lives in `onboarding::window`.
 //! Window methods may be called from any thread; Tauri hops to the main
-//! thread itself. Proofread and settings come from tauri.conf.json at
-//! startup; licenses is created on its first show.
+//! thread itself. Proofread and settings come from tauri.conf.json, built
+//! in setup by [`create_at_startup`]; licenses is created on its first show.
 
+use tauri::utils::config::WindowConfig;
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     Window, WindowEvent,
@@ -53,9 +54,34 @@ fn screen_size(window: &WebviewWindow) -> Option<WindowSize> {
     })
 }
 
+/// Builds the windows in tauri.conf.json, then sizes proofread. Call it in
+/// setup after every `manage`: a page calls commands as it loads (e.g.
+/// `proofread_record_edits`), and those read the managed state. Tauri
+/// itself would build them before setup runs, so they are all
+/// `"create": false`.
+pub fn create_at_startup(app: &AppHandle) -> tauri::Result<()> {
+    for config in deferred(&app.config().app.windows) {
+        // A setup error ends in Tauri's panic, which keeps no message:
+        // log which window failed and why first.
+        WebviewWindowBuilder::from_config(app, config)
+            .and_then(|builder| builder.build())
+            .map_err(|error| {
+                log::line(&format!("window '{}' not built: {error}", config.label));
+                error
+            })?;
+    }
+    prepare_proofread(app);
+    Ok(())
+}
+
+/// The configured windows Tauri did not build itself.
+fn deferred(windows: &[WindowConfig]) -> impl Iterator<Item = &WindowConfig> {
+    windows.iter().filter(|config| !config.create)
+}
+
 /// Sizes the hidden proofread window at startup: the remembered size, or
 /// 70% of the screen width the first time.
-pub fn prepare_proofread(app: &AppHandle) {
+fn prepare_proofread(app: &AppHandle) {
     let Some(window) = window(app, PROOFREAD_LABEL) else {
         return;
     };
@@ -283,5 +309,50 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
         // A running download goes on; the menu item shows it again.
         onboarding::window::LABEL => onboarding::window::hide(app),
         other => log::line(&format!("close requested for unknown window '{other}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn configured_windows() -> Vec<serde_json::Value> {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        conf["app"]["windows"]
+            .as_array()
+            .expect("windows list")
+            .clone()
+    }
+
+    /// Tauri makes a `"create": true` window before setup runs, so its page
+    /// could call a command before `AppState` is managed. Every window
+    /// must say `false`; `create_at_startup` builds them after.
+    #[test]
+    fn every_configured_window_waits_for_setup() {
+        let windows = configured_windows();
+        for window in &windows {
+            assert_eq!(window["create"], false, "{window}");
+        }
+        let labels: Vec<&str> = windows
+            .iter()
+            .map(|window| window["label"].as_str().expect("label"))
+            .collect();
+        assert_eq!(labels, [PROOFREAD_LABEL, SETTINGS_LABEL]);
+    }
+
+    /// A window Tauri made already is not built a second time.
+    #[test]
+    fn only_the_windows_tauri_left_are_built() {
+        let window = |label: &str, create: bool| WindowConfig {
+            label: label.to_owned(),
+            create,
+            ..WindowConfig::default()
+        };
+        let windows = [window("made", true), window("left", false)];
+        let labels: Vec<&str> = deferred(&windows)
+            .map(|config| config.label.as_str())
+            .collect();
+        assert_eq!(labels, ["left"]);
     }
 }
