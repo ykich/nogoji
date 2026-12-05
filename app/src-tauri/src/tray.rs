@@ -163,7 +163,7 @@ fn reveal_feedback(app: &AppHandle) {
         log::line("tray: feedback is disabled; not revealing the record");
         return;
     }
-    notices::reveal_in_finder(&session::feedback_path(app));
+    notices::reveal_in_file_manager(app, &session::feedback_path(app));
 }
 
 fn on_menu_item(app: &AppHandle, id: &str) {

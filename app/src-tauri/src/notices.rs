@@ -144,25 +144,49 @@ pub fn accessibility_missing(app: &AppHandle) {
         });
 }
 
-/// Shows `path` selected in Finder, or its folder if the file does not exist
-/// yet. Runs on its own thread: the menu handler must not wait.
-pub fn reveal_in_finder(path: &Path) {
+/// Windows: `shell::reveal` refuses with PermissionDenied while nogoji runs
+/// as administrator (an elevated Shell call would read the user's own
+/// HKCU classes).
+const REVEAL_ELEVATED_MESSAGE: &str =
+    "nogoji が管理者として動いているため、エクスプローラーで開けません。\n\
+    ふつうに起動し直してから、もう一度選んでください。";
+
+/// Shows `path` selected in the file manager (Finder / Explorer), or its
+/// folder if the file does not exist yet. Runs on its own thread: the menu
+/// handler must not wait.
+pub fn reveal_in_file_manager(app: &AppHandle, path: &Path) {
     let (how, target) = match path.parent() {
         Some(folder) if !path.exists() => (RevealAs::Folder, folder.to_path_buf()),
         _ => (RevealAs::Selected, path.to_path_buf()),
     };
+    let app = app.clone();
     let spawned = std::thread::Builder::new()
         .name("nogoji-reveal".to_owned())
         .spawn(move || match shell::reveal(&target, how) {
             Ok(()) => {}
-            Err(ShellError::Exit(status)) => log::line(&format!("reveal in Finder: exit {status}")),
+            Err(ShellError::Exit(status)) => log::line(&format!("reveal: exit {status}")),
             Err(ShellError::Failed(error)) => {
-                log::line(&format!("reveal in Finder failed: {error}"))
+                log::line(&format!("reveal failed: {error}"));
+                if cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied {
+                    reveal_elevated(&app);
+                }
             }
         });
     if let Err(error) = spawned {
-        log::line(&format!("reveal in Finder not started: {error}"));
+        log::line(&format!("reveal not started: {error}"));
     }
+}
+
+fn reveal_elevated(app: &AppHandle) {
+    if suppressed("reveal elevated") {
+        return;
+    }
+    app.dialog()
+        .message(REVEAL_ELEVATED_MESSAGE)
+        .title(TITLE)
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCustom(BUTTON_CLOSE.to_owned()))
+        .show(|_acknowledged| {});
 }
 
 /// Opens the OS settings where nogoji is allowed to send keys (macOS:
