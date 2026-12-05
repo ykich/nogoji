@@ -51,7 +51,8 @@ pub enum HotkeyError {
     Unparsable(String),
     /// Shift alone (or no modifier) would swallow ordinary typing.
     NoModifier,
-    /// Cmd+C / Cmd+V are what nogoji sends to copy and paste.
+    /// Cmd+A / Cmd+C / Cmd+V are what nogoji sends to select all, copy and
+    /// paste (Ctrl on Windows).
     Reserved,
 }
 
@@ -66,13 +67,13 @@ struct ErrorWords {
 #[cfg(any(target_os = "macos", test))]
 const MACOS_WORDS: ErrorWords = ErrorWords {
     no_modifier: "Control / Option / Command のどれかを含めてください",
-    reserved: "⌘C と ⌘V は nogoji がコピーと貼り付けに使うため指定できません",
+    reserved: "⌘A・⌘C・⌘V は nogoji が全選択・コピー・貼り付けに使うため指定できません",
 };
 
 #[cfg(any(windows, test))]
 const WINDOWS_WORDS: ErrorWords = ErrorWords {
     no_modifier: "Ctrl / Alt / Win のどれかを含めてください",
-    reserved: "Ctrl+C と Ctrl+V は nogoji がコピーと貼り付けに使うため指定できません",
+    reserved: "Ctrl+A・Ctrl+C・Ctrl+V は nogoji が全選択・コピー・貼り付けに使うため指定できません",
 };
 
 #[cfg(target_os = "macos")]
@@ -380,6 +381,24 @@ mod tests {
         assert!(Hotkey::parse("Ctrl+C").is_ok());
     }
 
+    /// nogoji sends Cmd+A itself (select_all_when_empty).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_select_all_shortcut_is_rejected() {
+        assert_eq!(Hotkey::parse("Cmd+A"), Err(HotkeyError::Reserved));
+        assert_eq!(Hotkey::parse("Cmd+KeyA"), Err(HotkeyError::Reserved));
+        assert!(Hotkey::parse("Cmd+Shift+A").is_ok());
+        assert!(Hotkey::parse("Ctrl+A").is_ok());
+    }
+
+    /// The defaults stay valid next to the reserved keys.
+    #[test]
+    fn both_os_defaults_are_valid_hotkeys() {
+        for default in ["Ctrl+Option+X", "Ctrl+Shift+X"] {
+            assert!(Hotkey::parse(default).is_ok(), "{default}");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn copy_and_paste_shortcuts_are_rejected() {
@@ -402,7 +421,7 @@ mod tests {
         );
         assert_eq!(
             HotkeyError::Reserved.message(&MACOS_WORDS),
-            "⌘C と ⌘V は nogoji がコピーと貼り付けに使うため指定できません"
+            "⌘A・⌘C・⌘V は nogoji が全選択・コピー・貼り付けに使うため指定できません"
         );
     }
 
@@ -414,7 +433,7 @@ mod tests {
         );
         assert_eq!(
             HotkeyError::Reserved.message(&WINDOWS_WORDS),
-            "Ctrl+C と Ctrl+V は nogoji がコピーと貼り付けに使うため指定できません"
+            "Ctrl+A・Ctrl+C・Ctrl+V は nogoji が全選択・コピー・貼り付けに使うため指定できません"
         );
         for error in [HotkeyError::NoModifier, HotkeyError::Reserved] {
             let message = error.message(&WINDOWS_WORDS);

@@ -29,9 +29,11 @@ pub const KEY_SYMBOLS: &[(Code, &str)] = &[
     (Code::NumpadEnter, "⌤"),
 ];
 
-/// What nogoji itself sends to copy and paste (Command+C, Command+V); they
-/// cannot be the hotkey. The modifiers must match exactly.
+/// What nogoji itself sends to select all, copy and paste (Command+A for
+/// `select_all_when_empty`, Command+C, Command+V); they cannot be the
+/// hotkey. The modifiers must match exactly.
 pub const RESERVED: &[(Modifiers, Code)] = &[
+    (Modifiers::SUPER, Code::KeyA),
     (Modifiers::SUPER, Code::KeyC),
     (Modifiers::SUPER, Code::KeyV),
 ];

@@ -251,7 +251,7 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | H2 | `config.toml` を開く | `hotkey = "Shift+Cmd+J"` になっている。コメントやほかの行はそのまま | |
 | H3 | Cmd+Shift+J でケース A を実行。続けて Ctrl+Option+X を押す | Cmd+Shift+J では動く。Ctrl+Option+X では何も起きない | |
 | H4 | 「変更」→ 文字キーだけ（例: X）を押す | エラー「Control / Option / Command のどれかを含めてください」。ショートカットは元のまま | |
-| H5 | 「変更」→ Cmd+C を押す | エラー（⌘C と ⌘V は指定できない）。ショートカットは元のまま | |
+| H5 | 「変更」→ Cmd+C を押す | エラー（⌘A・⌘C・⌘V は指定できない）。ショートカットは元のまま | |
 | H6 | 「変更」→ Esc | 記録をやめる。ショートカットは元のまま | |
 | H7 | **Rectangle を起動した状態で**「変更」→ Ctrl+Option+G を押す | 下の「注意」を読んで、起きたことを記録する | |
 | H8 | アプリを終了して起動し直す | H1 で決めたショートカットが有効なまま | |
