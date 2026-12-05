@@ -77,6 +77,10 @@ impl LoginItems for Fake {
     fn disable(&self) -> Result<(), String> {
         self.change("disable", false)
     }
+    /// As the macOS backend: false, so nothing is ever removed.
+    fn points_here(&self) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 #[test]

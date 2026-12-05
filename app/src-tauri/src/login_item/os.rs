@@ -36,6 +36,11 @@ mod backend {
         fn disable(&self) -> Result<(), String> {
             self.0.disable().map_err(|error| error.to_string())
         }
+        /// No location is unsafe to keep on macOS, so nothing is ever
+        /// removed: false keeps the item as it is.
+        fn points_here(&self) -> Result<bool, String> {
+            Ok(false)
+        }
     }
 
     /// The plugin finds the executable itself.
