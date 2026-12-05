@@ -51,13 +51,13 @@ pub fn run() -> ExitCode {
     // First, so no panic message (which may quote the user's text) reaches stderr.
     log::install_panic_hook();
     // First plugin: a second launch must exit before anything else is set up.
-    let builder = single_instance(tauri::Builder::default())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(autostart())
-        .plugin(shortcut::plugin())
-        .plugin(navigation::plugin())
-        .manage(session::Controller::default())
-        .menu(app_menu::build);
+    let builder = with_autostart(
+        single_instance(tauri::Builder::default()).plugin(tauri_plugin_dialog::init()),
+    )
+    .plugin(shortcut::plugin())
+    .plugin(navigation::plugin())
+    .manage(session::Controller::default())
+    .menu(app_menu::build);
     let builder = with_commands(builder)
         .on_window_event(ui_windows::on_window_event)
         .setup(|app| setup(app));
@@ -150,14 +150,19 @@ fn single_instance(builder: Builder<Wry>) -> Builder<Wry> {
     builder
 }
 
-/// The plugin's own commands are granted to no window (capabilities/*.json);
-/// the settings window goes through `commands::settings_*login_item`.
-fn autostart() -> tauri::plugin::TauriPlugin<Wry> {
-    let builder = tauri_plugin_autostart::Builder::new().app_name(login_item::LAUNCH_AGENT_NAME);
-    // The plugin offers the launcher choice only on macOS.
+/// tauri-plugin-autostart, on macOS only: Windows writes its Run value
+/// through auto-launch itself (`login_item::os`). The plugin's own
+/// commands are granted to no window (capabilities/*.json); the settings
+/// window goes through `commands::settings_*login_item`.
+fn with_autostart(builder: tauri::Builder<Wry>) -> tauri::Builder<Wry> {
     #[cfg(target_os = "macos")]
-    let builder = builder.macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent);
-    builder.build()
+    let builder = builder.plugin(
+        tauri_plugin_autostart::Builder::new()
+            .app_name(login_item::LAUNCH_AGENT_NAME)
+            .macos_launcher(tauri_plugin_autostart::MacosLauncher::LaunchAgent)
+            .build(),
+    );
+    builder
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {

@@ -21,6 +21,7 @@ pub mod os;
 
 /// Plist file name and launchd Label. Same as the bundle identifier in
 /// tauri.conf.json (checked by a test).
+#[cfg(target_os = "macos")]
 pub const LAUNCH_AGENT_NAME: &str = "dev.nogoji.desktop";
 
 /// Shown under the disabled checkbox in debug builds.

@@ -195,6 +195,12 @@ fn is_elevated(theirs: u32, ours: u32) -> bool {
     theirs >= HIGH_INTEGRITY || theirs > ours
 }
 
+/// nogoji itself runs as administrator (high integrity or above). A level
+/// that cannot be read counts as elevated.
+pub(super) fn this_process_is_elevated() -> bool {
+    integrity_level(std::process::id()).is_none_or(|level| level >= HIGH_INTEGRITY)
+}
+
 /// The integrity level of `pid` (the last sub-authority of its token's
 /// mandatory label: 0x2000 medium, 0x3000 high, ...).
 fn integrity_level(pid: u32) -> Option<u32> {

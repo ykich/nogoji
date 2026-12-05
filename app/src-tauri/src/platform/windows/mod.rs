@@ -110,23 +110,8 @@ pub mod fs;
 #[warn(dead_code, unused_variables)]
 pub mod shell;
 
-pub mod autostart {
-    use std::path::Path;
-
-    /// Why the login item is not registered for this executable (none yet).
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum LocationProblem {}
-
-    impl LocationProblem {
-        pub fn message(self) -> &'static str {
-            match self {}
-        }
-    }
-
-    pub fn location_check(exe: &Path, home: &Path) -> Result<(), LocationProblem> {
-        unimplemented!("windows: autostart::location_check")
-    }
-}
+#[warn(dead_code, unused_variables)]
+pub mod autostart;
 
 pub mod hotkey {
     use tauri_plugin_global_shortcut::{Code, Modifiers};
