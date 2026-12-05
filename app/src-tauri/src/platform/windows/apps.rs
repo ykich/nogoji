@@ -149,9 +149,11 @@ fn foreground() -> Option<(HWND, u32)> {
     (pid != 0).then_some((hwnd, pid))
 }
 
-/// The last other program's window [`frontmost`] reported: the flow's
-/// target (taken at the hotkey, then checked again before each step).
-/// `place_window` takes the caret only from it.
+/// The last window in front that was not nogoji's own, as [`frontmost`]
+/// last saw it. Usually the flow's target (taken at the hotkey), but every
+/// later call updates it too: if the user switched to another program
+/// before a check, it is that program's window. `place_window` takes the
+/// caret only from it, so this decides placement, never where keys go.
 static LAST_TARGET: AtomicIsize = AtomicIsize::new(0);
 
 /// The window [`frontmost`] last reported that is not nogoji's own; null

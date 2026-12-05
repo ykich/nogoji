@@ -21,7 +21,9 @@ use crate::platform::PlaceError;
 use crate::window_size::WindowSize;
 
 /// Puts `window` with the `stored` size (shrunk if the display is
-/// smaller) next to the caret of the flow's target window, just below its
+/// smaller) next to the caret of the last other program's window nogoji
+/// saw in front (usually the flow's target; see `apps::LAST_TARGET`), when
+/// it is still in front, just below its
 /// line (above when there is no room), inside the work area (the part the
 /// taskbar leaves) of the caret's display. Without a caret (browsers,
 /// Electron and other programs that draw their own, or the user has
@@ -59,8 +61,8 @@ pub fn place_window(
     Ok(Some(index))
 }
 
-/// The target window's caret, when it lies wholly on one display (a
-/// hidden caret can sit at an odd place).
+/// The caret of the last other program's window seen in front, when it
+/// lies wholly on one display (a hidden caret can sit at an odd place).
 fn caret_on_a_display(screens: &[Screen]) -> Option<RECT> {
     target_caret(last_target_window())
         .filter(|caret| screens.iter().any(|screen| holds_caret(screen, caret)))
