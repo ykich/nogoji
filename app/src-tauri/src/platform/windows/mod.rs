@@ -113,28 +113,8 @@ pub mod shell;
 #[warn(dead_code, unused_variables)]
 pub mod autostart;
 
-pub mod hotkey {
-    use tauri_plugin_global_shortcut::{Code, Modifiers};
-
-    /// Placeholder (see the open questions above).
-    pub const DEFAULT: &str = "Ctrl+Shift+X";
-
-    /// Placeholder: written out, so a label reads `Ctrl+Alt+X`.
-    pub const MODIFIER_SYMBOLS: [(Modifiers, &str); 4] = [
-        (Modifiers::CONTROL, "Ctrl+"),
-        (Modifiers::ALT, "Alt+"),
-        (Modifiers::SHIFT, "Shift+"),
-        (Modifiers::SUPER, "Win+"),
-    ];
-
-    pub const KEY_SYMBOLS: &[(Code, &str)] = &[];
-
-    /// What nogoji itself sends to copy and paste (Ctrl+C, Ctrl+V).
-    pub const RESERVED: &[(Modifiers, Code)] = &[
-        (Modifiers::CONTROL, Code::KeyC),
-        (Modifiers::CONTROL, Code::KeyV),
-    ];
-}
+#[warn(dead_code, unused_variables)]
+pub mod hotkey;
 
 #[cfg(test)]
 mod tests {
