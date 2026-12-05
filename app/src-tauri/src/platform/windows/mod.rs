@@ -60,6 +60,8 @@ mod focus;
 #[warn(dead_code, unused_variables)]
 mod keys;
 #[warn(dead_code, unused_variables)]
+mod linecopy;
+#[warn(dead_code, unused_variables)]
 mod window;
 #[warn(dead_code, unused_variables)]
 mod winfocus;

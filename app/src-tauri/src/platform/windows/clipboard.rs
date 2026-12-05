@@ -21,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::clipdata;
 use super::clipsnap::{self, ClipboardSnapshot};
+use super::linecopy;
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
 
 /// How often, and how far apart, opening the clipboard is tried while
@@ -173,14 +174,15 @@ pub fn snapshot(_app: &AppHandle) -> Result<ClipboardSnapshot, ClipboardCallErro
     Ok(clipsnap::take_snapshot(&open))
 }
 
-/// The text and the sequence number, read while the clipboard is open, so
-/// the text belongs to that number.
+/// The text, the sequence number and the line-copy mark, all read while
+/// the clipboard is open, so they belong to the same copy. The mark is
+/// set even without text; the caller lets it win.
 pub fn read_text(_app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
     let open = Open::new()?;
     Ok(TextRead {
         text: clipsnap::read_text(&open),
         change_count: sequence_number(),
-        from_empty_selection: false,
+        from_empty_selection: linecopy::from_empty_selection(&open),
     })
 }
 

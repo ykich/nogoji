@@ -232,6 +232,15 @@ pub(super) fn read_text(_open: &Open) -> Option<String> {
     }
 }
 
+/// The bytes of `format`, if it is there as a block of memory of at most
+/// `max` bytes.
+pub(super) fn read_bytes(_open: &Open, format: u32, max: usize) -> Option<Vec<u8>> {
+    match read_limited(format, max) {
+        Content::Bytes(bytes) => Some(bytes),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 pub(super) fn entry_for_test(format: u32, registered: &str, content: Content) -> Entry {
     Entry {
