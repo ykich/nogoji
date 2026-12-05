@@ -107,21 +107,14 @@ pub(super) fn restore(
             });
         }
     }
-    let mut failed_types = Vec::new();
-    let mut types_without_data = 0;
-    for entry in unmarked(&snapshot.entries) {
-        match &entry.content {
-            Content::Bytes(bytes) => {
-                if set_format(entry.format, bytes).is_err() {
-                    failed_types.push(entry.label.clone());
-                }
-            }
-            Content::NoData => types_without_data += 1,
-            Content::ReadFailed | Content::TooBig | Content::OutOfTime => {
-                failed_types.push(entry.label.clone());
-            }
+    let plan = restore_plan(&snapshot.entries);
+    let mut failed_types = plan.unread;
+    for (entry, bytes) in plan.writes {
+        if set_format(entry.format, bytes).is_err() {
+            failed_types.push(entry.label.clone());
         }
     }
+    let types_without_data = plan.types_without_data;
     Ok(Restored {
         // Read again by the caller once the clipboard is closed.
         change_count: sequence_number(),
@@ -146,6 +139,36 @@ fn registered_marks() -> Result<Vec<(u32, String)>, ClipboardWriteError> {
             }
         })
         .collect()
+}
+
+/// What [`restore`] does with each format of a snapshot (other than the
+/// opt-out ones it writes itself).
+struct RestorePlan<'a> {
+    /// Formats whose bytes are written back, in the snapshot's order.
+    writes: Vec<(&'a Entry, &'a [u8])>,
+    /// Formats nobody could read (OLE, handle formats such as CF_BITMAP or
+    /// CF_ENHMETAFILE): left out, counted, not a failure.
+    types_without_data: usize,
+    /// Formats whose data the snapshot lost: reported as failed.
+    unread: Vec<String>,
+}
+
+fn restore_plan(entries: &[Entry]) -> RestorePlan<'_> {
+    let mut plan = RestorePlan {
+        writes: Vec::new(),
+        types_without_data: 0,
+        unread: Vec::new(),
+    };
+    for entry in unmarked(entries) {
+        match &entry.content {
+            Content::Bytes(bytes) => plan.writes.push((entry, bytes)),
+            Content::NoData => plan.types_without_data += 1,
+            Content::ReadFailed | Content::TooBig | Content::OutOfTime => {
+                plan.unread.push(entry.label.clone());
+            }
+        }
+    }
+    plan
 }
 
 /// The snapshot's formats other than the opt-out ones (written first, as
@@ -208,6 +231,35 @@ mod tests {
         ];
         let kept: Vec<u32> = unmarked(&entries).map(|entry| entry.format).collect();
         assert_eq!(kept, [13, 0xC102]);
+    }
+
+    /// A Calc copy: OLE and handle formats nobody can read beside the
+    /// readable ones. They are counted, not failed, and the snapshot is
+    /// complete, so the flow neither stops nor reports a lost format.
+    #[test]
+    fn a_format_without_data_is_counted_and_the_others_restored() {
+        let snapshot = ClipboardSnapshot {
+            entries: vec![
+                entry_for_test(0xC200, "DataObject", Content::NoData),
+                entry_for_test(
+                    0xC201,
+                    "Star Embed Source (XML)",
+                    Content::Bytes(vec![1, 2]),
+                ),
+                entry_for_test(14, "", Content::NoData),
+                entry_for_test(13, "", Content::Bytes(vec![0, 0])),
+            ],
+            change_count: 7,
+            ended_early: false,
+        };
+        assert!(snapshot.lost_formats().is_empty());
+        let plan = restore_plan(&snapshot.entries);
+        let written: Vec<u32> = plan.writes.iter().map(|(entry, _)| entry.format).collect();
+        assert_eq!(written, [0xC201, 13]);
+        assert_eq!(plan.types_without_data, 2);
+        assert!(plan.unread.is_empty());
+        let lost = [entry_for_test(8, "", Content::TooBig)];
+        assert_eq!(restore_plan(&lost).unread, ["CF_DIB"]);
     }
 
     #[test]
