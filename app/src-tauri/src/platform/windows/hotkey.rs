@@ -32,16 +32,27 @@ pub const KEY_SYMBOLS: &[(Code, &str)] = &[
     (Code::ArrowDown, "↓"),
 ];
 
-/// What nogoji itself sends to copy and paste (Ctrl+C, Ctrl+V); they
-/// cannot be the hotkey. The modifiers must match exactly.
+/// What nogoji itself sends (Ctrl+A to select all when nothing is
+/// selected, Ctrl+C, Ctrl+V); they cannot be the hotkey. The modifiers
+/// must match exactly.
 pub const RESERVED: &[(Modifiers, Code)] = &[
+    (Modifiers::CONTROL, Code::KeyA),
     (Modifiers::CONTROL, Code::KeyC),
     (Modifiers::CONTROL, Code::KeyV),
 ];
 
 #[cfg(test)]
 mod tests {
-    use crate::hotkey::Hotkey;
+    use crate::hotkey::{Hotkey, HotkeyError};
+
+    #[test]
+    fn the_keys_nogoji_sends_cannot_be_the_hotkey() {
+        for sent in ["Ctrl+A", "Ctrl+C", "Ctrl+V"] {
+            assert_eq!(Hotkey::parse(sent), Err(HotkeyError::Reserved), "{sent}");
+        }
+        // Only with exactly Ctrl.
+        assert!(Hotkey::parse("Ctrl+Shift+A").is_ok());
+    }
 
     #[test]
     fn labels_are_written_out_as_windows_menus_write_them() {
