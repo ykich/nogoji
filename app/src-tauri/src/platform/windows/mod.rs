@@ -19,9 +19,10 @@
 //!   editors that draw their own text; `winfocus`).
 //! - `place_window` (`window`): next to the caret when the program in
 //!   front shows one, else centred on the display under the mouse.
-//! - `shell`: Explorer through the Shell, in-process; `autostart`: where
-//!   an installed nogoji.exe may be and the quoted command of its Run
-//!   value; `hotkey`: the default (Ctrl+Shift+X) and how keys are written.
+//! - `shell`: Explorer through the Shell, in-process (refused when nogoji
+//!   runs elevated); `autostart`: where an installed nogoji.exe may be and
+//!   the quoted command of its Run value; `hotkey`: the default
+//!   (Ctrl+Shift+X) and how keys are written.
 //!
 //! # Threading
 //!
@@ -67,17 +68,31 @@ pub use focus::{focused_element, loggable_role};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use window::place_window;
 
-/// `\\?\C:\…` (what `canonicalize` gives) as `C:\…`, the form the Shell
-/// and the Run key take; any other path as it is.
-fn without_verbatim_disk(path: &std::path::Path) -> &std::path::Path {
+/// `path` as the Shell and the Run key take it: `\\?\C:\…` (what
+/// `canonicalize` gives) as `C:\…`, any other path as it is. `None` for a
+/// `\\?\C:\…` path that is not UTF-8 or has a name ending in `.` or a
+/// space: without the prefix Windows drops those and means another file.
+fn win32_path(path: &std::path::Path) -> Option<&std::path::Path> {
     use std::path::{Component, Prefix};
-    match path.components().next() {
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) => path
-            .to_str()
-            .and_then(|text| text.strip_prefix(r"\\?\"))
-            .map_or(path, std::path::Path::new),
-        _ => path,
+    let verbatim_disk = matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+    );
+    if !verbatim_disk {
+        return Some(path);
     }
+    let changed_by_windows = path.components().any(|part| match part {
+        Component::Normal(name) => name
+            .to_str()
+            .is_none_or(|name| name.ends_with('.') || name.ends_with(' ')),
+        _ => false,
+    });
+    if changed_by_windows {
+        return None;
+    }
+    path.to_str()?
+        .strip_prefix(r"\\?\")
+        .map(std::path::Path::new)
 }
 
 /// A Tauri or Win32 call that placing the window needed did not complete.
@@ -98,14 +113,29 @@ impl std::fmt::Display for CallError {
 mod tests {
     use std::path::Path;
 
+    fn plain(path: &str) -> Option<&Path> {
+        super::win32_path(Path::new(path))
+    }
+
     #[test]
     fn only_the_verbatim_prefix_before_a_drive_letter_is_dropped() {
-        let plain = |path: &str| super::without_verbatim_disk(Path::new(path)).to_owned();
-        assert_eq!(plain(r"\\?\C:\a\b.txt"), Path::new(r"C:\a\b.txt"));
-        assert_eq!(plain(r"C:\a\b.txt"), Path::new(r"C:\a\b.txt"));
+        assert_eq!(plain(r"\\?\C:\a\b.txt"), Some(Path::new(r"C:\a\b.txt")));
+        assert_eq!(plain(r"C:\a\b.txt"), Some(Path::new(r"C:\a\b.txt")));
         assert_eq!(
             plain(r"\\?\UNC\server\share\b.txt"),
-            Path::new(r"\\?\UNC\server\share\b.txt")
+            Some(Path::new(r"\\?\UNC\server\share\b.txt"))
+        );
+    }
+
+    #[test]
+    fn a_name_windows_would_change_without_the_prefix_is_refused() {
+        assert_eq!(plain(r"\\?\C:\a.\b.txt"), None);
+        assert_eq!(plain(r"\\?\C:\a \b.txt"), None);
+        assert_eq!(plain(r"\\?\C:\a\b.txt."), None);
+        // Inside a name they are fine.
+        assert_eq!(
+            plain(r"\\?\C:\a. b\c.txt"),
+            Some(Path::new(r"C:\a. b\c.txt"))
         );
     }
 }

@@ -16,12 +16,30 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 use super::com::ComApartment;
-use super::without_verbatim_disk;
+use super::drive::this_process_is_elevated;
+use super::win32_path;
 use crate::platform::{RevealAs, ShellError};
 
 /// Shows `path` in Explorer: selected in its folder, or the folder itself
 /// opened (refused for anything that is not a folder).
+///
+/// Refused, opening nothing, when nogoji runs elevated: an elevated
+/// process reads the user's own `HKCU\Software\Classes` as part of HKCR,
+/// so a program running without elevation could have planted the command
+/// the Shell would then run for "explore" or the folder view.
 pub fn reveal(path: &Path, how: RevealAs) -> Result<(), ShellError> {
+    if this_process_is_elevated() {
+        return Err(ShellError::Failed(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "nogoji runs as administrator; Explorer is not opened from it",
+        )));
+    }
+    let path = win32_path(path).ok_or_else(|| {
+        ShellError::Failed(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a name Windows would read as another file",
+        ))
+    })?;
     let _apartment = ComApartment::single_threaded();
     match how {
         RevealAs::Selected => select_in_folder(path),
@@ -39,9 +57,8 @@ pub fn open_permission_settings() -> Result<(), ShellError> {
     )))
 }
 
-/// Opens the folder of `path` with `path` selected.
+/// Opens the folder of `path` (in Win32 form) with `path` selected.
 fn select_in_folder(path: &Path) -> io::Result<()> {
-    let path = without_verbatim_disk(path);
     // SAFETY: the path is a NUL-terminated string alive for the call; the
     // item list is freed below, after its only use.
     unsafe {
@@ -73,7 +90,7 @@ fn os_error(error: windows::core::Error) -> io::Error {
     }
 }
 
-/// Opens the folder `path` itself in Explorer.
+/// Opens the folder `path` (in Win32 form) itself in Explorer.
 fn open_folder(path: &Path) -> io::Result<()> {
     if !path.is_dir() {
         return Err(io::Error::new(
@@ -81,7 +98,7 @@ fn open_folder(path: &Path) -> io::Result<()> {
             "only a folder is opened",
         ));
     }
-    let file = HSTRING::from(without_verbatim_disk(path).as_os_str());
+    let file = HSTRING::from(path.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // Wait for the Shell to hand it over (this thread may end soon
@@ -123,9 +140,21 @@ mod tests {
     #[test]
     fn a_file_is_never_opened_as_a_folder() {
         let file = std::env::current_exe().expect("test binary");
-        let Err(ShellError::Failed(error)) = reveal(&file, RevealAs::Folder) else {
-            panic!("a file must be refused");
-        };
+        let error = open_folder(&file).expect_err("a file must be refused");
         assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
+    }
+
+    #[test]
+    fn a_name_windows_would_read_as_another_is_never_shown() {
+        // Refused before the Shell is called (or, run elevated, before that).
+        let Err(ShellError::Failed(error)) =
+            reveal(Path::new(r"\\?\C:\nogoji-test.\a.txt"), RevealAs::Selected)
+        else {
+            panic!("must be refused");
+        };
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied
+        ));
     }
 }

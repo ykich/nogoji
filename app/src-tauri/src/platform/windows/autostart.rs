@@ -27,7 +27,7 @@ use windows::Win32::UI::Shell::{
 };
 
 use super::drive::this_process_is_elevated;
-use super::without_verbatim_disk;
+use super::win32_path;
 
 /// The name of the Run value (no existing Windows users: no migration).
 pub const RUN_VALUE_NAME: &str = "nogoji";
@@ -139,7 +139,7 @@ pub fn run_command(exe: &Path) -> Option<String> {
     if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
         return None;
     }
-    let path = without_verbatim_disk(exe).to_str()?;
+    let path = win32_path(exe)?.to_str()?;
     let command = format!("\"{path}\"");
     (!path.contains('"') && command.encode_utf16().count() < MAX_PATH).then_some(command)
 }
@@ -258,7 +258,9 @@ fn names_below(path: &Path, folder: &Path) -> Option<usize> {
 
 /// The same path, ignoring case and a `\\?\` before a drive letter.
 fn same_path(a: &Path, b: &Path) -> bool {
-    let (a, b) = (without_verbatim_disk(a), without_verbatim_disk(b));
+    let (Some(a), Some(b)) = (win32_path(a), win32_path(b)) else {
+        return false;
+    };
     a.components().count() == b.components().count()
         && a.components()
             .zip(b.components())
