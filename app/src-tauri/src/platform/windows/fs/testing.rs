@@ -99,6 +99,16 @@ pub fn unlock(path: &Path) {
     assert!(status.success(), "icacls /grant failed");
 }
 
+/// The user has full access, and a conditional entry (type 9, as app
+/// packages add) gives Authenticated Users `rights` (an SDDL mask such as
+/// `0x1200a9`, read, or `0x1301bf`, modify).
+pub fn conditional_for_others(path: &Path, rights: &str) {
+    set_dacl(
+        path,
+        &format!("(A;{{i}};FA;;;{{me}})(XA;;{rights};;;AU;(Exists WIN://SYSAPPID))"),
+    );
+}
+
 /// Sets a protected DACL made of `aces` (SDDL), where `{me}` is the
 /// user's SID and `{i}` the inheritance flags for a folder.
 fn set_dacl(path: &Path, aces: &str) {

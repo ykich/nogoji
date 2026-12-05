@@ -2,22 +2,30 @@
 //! in `crate::login_item`), and the command the item runs. The registry
 //! values themselves are in `runkey`.
 //!
-//! The item is registered only for an installed nogoji.exe on a fixed
-//! local drive, not in Downloads, Temp, a USB stick or a network share:
-//! - right inside its own folder in one of the program folders Windows
-//!   names (`SHGetKnownFolderPath`), or in the folder Tauri's per-user
-//!   installer uses by default; or
-//! - anywhere the user chose on the installer's folder page, recognised by
-//!   the uninstaller the installer writes next to it, when nobody but the
-//!   user, SYSTEM and Administrators may change that folder or nogoji.exe,
-//!   or move the folder away through a folder above it (another user
-//!   could otherwise swap the program run at sign-in).
+//! The item is registered only for nogoji.exe on a fixed local drive, not
+//! in Downloads, Temp, a USB stick or a network share, and only in a
+//! folder that is either
+//! - its own folder right inside one of the program folders Windows names
+//!   (`SHGetKnownFolderPath`), or the folder Tauri's per-user installer
+//!   uses by default; or
+//! - one with an `uninstall.exe` beside nogoji.exe, as the installer leaves
+//!   in a folder the user chose on its folder page. That file proves no
+//!   installer (the same user can put one there); it only says the folder
+//!   was meant as an install folder. What makes any folder safe is the
+//!   rule below.
+//!
+//! In every case nobody but the user, SYSTEM, Administrators and
+//! TrustedInstaller may change the folder or anything right in it
+//! (nogoji.exe, a DLL beside it), or move the folder away through a folder
+//! above it, and none of them may be a link: another user could otherwise
+//! swap what runs at sign-in (`kept`).
 //!
 //! The path checked and the path written are the same canonical one, and
 //! it must be the path Windows started nogoji with (no `subst` drive,
-//! junction or short 8.3 name in between). nogoji must also run as the
-//! user signed in to this desktop: started as administrator with another
-//! account's password, its HKCU is that account's.
+//! junction or short 8.3 name in between). Reading, turning on and turning
+//! off all need nogoji to run as the user signed in to this desktop
+//! ([`account_check`]): started as administrator with another account's
+//! password, its HKCU is that account's.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -30,12 +38,14 @@ use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
     FOLDERID_UserProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
-use super::apps::{open_process, raw};
-use super::fs::{folders_above_are_kept, only_trusted_can_change, runs_as_this_user};
+pub use self::account::account_check;
+use self::kept::{install_kept, Kept};
 pub use super::runkey::SignInItem;
 use super::win32_path;
+
+mod account;
+mod kept;
 
 /// The executable the bundle produces (the `[[bin]]` name in Cargo.toml,
 /// which Tauri's installers use as `MAINBINARYNAME`).
@@ -90,11 +100,16 @@ pub enum LocationProblem {
     /// The path is too long for the Run value or has a character it
     /// cannot hold (see [`run_command`]).
     UnusablePath,
-    /// In a folder the user chose, which other users may change.
+    /// In a folder other users may change, or move away from above.
     SharedFolder,
-    /// nogoji runs as another account than the user signed in here (or
-    /// that cannot be told).
+    /// nogoji runs as another account than the user signed in here.
     OtherAccount,
+    /// There is no shell (Explorer) to ask who is signed in, e.g. while it
+    /// restarts.
+    UserUnknown,
+    /// Some permission of the install folder could not be read: refused,
+    /// but nothing was found unsafe, so an item already on is kept.
+    PermissionsUnreadable,
 }
 
 impl LocationProblem {
@@ -118,6 +133,12 @@ impl LocationProblem {
             Self::OtherAccount => {
                 "nogoji が、サインインしているユーザーとは別のアカウントで動いているため、サインイン時の起動を設定できません。管理者としてではなく、ふつうに nogoji を起動し直してください。"
             }
+            Self::UserUnknown => {
+                "サインインしているユーザーを確かめられなかったため、設定を変えられません。少し待ってからもう一度試してください。"
+            }
+            Self::PermissionsUnreadable => {
+                "nogoji のフォルダの権限を確かめられなかったため、サインイン時に起動できません。少し待ってからもう一度試してください。"
+            }
         }
     }
 }
@@ -126,9 +147,7 @@ impl LocationProblem {
 /// same one the Run value is then written with. `home` is not needed on
 /// Windows: the folders come from Windows itself.
 pub fn location_check(exe: &Path, _home: &Path) -> Result<(), LocationProblem> {
-    if !runs_as_signed_in_user() {
-        return Err(LocationProblem::OtherAccount);
-    }
+    account_check()?;
     // Before the name check, so a drive letter mapped to a share reads as
     // a share.
     local_drive(exe).ok_or(LocationProblem::NotLocal)?;
@@ -139,30 +158,27 @@ pub fn location_check(exe: &Path, _home: &Path) -> Result<(), LocationProblem> {
     }
     let marks = Marks {
         has_uninstaller,
-        kept_from_others: |path: &Path| {
-            only_trusted_can_change(path).unwrap_or(false)
-                && folders_above_are_kept(path).unwrap_or(false)
-        },
+        install_kept,
     };
     location_check_in(exe, &install_folders(), is_fixed_drive, &marks)
 }
 
-/// What a folder chosen in the installer is recognised by, given so the
-/// tests need no real files.
-struct Marks<U, T> {
+/// What the location rule asks of the file system, given so the tests
+/// need no real files.
+struct Marks<U, K> {
+    /// The installer's uninstaller is in the folder.
     has_uninstaller: U,
-    /// Nobody but the user, SYSTEM and Administrators (and TrustedInstaller
-    /// above) may change the path, or move it away through a folder above.
-    kept_from_others: T,
+    /// Whether other users can change the folder (see [`kept`]).
+    install_kept: K,
 }
 
 /// The checks of [`location_check`] but the account, the command and the
 /// start path, with the folders, the drive test and the marks given.
-fn location_check_in<U: Fn(&Path) -> bool, T: Fn(&Path) -> bool>(
+fn location_check_in<U: Fn(&Path) -> bool, K: Fn(&Path) -> Kept>(
     exe: &Path,
     folders: &[InstallFolder],
     is_fixed: impl Fn(char) -> bool,
-    marks: &Marks<U, T>,
+    marks: &Marks<U, K>,
 ) -> Result<(), LocationProblem> {
     let drive = local_drive(exe).ok_or(LocationProblem::NotLocal)?;
     if !is_fixed(drive) {
@@ -174,19 +190,17 @@ fn location_check_in<U: Fn(&Path) -> bool, T: Fn(&Path) -> bool>(
     if !named || !only_plain_names(exe) {
         return Err(LocationProblem::NotInstalled);
     }
-    if folders.iter().any(|folder| folder.holds(exe)) {
-        return Ok(());
-    }
-    let Some(folder) = exe
-        .parent()
-        .filter(|folder| (marks.has_uninstaller)(folder))
-    else {
+    let Some(folder) = exe.parent() else {
         return Err(LocationProblem::NotInstalled);
     };
-    if (marks.kept_from_others)(folder) && (marks.kept_from_others)(exe) {
-        Ok(())
-    } else {
-        Err(LocationProblem::SharedFolder)
+    let in_known_folder = folders.iter().any(|known| known.holds(exe));
+    if !in_known_folder && !(marks.has_uninstaller)(folder) {
+        return Err(LocationProblem::NotInstalled);
+    }
+    match (marks.install_kept)(folder) {
+        Kept::Yes => Ok(()),
+        Kept::No => Err(LocationProblem::SharedFolder),
+        Kept::Unknown => Err(LocationProblem::PermissionsUnreadable),
     }
 }
 
@@ -211,24 +225,6 @@ pub fn run_command(exe: &Path) -> Option<String> {
     let command = format!("\"{path}\"");
     let plain = !path.contains(['"', '%']);
     (plain && command.encode_utf16().count() < MAX_PATH).then_some(command)
-}
-
-/// This process runs as the user whose desktop it is on: the same user as
-/// the shell (Explorer). False when there is no shell or it cannot be
-/// asked, so an unclear case never writes the item.
-fn runs_as_signed_in_user() -> bool {
-    // SAFETY: plain queries; `pid` is writable.
-    let pid = unsafe {
-        let shell = GetShellWindow();
-        if shell.is_invalid() {
-            return false;
-        }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(shell, Some(&raw mut pid));
-        pid
-    };
-    pid != 0
-        && open_process(pid).is_some_and(|shell| runs_as_this_user(raw(&shell)).unwrap_or(false))
 }
 
 /// A folder an installed nogoji.exe may be in, canonical (`\\?\C:\…`, as
@@ -341,9 +337,16 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// Simple lowercasing, not Windows' own case table: a name that only
-/// Windows would call equal is treated as different, which refuses.
+/// Windows would call equal is treated as different, which refuses. The
+/// executable's path is UTF-8 by then (`location_check` asks
+/// [`run_command`] first, and `win32_path` rejects anything else); a name
+/// that is not UTF-8 is never equal to anything, so no lossy conversion
+/// can make two names match.
 fn same_component(a: Component, b: Component) -> bool {
-    a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
+    match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

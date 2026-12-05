@@ -1,3 +1,5 @@
+use super::super::fs::{folders_above_are_kept, only_trusted_can_change};
+use super::account::{shell_user, ShellUser};
 use super::*;
 
 const PROGRAMS: &str = r"\\?\C:\Users\someone\AppData\Local\Programs";
@@ -46,11 +48,23 @@ const CHOSEN: &str = r"\\?\D:\Apps\nogoji";
 /// Another picked folder with an uninstaller, which other users may
 /// change.
 const SHARED: &str = r"\\?\D:\Shared\nogoji";
+/// A folder in Program Files that an old installer left open to Users.
+const OPEN_VENDOR: &str = r"\\?\C:\Program Files\OldVendor";
+/// An installed folder whose permissions could not be read.
+const UNREADABLE: &str = r"\\?\C:\Program Files\Unreadable";
 
 fn check(exe: &str, fixed: bool) -> Result<(), LocationProblem> {
     let marks = Marks {
         has_uninstaller: |folder: &Path| folder == Path::new(CHOSEN) || folder == Path::new(SHARED),
-        kept_from_others: |path: &Path| !path.starts_with(SHARED),
+        install_kept: |folder: &Path| {
+            if folder == Path::new(UNREADABLE) {
+                Kept::Unknown
+            } else if folder == Path::new(SHARED) || folder.starts_with(OPEN_VENDOR) {
+                Kept::No
+            } else {
+                Kept::Yes
+            }
+        },
     };
     location_check_in(Path::new(exe), &folders(), |_| fixed, &marks)
 }
@@ -109,11 +123,36 @@ fn a_folder_chosen_in_the_installer_passes_by_its_uninstaller() {
 }
 
 #[test]
-fn a_chosen_folder_other_users_may_change_is_refused() {
+fn a_folder_other_users_may_change_is_refused_wherever_it_is() {
     assert_eq!(
         check(&format!(r"{SHARED}\nogoji.exe"), true),
         Err(LocationProblem::SharedFolder)
     );
+    // Also in a known program folder.
+    assert_eq!(
+        check(&format!(r"{OPEN_VENDOR}\nogoji.exe"), true),
+        Err(LocationProblem::SharedFolder)
+    );
+}
+
+#[test]
+fn permissions_that_cannot_be_read_refuse_without_calling_it_shared() {
+    assert_eq!(
+        check(&format!(r"{UNREADABLE}\nogoji.exe"), true),
+        Err(LocationProblem::PermissionsUnreadable)
+    );
+}
+
+#[test]
+fn a_file_others_may_change_beside_nogoji_makes_the_folder_unkept() {
+    let folder = TempFolder::new("beside");
+    std::fs::write(folder.0.join("nogoji.exe"), b"").expect("exe");
+    assert_eq!(install_kept(&folder.0), Kept::Yes);
+    // A DLL another user could replace, right beside nogoji.exe.
+    let dll = folder.0.join("version.dll");
+    std::fs::write(&dll, b"").expect("dll");
+    super::super::fs::testing::open_to_others(&dll);
+    assert_eq!(install_kept(&folder.0), Kept::No);
 }
 
 #[test]
@@ -132,6 +171,19 @@ fn only_a_folder_others_cannot_change_counts_as_kept() {
 }
 
 #[test]
+fn a_conditional_entry_counts_by_its_rights() {
+    let folder = TempFolder::new("conditional");
+    let exe = folder.0.join("nogoji.exe");
+    std::fs::write(&exe, b"").expect("file");
+    // Read only, as app packages give on Program Files folders: kept.
+    super::super::fs::testing::conditional_for_others(&exe, "0x1200a9");
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(true));
+    // Write, whatever the condition: not kept.
+    super::super::fs::testing::conditional_for_others(&exe, "0x1301bf");
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(false));
+}
+
+#[test]
 fn a_folder_others_can_move_away_from_above_is_not_kept() {
     let parent = TempFolder::new("above");
     let folder = parent.0.join("nogoji");
@@ -146,7 +198,64 @@ fn a_folder_others_can_move_away_from_above_is_not_kept() {
 
 #[test]
 fn the_test_runs_as_the_signed_in_user() {
-    assert!(runs_as_signed_in_user());
+    // A machine without a desktop shell (a CI runner may have none) has
+    // nobody to compare with; then only that answer is allowed.
+    match shell_user() {
+        ShellUser::NoShell => assert_eq!(account_check(), Err(LocationProblem::UserUnknown)),
+        user => {
+            assert_eq!(user, ShellUser::Same);
+            assert_eq!(account_check(), Ok(()));
+        }
+    }
+}
+
+/// Not a check of nogoji's code but of this PC: prints how the folder
+/// rule judges the programs already installed for this user and for all
+/// users, so a real per-user install can be seen to pass. Folder names
+/// stay on this console. Run with `--ignored --nocapture`.
+#[test]
+#[ignore = "inspects the programs installed on this PC"]
+fn installed_programs_on_this_pc() {
+    let mut roots: Vec<PathBuf> = install_folders()
+        .into_iter()
+        .filter(|folder| folder.depth == PROGRAM_FOLDER_DEPTH)
+        .map(|folder| folder.path)
+        .collect();
+    roots.extend(known_folder(&FOLDERID_LocalAppData).and_then(|local| local.canonicalize().ok()));
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        let (mut kept, mut open) = (0, Vec::new());
+        for folder in entries.flatten().map(|entry| entry.path()) {
+            let exe = std::fs::read_dir(&folder).ok().and_then(|files| {
+                files
+                    .flatten()
+                    .map(|file| file.path())
+                    .find(|file| file.extension().is_some_and(|ext| ext == "exe"))
+            });
+            let Some(exe) = exe else { continue };
+            if install_kept(&folder) == Kept::Yes {
+                kept += 1;
+            } else {
+                let name = folder
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned());
+                // Which check refused: the folder itself, the folders above.
+                let why = (
+                    only_trusted_can_change(&folder).map_err(|error| error.kind()),
+                    folders_above_are_kept(&exe).map_err(|error| error.kind()),
+                    install_kept(&folder),
+                );
+                open.push(format!("{name:?} {why:?}"));
+            }
+        }
+        eprintln!(
+            "{}: {kept} kept, {} open {open:?}",
+            root.display(),
+            open.len()
+        );
+    }
 }
 
 /// A new folder in Temp, removed with what is in it when dropped (also
@@ -296,7 +405,7 @@ fn a_downloaded_exe_is_not_installed() {
             |_| true,
             &Marks {
                 has_uninstaller,
-                kept_from_others: |_: &Path| true,
+                install_kept: |_: &Path| Kept::Yes,
             }
         ),
         Err(LocationProblem::NotInstalled)

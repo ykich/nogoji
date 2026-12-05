@@ -28,8 +28,12 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 /// ACE types that only take rights away (access-denied: plain, object and
 /// callback forms): they can never make a file less private.
 const DENY_ACE_TYPES: [u8; 4] = [1, 6, 10, 12];
-/// `ACCESS_ALLOWED_ACE_TYPE`.
-const ALLOW_ACE_TYPE: u8 = 0;
+/// `ACCESS_ALLOWED_ACE_TYPE`, and `ACCESS_ALLOWED_CALLBACK_ACE_TYPE` (a
+/// conditional entry, as app packages put on Program Files folders): both
+/// start with the header, the mask and the SID, the second followed by
+/// its condition, which is not read; the entry is taken as granting its
+/// mask whatever the condition says, which can only refuse more.
+const ALLOW_ACE_TYPES: [u8; 2] = [0, 9];
 /// `INHERIT_ONLY_ACE`: the entry is only handed down to what is made
 /// inside; it does not apply to the folder itself.
 const INHERIT_ONLY_FLAG: u8 = 0x08;
@@ -266,7 +270,7 @@ impl Security {
                     .into_iter()
                     .any(|known| IsWellKnownSid(self.owner, known).as_bool())
         };
-        known || sid_string(self.owner).is_ok_and(|sid| sid == TRUSTED_INSTALLER)
+        known || is_trusted_installer(self.owner)
     }
 
     /// True when the DACL takes nothing from the parent folder, so a later
@@ -349,11 +353,11 @@ fn other_in(
     if DENY_ACE_TYPES.contains(&header.AceType) {
         return Ok(None);
     }
-    if header.AceType != ALLOW_ACE_TYPE {
+    if !ALLOW_ACE_TYPES.contains(&header.AceType) {
         return Ok(Some(format!("an ACE of type {}", header.AceType)));
     }
-    // SAFETY: an allow ACE is an ACCESS_ALLOWED_ACE whose SID starts at
-    // `SidStart`.
+    // SAFETY: both allow types begin as an ACCESS_ALLOWED_ACE (header,
+    // mask, then the SID at `SidStart`).
     let (mask, sid) = unsafe {
         let allow = ace.cast::<ACCESS_ALLOWED_ACE>();
         (
@@ -374,12 +378,15 @@ impl Drop for Security {
     }
 }
 
-/// The user, SYSTEM, Administrators, CREATOR OWNER and OWNER RIGHTS. The
-/// last two stand for the owner, which callers check is the user or (with
-/// [`Security::owner_is_trusted`]) another trusted account.
+/// The user, SYSTEM, Administrators, TrustedInstaller, CREATOR OWNER and
+/// OWNER RIGHTS. TrustedInstaller is the Windows component that owns
+/// Program Files and has full control of every folder in it; it stands
+/// above Administrators. The last two stand for the owner, which callers
+/// check is the user or (with [`Security::owner_is_trusted`]) another
+/// trusted account.
 fn is_trusted(sid: PSID, user: &UserSid) -> bool {
     // SAFETY: both SIDs are valid for the duration of the calls.
-    unsafe {
+    let known = unsafe {
         EqualSid(sid, user.psid()).is_ok()
             || [
                 WinLocalSystemSid,
@@ -389,7 +396,12 @@ fn is_trusted(sid: PSID, user: &UserSid) -> bool {
             ]
             .into_iter()
             .any(|known| IsWellKnownSid(sid, known).as_bool())
-    }
+    };
+    known || is_trusted_installer(sid)
+}
+
+fn is_trusted_installer(sid: PSID) -> bool {
+    sid_string(sid).is_ok_and(|sid| sid == TRUSTED_INSTALLER)
 }
 
 /// Whether the owner-only DACL is passed on to what is created inside.

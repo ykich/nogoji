@@ -61,6 +61,12 @@ pub trait LoginItems {
     fn is_enabled(&self) -> Result<bool, String>;
     fn enable(&self) -> Result<(), String>;
     fn disable(&self) -> Result<(), String>;
+    /// The item starts this executable (not another copy of nogoji). Only
+    /// asked before an unsafe item is turned off at startup; the default
+    /// is for backends that never do that.
+    fn points_here(&self) -> Result<bool, String> {
+        Ok(true)
+    }
 }
 
 /// Mirrors `LoginItemSetting` in login-item-choice.ts.
@@ -146,6 +152,9 @@ pub enum Refresh {
     Rewritten,
     /// On, but the app is not where it may be registered: left as it is.
     Kept(LocationProblem),
+    /// Was on, but where the app is makes it unsafe to keep (see
+    /// [`unsafe_to_keep`]): turned off.
+    Removed(LocationProblem),
     Failed(FailedStep),
 }
 
@@ -158,6 +167,8 @@ pub enum FailedStep {
     Locate,
     ReadState,
     Rewrite,
+    /// Turning off an item that is unsafe to keep.
+    Remove,
 }
 
 impl Refresh {
@@ -168,6 +179,7 @@ impl Refresh {
             Self::Off => "off".to_owned(),
             Self::Rewritten => "on, rewritten for the current location".to_owned(),
             Self::Kept(problem) => format!("on, not rewritten ({problem:?})"),
+            Self::Removed(problem) => format!("was on, turned off as unsafe ({problem:?})"),
             Self::Failed(step) => format!("failed ({step:?})"),
         };
         format!("login_item at startup: {what}")
@@ -175,9 +187,22 @@ impl Refresh {
 }
 
 /// When the item is on, writes it again so it points at this executable
-/// (e.g. after nogoji.app was replaced). Nothing is shown to the user.
+/// (e.g. after nogoji.app was replaced). Nothing is shown to the user. An
+/// item whose location became unsafe ([`unsafe_to_keep`]) is turned off;
+/// other problems can be passing (a drive not yet mounted), so the item
+/// is kept.
 pub fn refresh_at_startup(items: &impl LoginItems, launch: &Launch) -> Refresh {
-    if launch.debug_build {
+    refresh_with(items, launch.debug_build, || launch.location())
+}
+
+/// [`refresh_at_startup`] with the location check given (asked only when
+/// the item is on).
+fn refresh_with(
+    items: &impl LoginItems,
+    debug_build: bool,
+    location: impl FnOnce() -> Result<(), LocationProblem>,
+) -> Refresh {
+    if debug_build {
         return Refresh::DevBuild;
     }
     match items.is_enabled() {
@@ -185,13 +210,39 @@ pub fn refresh_at_startup(items: &impl LoginItems, launch: &Launch) -> Refresh {
         Ok(false) => return Refresh::Off,
         Ok(true) => {}
     }
-    if let Err(problem) = launch.location() {
-        return Refresh::Kept(problem);
+    if let Err(problem) = location() {
+        if !unsafe_to_keep(problem) {
+            return Refresh::Kept(problem);
+        }
+        // An item for another copy (say, a safe install) is not this
+        // copy's to remove.
+        match items.points_here() {
+            Ok(true) => {}
+            Ok(false) => return Refresh::Kept(problem),
+            Err(_) => return Refresh::Failed(FailedStep::ReadState),
+        }
+        return match items.disable() {
+            Ok(()) => Refresh::Removed(problem),
+            Err(_) => Refresh::Failed(FailedStep::Remove),
+        };
     }
     match items.enable() {
         Ok(()) => Refresh::Rewritten,
         Err(_) => Refresh::Failed(FailedStep::Rewrite),
     }
+}
+
+/// A problem that makes an item already on unsafe to keep: on Windows, a
+/// folder other users may change, so they could swap the program it
+/// starts. macOS has none.
+#[cfg(windows)]
+fn unsafe_to_keep(problem: LocationProblem) -> bool {
+    problem == LocationProblem::SharedFolder
+}
+
+#[cfg(not(windows))]
+fn unsafe_to_keep(_problem: LocationProblem) -> bool {
+    false
 }
 
 // The cases name macOS locations (/Applications, ~/Applications) and the
@@ -201,3 +252,7 @@ mod tests;
 
 #[cfg(test)]
 mod message_tests;
+
+// The Windows-only refresh rule (an unsafe folder turns the item off).
+#[cfg(all(test, windows))]
+mod windows_tests;

@@ -171,6 +171,15 @@ fn read_and_delete_errors_are_reported() {
 }
 
 #[test]
+fn the_item_holds_only_the_command_it_was_written_with() {
+    let item = item(FakeValues::default());
+    assert_eq!(item.holds(COMMAND), Ok(false));
+    item.enable(COMMAND).expect("enable");
+    assert_eq!(item.holds(COMMAND), Ok(true));
+    assert_eq!(item.holds(r#""D:\Apps\nogoji\nogoji.exe""#), Ok(false));
+}
+
+#[test]
 fn enable_overrides_an_earlier_stop_in_task_manager() {
     let values = FakeValues::default();
     values.put(APPROVED_KEY, RUN_VALUE_NAME, &STOPPED);

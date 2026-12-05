@@ -51,7 +51,7 @@ mod backend {
     use tauri::AppHandle;
 
     use super::LoginItems;
-    use crate::platform::os::autostart::{run_command, LocationProblem, SignInItem};
+    use crate::platform::os::autostart::{account_check, run_command, LocationProblem, SignInItem};
 
     /// The Run value, with the command for `exe` when it was given and
     /// can be written. Reading and turning off need no command, so a path
@@ -61,11 +61,16 @@ mod backend {
         command: Option<String>,
     }
 
+    /// Every call first makes sure nogoji runs as the signed-in user: as
+    /// another account, its HKCU is that account's, and its item is
+    /// neither shown nor changed.
     impl LoginItems for RunValue {
         fn is_enabled(&self) -> Result<bool, String> {
+            signed_in_user()?;
             self.item.is_enabled()
         }
         fn enable(&self) -> Result<(), String> {
+            signed_in_user()?;
             let command = self
                 .command
                 .as_deref()
@@ -73,8 +78,22 @@ mod backend {
             self.item.enable(command)
         }
         fn disable(&self) -> Result<(), String> {
+            signed_in_user()?;
             self.item.disable()
         }
+        /// Without a command (a path the value cannot hold) the item
+        /// cannot be this copy's.
+        fn points_here(&self) -> Result<bool, String> {
+            signed_in_user()?;
+            match self.command.as_deref() {
+                Some(command) => self.item.holds(command),
+                None => Ok(false),
+            }
+        }
+    }
+
+    fn signed_in_user() -> Result<(), String> {
+        account_check().map_err(|problem| problem.message().to_owned())
     }
 
     /// `exe`: the canonical path the location check was given, if any.

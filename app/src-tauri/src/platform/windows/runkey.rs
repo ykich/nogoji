@@ -100,6 +100,12 @@ impl<V: UserValues> SignInItem<V> {
     pub fn disable(&self) -> Result<(), String> {
         self.values.delete(RUN_KEY, RUN_VALUE_NAME)
     }
+
+    /// The Run value holds exactly `command`, as [`Self::enable`] writes
+    /// it.
+    pub fn holds(&self, command: &str) -> Result<bool, String> {
+        Ok(self.values.read(RUN_KEY, RUN_VALUE_NAME)? == Some(reg_sz(command)))
+    }
 }
 
 /// Task Manager lets the item start. Its mark is a state byte, three zero
