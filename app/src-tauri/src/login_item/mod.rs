@@ -197,3 +197,6 @@ pub fn refresh_at_startup(items: &impl LoginItems, launch: &Launch) -> Refresh {
 // macOS `LocationProblem` values.
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
+
+#[cfg(test)]
+mod message_tests;
