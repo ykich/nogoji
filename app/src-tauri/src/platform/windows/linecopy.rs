@@ -214,7 +214,7 @@ mod tests {
             let units: Vec<u16> = text.encode_utf16().collect();
             payload.extend((units.len() as u32).to_le_bytes());
             payload.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
-            while payload.len() % PICKLE_ALIGN != 0 {
+            while !payload.len().is_multiple_of(PICKLE_ALIGN) {
                 payload.push(0);
             }
         }

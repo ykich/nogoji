@@ -2,70 +2,60 @@
 //! common code may use are the one list in `seam_names!` in
 //! `platform/mod.rs`; nothing else leaves `platform`).
 //!
-//! - **Implemented**:
-//!   - `fs`: owner-only files and folders, link refusal, file identity,
-//!     and the `.part` rename through its open handle. Its module doc says
-//!     how each rule maps to Windows (protected DACLs, name-surrogate
-//!     reparse points, `FileIdInfo` + `ChangeTime`,
-//!     `ErrorKind::Unsupported` off NTFS/ReFS).
-//!   - the target window and refocusing (`apps`), and `can_drive`
-//!     (`drive`): consoles, terminals, remote-desktop and virtual-machine
-//!     windows, programs whose name cannot be read, elevated windows and
-//!     focused password fields are refused before the clipboard is
-//!     touched; any check that cannot be made refuses too. The VS Code
-//!     integrated terminal cannot be told apart from its editor;
-//!   - keys (`keys`, `SendInput`), the clipboard (`clipboard`,
-//!     `clipdata`, `clipsnap`, `clipformat`), the focused element (`focus`, UI
-//!     Automation, with a caret check for editors that draw their own
-//!     text);
-//!   - a first `place_window` (`window`): centred on the display under the
-//!     mouse.
-//! - **Still a compile-only stub**: `shell`, `autostart` and `hotkey`
-//!   below; their functions panic with `unimplemented!`.
+//! - `fs`: owner-only files and folders, link refusal, file identity,
+//!   and the `.part` rename through its open handle. Its module doc says
+//!   how each rule maps to Windows (protected DACLs, name-surrogate
+//!   reparse points, `FileIdInfo` + `ChangeTime`, `ErrorKind::Unsupported`
+//!   off NTFS/ReFS).
+//! - the target window and refocusing (`apps`), and `can_drive` (`drive`):
+//!   consoles, terminals, remote-desktop and virtual-machine windows,
+//!   programs whose name cannot be read, elevated windows and focused
+//!   password fields are refused before the clipboard is touched; any
+//!   check that cannot be made refuses too. The VS Code integrated
+//!   terminal cannot be told apart from its editor.
+//! - keys (`keys`, `SendInput`), the clipboard (`clipboard`, `clipdata`,
+//!   `clipsnap`, `clipformat`, and `linecopy` for an editor's line copy),
+//!   the focused element (`focus`, UI Automation, with a caret check for
+//!   editors that draw their own text; `winfocus`).
+//! - `place_window` (`window`): next to the caret when the program in
+//!   front shows one, else centred on the display under the mouse.
+//! - `shell`: Explorer through the Shell, in-process; `autostart`: where
+//!   an installed nogoji.exe may be and the quoted command of its Run
+//!   value; `hotkey`: the default (Ctrl+Shift+X) and how keys are written.
 //!
 //! # Threading
 //!
-//! Nothing here needs Tauri's main thread: the window, input and
-//! clipboard calls are answered on the flow's own thread. The clipboard is
+//! Nothing here needs Tauri's main thread: the window, input, clipboard
+//! and Shell calls are answered on the calling thread. The clipboard is
 //! opened with a hidden message-only window of that thread as its owner;
-//! UI Automation runs in that thread's COM apartment. So `CallError` only
-//! comes from placing the window.
+//! UI Automation and the Shell run in that thread's COM apartment (`com`).
+//! So `CallError` only comes from placing the window.
 //!
 //! # Open questions
 //!
-//! - **Hotkey**: the default must not be Ctrl+Alt (AltGr on some layouts);
-//!   the one below is a placeholder.
+//! - **Hotkey**: a hotkey can be registered and still never arrive: a
+//!   program with a low-level keyboard hook sees the keys first. nogoji
+//!   cannot tell; the user only sees that nothing happens (or what that
+//!   program does with the keys) and picks another hotkey in Settings.
 //! - **Clipboard history**: the selection the target program copies on
 //!   Ctrl+C is written by that program, so Windows' clipboard history
 //!   (Win+V) keeps it; only nogoji's own text carries the opt-out formats.
 
-// The stubs below: their arguments are not used until batch 3. Every
-// implemented module turns the lints back on for itself.
-#![allow(dead_code, unused_variables)]
-
-#[warn(dead_code, unused_variables)]
 mod apps;
-#[warn(dead_code, unused_variables)]
+pub mod autostart;
 pub mod clipboard;
-#[warn(dead_code, unused_variables)]
 mod clipdata;
-#[warn(dead_code, unused_variables)]
 mod clipformat;
-#[warn(dead_code, unused_variables)]
 mod clipsnap;
-#[warn(dead_code, unused_variables)]
 mod com;
-#[warn(dead_code, unused_variables)]
 mod drive;
-#[warn(dead_code, unused_variables)]
 mod focus;
-#[warn(dead_code, unused_variables)]
+pub mod fs;
+pub mod hotkey;
 mod keys;
-#[warn(dead_code, unused_variables)]
 mod linecopy;
-#[warn(dead_code, unused_variables)]
+pub mod shell;
 mod window;
-#[warn(dead_code, unused_variables)]
 mod winfocus;
 
 pub use apps::{frontmost, input_permitted, return_focus, Target, REFOCUS_TIMEOUT};
@@ -103,18 +93,6 @@ impl std::fmt::Display for CallError {
         }
     }
 }
-
-#[warn(dead_code, unused_variables)]
-pub mod fs;
-
-#[warn(dead_code, unused_variables)]
-pub mod shell;
-
-#[warn(dead_code, unused_variables)]
-pub mod autostart;
-
-#[warn(dead_code, unused_variables)]
-pub mod hotkey;
 
 #[cfg(test)]
 mod tests {
