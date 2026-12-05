@@ -30,6 +30,7 @@
 //!   only there so that a folder can be opened at all.
 
 mod identity;
+mod install;
 mod rename;
 mod security;
 #[cfg(test)]
@@ -59,6 +60,7 @@ use windows::Win32::Storage::FileSystem::{
 
 use self::identity::info_by_handle;
 pub use self::identity::FileIdentity;
+pub(super) use self::install::{folders_above_are_kept, only_trusted_can_change, PathCheck};
 pub use self::rename::rename_open;
 use self::security::{
     handle, io_error, wide_path, Inherit, PrivateDescriptor, Security, UserSid, Win32Io,
@@ -130,9 +132,10 @@ fn share_all() -> FILE_SHARE_MODE {
 }
 
 /// True when `folder` (a link followed) is a folder the user owns and only
-/// the user, SYSTEM and Administrators may write to or may give to what is
-/// made inside it later; `Err` when it or its security information cannot
-/// be read. One open; owner and DACL come from that handle.
+/// the user, SYSTEM, Administrators and TrustedInstaller may write to or
+/// may give to what is made inside it later; `Err` when it or its security
+/// information cannot be read. One open; owner and DACL come from that
+/// handle.
 pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
     let file = open_options(
         (READ_CONTROL | FILE_READ_ATTRIBUTES).0,
@@ -148,64 +151,6 @@ pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     Ok(security.others(user, WRITE_RIGHTS)?.is_empty())
-}
-
-/// True when only the user, SYSTEM and Administrators may change `path`
-/// (a file or a folder): one of them owns it, and the DACL lets nobody
-/// else write to it, delete it or change its permissions. False for a
-/// reparse point (see [`plain_security`]). `Err` when its security
-/// information cannot be read.
-pub(super) fn only_trusted_can_change(path: &Path) -> std::io::Result<bool> {
-    let Some(security) = plain_security(path)? else {
-        return Ok(false);
-    };
-    let user = UserSid::current()?;
-    Ok(security.owner_is_trusted(user) && security.others(user, WRITE_RIGHTS)?.is_empty())
-}
-
-/// True when nobody but the user, SYSTEM, Administrators and
-/// TrustedInstaller can move or delete `folder` through the folders above
-/// it (and so put another folder of that name in its place): none is a
-/// reparse point, each is owned by one of them, and no entry that applies
-/// to it gives anyone else `FILE_DELETE_CHILD` or a way to take the DACL,
-/// nor `DELETE` except on the drive's root, which cannot be deleted.
-/// Entries only handed down to new files and folders are not counted here
-/// (the folder's own check sees what it inherited). `Err` when one cannot
-/// be read.
-pub(super) fn folders_above_are_kept(folder: &Path) -> std::io::Result<bool> {
-    let user = UserSid::current()?;
-    for above in folder.ancestors().skip(1) {
-        let Some(security) = plain_security(above)? else {
-            return Ok(false);
-        };
-        let rights = if above.parent().is_none() {
-            TAKEOVER_RIGHTS
-        } else {
-            TAKEOVER_RIGHTS | DELETE.0
-        };
-        if !security.owner_is_trusted(user) || !security.others_here(user, rights)?.is_empty() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-/// The owner and DACL of `path` itself, opened without following a
-/// reparse point; `None` when it is a link (a symlink, a junction or a
-/// mount point: a name-surrogate tag, see [`is_link_tag`]), so a folder
-/// swapped for one while it is checked is refused rather than followed.
-/// Reparse points that send nowhere else (a WOF-compressed or
-/// deduplicated file, a cloud-files placeholder) are read as they are.
-fn plain_security(path: &Path) -> std::io::Result<Option<Security>> {
-    let file = open_options(
-        (READ_CONTROL | FILE_READ_ATTRIBUTES).0,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-    )
-    .open(path)?;
-    if is_link(&file)? {
-        return Ok(None);
-    }
-    Security::of(&file).map(Some)
 }
 
 /// True when `process` (open with `PROCESS_QUERY_LIMITED_INFORMATION`)
@@ -455,10 +400,8 @@ pub fn check_opened(file: &File, flags: OpenFlags) -> std::io::Result<()> {
 /// (and are what std's `FileType::is_symlink` reports). Every other reparse
 /// point is an ordinary file to nogoji: OneDrive placeholders (tag
 /// `0x9000_x01A`), WOF-compressed and deduplicated files and the like.
-/// An app execution alias (`IO_REPARSE_TAG_APPEXECLINK`, 0x8000_001B)
-/// starts another program but is no name surrogate, so it counts as a
-/// file too; Windows creates them only under `WindowsApps`, where an
-/// installed nogoji.exe never is.
+/// The sign-in item's install rule refuses more (`install`): cloud files
+/// and app execution aliases too.
 pub fn is_link_tag(tag: u32) -> bool {
     tag & NAME_SURROGATE_BIT != 0
 }

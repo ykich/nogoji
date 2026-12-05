@@ -1,4 +1,4 @@
-use super::super::fs::{folders_above_are_kept, only_trusted_can_change};
+use super::super::fs::{folders_above_are_kept, only_trusted_can_change, PathCheck};
 use super::account::{shell_user, ShellUser};
 use super::*;
 
@@ -144,6 +144,28 @@ fn permissions_that_cannot_be_read_refuse_without_calling_it_shared() {
 }
 
 #[test]
+fn each_finding_on_the_folder_has_its_own_problem() {
+    let exe = Path::new(r"\\?\C:\Program Files\nogoji\nogoji.exe");
+    for (kept, expected) in [
+        (Kept::Yes, Ok(())),
+        (Kept::No, Err(LocationProblem::SharedFolder)),
+        (Kept::Synced, Err(LocationProblem::SyncedFolder)),
+        (Kept::TooMany, Err(LocationProblem::TooManyFiles)),
+        (Kept::Unknown, Err(LocationProblem::PermissionsUnreadable)),
+    ] {
+        let marks = Marks {
+            has_uninstaller: |_: &Path| false,
+            install_kept: |_: &Path| kept,
+        };
+        assert_eq!(
+            location_check_in(exe, &folders(), |_| true, &marks),
+            expected,
+            "{kept:?}"
+        );
+    }
+}
+
+#[test]
 fn a_file_others_may_change_beside_nogoji_makes_the_folder_unkept() {
     let folder = TempFolder::new("beside");
     std::fs::write(folder.0.join("nogoji.exe"), b"").expect("exe");
@@ -162,12 +184,18 @@ fn only_a_folder_others_cannot_change_counts_as_kept() {
     std::fs::write(&exe, b"").expect("file");
     // A temp folder under the user's profile: only the user, SYSTEM and
     // Administrators.
-    assert_eq!(only_trusted_can_change(&folder.0).ok(), Some(true));
-    assert_eq!(only_trusted_can_change(&exe).ok(), Some(true));
+    assert_eq!(
+        only_trusted_can_change(&folder.0).ok(),
+        Some(PathCheck::Kept)
+    );
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(PathCheck::Kept));
     super::super::fs::testing::open_to_others(&exe);
-    assert_eq!(only_trusted_can_change(&exe).ok(), Some(false));
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(PathCheck::Open));
     super::super::fs::testing::open_to_others(&folder.0);
-    assert_eq!(only_trusted_can_change(&folder.0).ok(), Some(false));
+    assert_eq!(
+        only_trusted_can_change(&folder.0).ok(),
+        Some(PathCheck::Open)
+    );
 }
 
 #[test]
@@ -177,10 +205,10 @@ fn a_conditional_entry_counts_by_its_rights() {
     std::fs::write(&exe, b"").expect("file");
     // Read only, as app packages give on Program Files folders: kept.
     super::super::fs::testing::conditional_for_others(&exe, "0x1200a9");
-    assert_eq!(only_trusted_can_change(&exe).ok(), Some(true));
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(PathCheck::Kept));
     // Write, whatever the condition: not kept.
     super::super::fs::testing::conditional_for_others(&exe, "0x1301bf");
-    assert_eq!(only_trusted_can_change(&exe).ok(), Some(false));
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(PathCheck::Open));
 }
 
 #[test]
@@ -190,10 +218,40 @@ fn a_folder_others_can_move_away_from_above_is_not_kept() {
     std::fs::create_dir(&folder).expect("folder");
     // Up to the drive's root, as Windows sets them: the root's own
     // entries and the inherit-only ones are not counted.
-    assert_eq!(folders_above_are_kept(&folder).ok(), Some(true));
+    assert!(all_kept(&folders_above_are_kept(&folder)));
     // Others may delete or rename what is in the folder above.
     super::super::fs::testing::open_to_others(&parent.0);
-    assert_eq!(folders_above_are_kept(&folder).ok(), Some(false));
+    let above = folders_above_are_kept(&folder);
+    assert_eq!(above[0].as_ref().ok(), Some(&PathCheck::Open));
+    // The folders further up are still checked.
+    assert_eq!(above.len(), folder.ancestors().count() - 1);
+    assert!(all_kept(&above[1..]));
+}
+
+/// Every folder above was read and is kept.
+fn all_kept(above: &[std::io::Result<PathCheck>]) -> bool {
+    above
+        .iter()
+        .all(|found| matches!(found, Ok(PathCheck::Kept)))
+}
+
+#[test]
+fn a_link_right_in_the_install_folder_is_refused_as_shared() {
+    let folder = TempFolder::new("link");
+    let exe = folder.0.join("nogoji.exe");
+    std::fs::write(&exe, b"").expect("exe");
+    let marks = Marks {
+        has_uninstaller: |_: &Path| true,
+        install_kept,
+    };
+    assert_eq!(location_check_in(&exe, &[], |_| true, &marks), Ok(()));
+    // A junction beside nogoji.exe, to a folder of the user's own.
+    let elsewhere = TempFolder::new("link-target");
+    super::super::fs::testing::junction(&folder.0.join("resources"), &elsewhere.0);
+    assert_eq!(
+        location_check_in(&exe, &[], |_| true, &marks),
+        Err(LocationProblem::SharedFolder)
+    );
 }
 
 #[test]
@@ -234,17 +292,24 @@ fn installed_programs_on_this_pc() {
                     .map(|file| file.path())
                     .find(|file| file.extension().is_some_and(|ext| ext == "exe"))
             });
-            let Some(exe) = exe else { continue };
+            if exe.is_none() {
+                continue;
+            }
             if install_kept(&folder) == Kept::Yes {
                 kept += 1;
             } else {
                 let name = folder
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned());
-                // Which check refused: the folder itself, the folders above.
+                // Which check refused: the folder itself, the folders above
+                // (as install_kept asks), or else an entry in it.
+                let above: Vec<_> = folders_above_are_kept(&folder)
+                    .into_iter()
+                    .map(|found| found.map_err(|error| error.kind()))
+                    .collect();
                 let why = (
                     only_trusted_can_change(&folder).map_err(|error| error.kind()),
-                    folders_above_are_kept(&exe).map_err(|error| error.kind()),
+                    above,
                     install_kept(&folder),
                 );
                 open.push(format!("{name:?} {why:?}"));

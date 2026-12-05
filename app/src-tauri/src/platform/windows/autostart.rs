@@ -17,8 +17,11 @@
 //! In every case nobody but the user, SYSTEM, Administrators and
 //! TrustedInstaller may change the folder or anything right in it
 //! (nogoji.exe, a DLL beside it), or move the folder away through a folder
-//! above it, and none of them may be a link: another user could otherwise
-//! swap what runs at sign-in (`kept`).
+//! above it, none of them may be a link, an app execution alias or any
+//! other reparse point but a compressed or deduplicated file, and none
+//! may be kept in sync by a cloud service: another user could
+//! otherwise swap what runs at sign-in (`kept`). The folder may hold at
+//! most 1000 entries, so all of them can be checked.
 //!
 //! The path checked and the path written are the same canonical one, and
 //! it must be the path Windows started nogoji with (no `subst` drive,
@@ -110,6 +113,12 @@ pub enum LocationProblem {
     /// Some permission of the install folder could not be read: refused,
     /// but nothing was found unsafe, so an item already on is kept.
     PermissionsUnreadable,
+    /// The install folder, a folder above it or a file in it is kept in
+    /// sync by a cloud service (OneDrive and the like), which writes what
+    /// others changed.
+    SyncedFolder,
+    /// The install folder holds too many entries to check them all.
+    TooManyFiles,
 }
 
 impl LocationProblem {
@@ -138,6 +147,12 @@ impl LocationProblem {
             }
             Self::PermissionsUnreadable => {
                 "nogoji のフォルダの権限を確かめられなかったため、サインイン時に起動できません。少し待ってからもう一度試してください。"
+            }
+            Self::SyncedFolder => {
+                "nogoji のフォルダは OneDrive などで同期されていて、ほかの人の変更も書き込まれるため、サインイン時に起動できません。インストーラーの既定の場所に入れ直してください。"
+            }
+            Self::TooManyFiles => {
+                "nogoji のフォルダにファイルが多すぎるため、安全か確かめられません。インストーラーの既定の場所に入れ直してください。"
             }
         }
     }
@@ -200,6 +215,8 @@ fn location_check_in<U: Fn(&Path) -> bool, K: Fn(&Path) -> Kept>(
     match (marks.install_kept)(folder) {
         Kept::Yes => Ok(()),
         Kept::No => Err(LocationProblem::SharedFolder),
+        Kept::Synced => Err(LocationProblem::SyncedFolder),
+        Kept::TooMany => Err(LocationProblem::TooManyFiles),
         Kept::Unknown => Err(LocationProblem::PermissionsUnreadable),
     }
 }
