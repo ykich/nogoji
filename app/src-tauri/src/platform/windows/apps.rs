@@ -15,6 +15,7 @@
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -148,10 +149,27 @@ fn foreground() -> Option<(HWND, u32)> {
     (pid != 0).then_some((hwnd, pid))
 }
 
+/// The last other program's window [`frontmost`] reported: the flow's
+/// target (taken at the hotkey, then checked again before each step).
+/// `place_window` takes the caret only from it.
+static LAST_TARGET: AtomicIsize = AtomicIsize::new(0);
+
+/// The window [`frontmost`] last reported that is not nogoji's own; null
+/// before any.
+pub(super) fn last_target_window() -> HWND {
+    HWND(LAST_TARGET.load(Ordering::Relaxed) as *mut c_void)
+}
+
 /// The window in front. Plain Win32 queries, answered on any thread, so
 /// this never fails on Windows.
 pub fn frontmost(_app: &AppHandle) -> Result<Option<Target>, CallError> {
-    Ok(foreground().map(|(hwnd, pid)| {
+    let front = foreground();
+    if let Some((hwnd, pid)) = front {
+        if pid != std::process::id() {
+            LAST_TARGET.store(hwnd.0 as isize, Ordering::Relaxed);
+        }
+    }
+    Ok(front.map(|(hwnd, pid)| {
         let content = content_process(hwnd, pid);
         // A UWP frame whose app cannot be found has no name: `can_drive`
         // then refuses it.

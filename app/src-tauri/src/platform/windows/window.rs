@@ -13,20 +13,22 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER,
 };
 
-use super::winfocus::foreground_caret;
+use super::apps::last_target_window;
+use super::winfocus::target_caret;
 use super::CallError;
 use crate::placement::{self, Point, Rect, Screen};
 use crate::platform::PlaceError;
 use crate::window_size::WindowSize;
 
 /// Puts `window` with the `stored` size (shrunk if the display is
-/// smaller) next to the caret of the program in front, just below its
+/// smaller) next to the caret of the flow's target window, just below its
 /// line (above when there is no room), inside the work area (the part the
 /// taskbar leaves) of the caret's display. Without a caret (browsers,
-/// Electron and other programs that draw their own), on the display under
-/// the mouse pointer, centred in its work area; without a mouse position,
-/// the primary display. `Ok(Some(index))`: the display used (the primary
-/// is 0); `Ok(None)`: no display found, the window was left where it was.
+/// Electron and other programs that draw their own, or the user has
+/// switched to another window meanwhile), on the display under the mouse
+/// pointer, centred in its work area; without a mouse position, the
+/// primary display. `Ok(Some(index))`: the display used (the primary is
+/// 0); `Ok(None)`: no display found, the window was left where it was.
 pub fn place_window(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -35,13 +37,7 @@ pub fn place_window(
     let hwnd = HWND(window.hwnd().map_err(PlaceError::NoNativeWindow)?.0);
     let monitors = primary_first(app)?;
     let screens: Vec<Screen> = monitors.iter().map(screen_of).collect();
-    // The caret only counts when it is on a display (a hidden caret can
-    // sit at an odd place).
-    let caret = foreground_caret().filter(|caret| {
-        screens
-            .iter()
-            .any(|screen| screen.frame.contains(caret_point(caret)))
-    });
+    let caret = caret_on_a_display(&screens);
     let mouse = app
         .cursor_position()
         .ok()
@@ -52,11 +48,37 @@ pub fn place_window(
         return Ok(None);
     };
     let scale = monitors[index].scale_factor();
-    let (outer, client) = window_and_client(hwnd)?;
     // Measured at the window's current scale; the frame is drawn at the
     // target display's.
-    let rescale = scale / window.scale_factor().unwrap_or(scale);
-    let border = Border {
+    let border = border_of(hwnd, scale / window.scale_factor().unwrap_or(scale))?;
+    let centred = frame_on(screens[index].visible, scale, stored, border);
+    let frame = caret
+        .and_then(|caret| near_caret(work_of(&screens[index]), caret, centred, gap(scale)))
+        .unwrap_or(centred);
+    move_to(hwnd, frame)?;
+    Ok(Some(index))
+}
+
+/// The target window's caret, when it lies wholly on one display (a
+/// hidden caret can sit at an odd place).
+fn caret_on_a_display(screens: &[Screen]) -> Option<RECT> {
+    target_caret(last_target_window())
+        .filter(|caret| screens.iter().any(|screen| holds_caret(screen, caret)))
+}
+
+/// `caret` lies wholly on `screen` (so it is no taller than the display).
+fn holds_caret(screen: &Screen, caret: &RECT) -> bool {
+    let frame = screen.frame;
+    f64::from(caret.left) >= frame.x
+        && f64::from(caret.top) >= frame.y
+        && f64::from(caret.right) <= frame.x + frame.width
+        && f64::from(caret.bottom) <= frame.y + frame.height
+}
+
+/// The window's frame beyond its client area, scaled by `rescale`.
+fn border_of(hwnd: HWND, rescale: f64) -> Result<Border, PlaceError> {
+    let (outer, client) = window_and_client(hwnd)?;
+    Ok(Border {
         width: rescaled(
             (outer.right - outer.left) - (client.right - client.left),
             rescale,
@@ -65,13 +87,13 @@ pub fn place_window(
             (outer.bottom - outer.top) - (client.bottom - client.top),
             rescale,
         ),
-    };
-    let centred = frame_on(screens[index].visible, scale, stored, border);
-    let frame = caret.map_or(centred, |caret| {
-        near_caret(work_of(&screens[index]), caret, centred, gap(scale))
-    });
-    // Twice: moving onto a display with another scale lets Windows (and
-    // Tauri) rescale the window, so the second call sets the size again.
+    })
+}
+
+/// Moves and sizes the window. Twice: moving onto a display with another
+/// scale lets Windows (and Tauri) rescale the window, so the second call
+/// sets the size again.
+fn move_to(hwnd: HWND, frame: Frame) -> Result<(), PlaceError> {
     for _ in 0..2 {
         // SAFETY: the window lives as long as the app; plain move and size.
         unsafe {
@@ -87,7 +109,7 @@ pub fn place_window(
         }
         .map_err(|error| call_failed("SetWindowPos", &error))?;
     }
-    Ok(Some(index))
+    Ok(())
 }
 
 /// Size of the window's frame beyond its client area, in pixels.
@@ -162,21 +184,25 @@ fn work_of(screen: &Screen) -> RECT {
 
 /// `sized` (already fitting `work`) moved next to the caret: its left
 /// edge at the caret, `gap` below the caret's line, or above it when
-/// there is no room below; kept inside `work` sideways. When it fits
-/// neither below nor above, it stays where `sized` is (centred), so it
-/// never covers the caret's line by being pushed onto it.
-fn near_caret(work: RECT, caret: RECT, sized: Frame, gap: i32) -> Frame {
-    let below = caret.bottom + gap;
-    let above = caret.top - gap - sized.height;
-    let y = if below + sized.height <= work.bottom {
+/// there is no room below; kept inside `work` sideways. `None` when it
+/// fits neither below nor above (it then stays centred, so it never
+/// covers the caret's line by being pushed onto it), or when the numbers
+/// overflow.
+fn near_caret(work: RECT, caret: RECT, sized: Frame, gap: i32) -> Option<Frame> {
+    let below = caret.bottom.checked_add(gap)?;
+    let above = caret.top.checked_sub(gap)?.checked_sub(sized.height)?;
+    let y = if below.checked_add(sized.height)? <= work.bottom {
         below
     } else if above >= work.top {
         above
     } else {
-        return sized;
+        return None;
     };
-    let x = caret.left.min(work.right - sized.width).max(work.left);
-    Frame { x, y, ..sized }
+    let x = caret
+        .left
+        .min(work.right.checked_sub(sized.width)?)
+        .max(work.left);
+    Some(Frame { x, y, ..sized })
 }
 
 /// The displays, the primary one first (as `placement` expects).
@@ -294,17 +320,17 @@ mod tests {
         let frame = near_caret(LEFT_WORK, caret(-1800, -250), SIZED, 12);
         assert_eq!(
             frame,
-            Frame {
+            Some(Frame {
                 x: -1800,
                 y: -250 + 20 + 12,
                 ..SIZED
-            }
+            })
         );
     }
 
     #[test]
     fn without_room_below_it_goes_above_and_stays_inside_sideways() {
-        let frame = near_caret(LEFT_WORK, caret(-100, 600), SIZED, 12);
+        let frame = near_caret(LEFT_WORK, caret(-100, 600), SIZED, 12).expect("placed");
         assert_eq!(frame.y, 600 - 12 - 500);
         // Pushed left so its right edge stays on the display.
         assert_eq!(frame.x, -800);
@@ -317,8 +343,50 @@ mod tests {
             height: 700,
             ..SIZED
         };
-        let frame = near_caret(LEFT_WORK, caret(-1000, 200), tall, 12);
-        assert_eq!(frame, tall);
+        assert_eq!(near_caret(LEFT_WORK, caret(-1000, 200), tall, 12), None);
+    }
+
+    #[test]
+    fn numbers_that_would_overflow_leave_it_centred() {
+        let far = RECT {
+            left: 0,
+            top: i32::MAX - 10,
+            right: 2,
+            bottom: i32::MAX,
+        };
+        assert_eq!(near_caret(LEFT_WORK, far, SIZED, 12), None);
+        let low = RECT {
+            left: 0,
+            top: i32::MIN + 5,
+            right: 2,
+            bottom: i32::MIN + 25,
+        };
+        assert_eq!(near_caret(LEFT_WORK, low, SIZED, 12), None);
+    }
+
+    #[test]
+    fn only_a_caret_wholly_on_the_display_counts() {
+        let screen = Screen {
+            frame: Rect {
+                x: -1920.0,
+                y: -300.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            visible: WORK,
+        };
+        assert!(holds_caret(&screen, &caret(-1800, -250)));
+        // Its bottom below the display.
+        assert!(!holds_caret(&screen, &caret(-1800, 770)));
+        // Across the right edge.
+        assert!(!holds_caret(&screen, &caret(-1, 0)));
+        let tall = RECT {
+            left: -1800,
+            top: -300,
+            right: -1798,
+            bottom: 900,
+        };
+        assert!(!holds_caret(&screen, &tall));
     }
 
     #[test]

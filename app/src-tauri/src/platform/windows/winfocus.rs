@@ -76,15 +76,17 @@ fn caret_in(window: HWND) -> bool {
     !info.hwndCaret.is_invalid() && unsafe { GetAncestor(info.hwndCaret, GA_ROOT) } == window
 }
 
-/// The caret of the foreground window, in screen pixels, when another
-/// program's foreground window shows one (its own Win32 caret: classic
-/// edit controls, Notepad, Office; browsers and Electron show none).
-pub(super) fn foreground_caret() -> Option<RECT> {
+/// The caret of `target` (a top-level window), in screen pixels, when it
+/// is still the window in front and shows one (its own Win32 caret:
+/// classic edit controls, Notepad, Office; browsers and Electron show
+/// none). `None` once the user has switched to another window.
+pub(super) fn target_caret(target: HWND) -> Option<RECT> {
     // SAFETY: plain queries; a stale or null handle gives null or 0.
     unsafe {
-        let window = GetForegroundWindow();
+        let window = GetAncestor(GetForegroundWindow(), GA_ROOT);
         let mut pid = 0;
         if window.is_invalid()
+            || window != target
             || GetWindowThreadProcessId(window, Some(&raw mut pid)) == 0
             || pid == std::process::id()
         {
@@ -114,12 +116,18 @@ pub(super) fn foreground_caret() -> Option<RECT> {
         {
             return None;
         }
-        Some(RECT {
-            left: top_left.x,
-            top: top_left.y,
-            right: bottom_right.x,
-            bottom: bottom_right.y,
-        })
+        Some(corners_to_rect(top_left, bottom_right))
+    }
+}
+
+/// The rectangle two opposite corners span. A right-to-left window
+/// (`WS_EX_LAYOUTRTL`) swaps left and right on the way to the screen.
+fn corners_to_rect(a: POINT, b: POINT) -> RECT {
+    RECT {
+        left: a.x.min(b.x),
+        top: a.y.min(b.y),
+        right: a.x.max(b.x),
+        bottom: a.y.max(b.y),
     }
 }
 
@@ -187,6 +195,21 @@ mod tests {
         for class in ["Chrome_RenderWidgetHostHWND", "Button", "Notepad", "editor"] {
             assert!(!is_edit_class(class), "{class}");
         }
+    }
+
+    #[test]
+    fn a_mirrored_caret_still_spans_left_to_right() {
+        let point = |x, y| POINT { x, y };
+        let rect = corners_to_rect(point(110, 20), point(100, 40));
+        assert_eq!(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (100, 20, 110, 40)
+        );
+    }
+
+    #[test]
+    fn no_target_has_no_caret() {
+        assert_eq!(target_caret(HWND::default()), None);
     }
 
     #[test]
