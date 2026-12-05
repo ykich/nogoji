@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::Foundation::{SetLastError, HGLOBAL, WIN32_ERROR};
 use windows::Win32::System::DataExchange::{EnumClipboardFormats, GetClipboardData};
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
@@ -124,8 +124,14 @@ pub(super) fn take_snapshot(_open: &Open) -> ClipboardSnapshot {
     let mut entries = Vec::new();
     let mut format = 0;
     let ended_early = loop {
-        // SAFETY: the clipboard is open (`_open`); 0 ends the list.
-        format = unsafe { EnumClipboardFormats(format) };
+        // SAFETY: the clipboard is open (`_open`); 0 ends the list. The
+        // last error is cleared first, so a code left by the calls for
+        // the previous format (GetClipboardFormatNameW fails for every
+        // standard format) is never read as the list's own.
+        format = unsafe {
+            SetLastError(WIN32_ERROR(0));
+            EnumClipboardFormats(format)
+        };
         if format == 0 {
             break list_ended_early();
         }
