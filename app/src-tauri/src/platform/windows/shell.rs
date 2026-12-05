@@ -146,15 +146,18 @@ mod tests {
 
     #[test]
     fn a_name_windows_would_read_as_another_is_never_shown() {
-        // Refused before the Shell is called (or, run elevated, before that).
+        // Refused before the Shell is called; run elevated, the elevation
+        // check refuses first.
         let Err(ShellError::Failed(error)) =
             reveal(Path::new(r"\\?\C:\nogoji-test.\a.txt"), RevealAs::Selected)
         else {
             panic!("must be refused");
         };
-        assert!(matches!(
-            error.kind(),
-            io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied
-        ));
+        let expected = if this_process_is_elevated() {
+            io::ErrorKind::PermissionDenied
+        } else {
+            io::ErrorKind::InvalidInput
+        };
+        assert_eq!(error.kind(), expected);
     }
 }
