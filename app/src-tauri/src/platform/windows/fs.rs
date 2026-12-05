@@ -84,6 +84,11 @@ const WRITE_RIGHTS: u32 = FILE_WRITE_DATA.0 // a folder: FILE_ADD_FILE
     | GENERIC_ALL.0
     | GENERIC_WRITE.0;
 
+/// Rights on a folder that let someone delete or rename what is in it
+/// (`FILE_DELETE_CHILD`), or give themselves that right.
+const TAKEOVER_RIGHTS: u32 =
+    FILE_DELETE_CHILD.0 | WRITE_DAC.0 | WRITE_OWNER.0 | MAXIMUM_ALLOWED | GENERIC_ALL.0;
+
 /// Bit 29 of a reparse tag: the reparse point names another file or folder
 /// (`IsReparseTagNameSurrogate`).
 const NAME_SURROGATE_BIT: u32 = 0x2000_0000;
@@ -143,6 +148,56 @@ pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     Ok(security.others(user, WRITE_RIGHTS)?.is_empty())
+}
+
+/// True when only the user, SYSTEM and Administrators may change `path`
+/// (a file or a folder, a link followed): one of them owns it, and the
+/// DACL lets nobody else write to it, delete it or change its
+/// permissions. `Err` when its security information cannot be read.
+pub(super) fn only_trusted_can_change(path: &Path) -> std::io::Result<bool> {
+    let file = open_options(
+        (READ_CONTROL | FILE_READ_ATTRIBUTES).0,
+        FILE_FLAG_BACKUP_SEMANTICS,
+    )
+    .open(path)?;
+    let security = Security::of(&file)?;
+    let user = UserSid::current()?;
+    Ok(security.owner_is_trusted(user) && security.others(user, WRITE_RIGHTS)?.is_empty())
+}
+
+/// True when nobody but the user, SYSTEM, Administrators and
+/// TrustedInstaller can move or delete `folder` through the folders above
+/// it (and so put another folder of that name in its place): each is owned
+/// by one of them, and no entry that applies to it gives anyone else
+/// `FILE_DELETE_CHILD` or a way to take the DACL, nor `DELETE` except on
+/// the drive's root, which cannot be deleted. Entries only handed down to
+/// new files and folders are not counted here (the folder's own check
+/// sees what it inherited). `Err` when one cannot be read.
+pub(super) fn folders_above_are_kept(folder: &Path) -> std::io::Result<bool> {
+    let user = UserSid::current()?;
+    for above in folder.ancestors().skip(1) {
+        let file = open_options(
+            (READ_CONTROL | FILE_READ_ATTRIBUTES).0,
+            FILE_FLAG_BACKUP_SEMANTICS,
+        )
+        .open(above)?;
+        let security = Security::of(&file)?;
+        let rights = if above.parent().is_none() {
+            TAKEOVER_RIGHTS
+        } else {
+            TAKEOVER_RIGHTS | DELETE.0
+        };
+        if !security.owner_is_trusted(user) || !security.others_here(user, rights)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// True when `process` (open with `PROCESS_QUERY_LIMITED_INFORMATION`)
+/// runs as the same user as this process.
+pub(super) fn runs_as_this_user(process: HANDLE) -> std::io::Result<bool> {
+    Ok(UserSid::of_process(process)?.same_as(UserSid::current()?))
 }
 
 /// Bytes the user may still write on the volume of `path`

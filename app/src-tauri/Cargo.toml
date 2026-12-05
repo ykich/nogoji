@@ -50,7 +50,7 @@ nogoji-model = { path = "../../crates/nogoji-model" }
 # machine (2026-11-23). Same versions and features as when they were in
 # [dependencies], so Cargo.lock is unchanged.
 [target.'cfg(target_os = "macos")'.dependencies]
-# 「ログイン時に起動する」 (a LaunchAgent; Windows uses auto-launch directly,
+# 「ログイン時に起動する」 (a LaunchAgent; Windows writes its Run value itself,
 # see src/login_item/os.rs).
 tauri-plugin-autostart = "=2.7.0"
 objc2 = "=0.6.5"
@@ -74,8 +74,6 @@ cuda = ["nogoji-model/cuda"]
 
 # Win32 calls in src/platform/windows/ (already in the tree via tauri).
 [target.'cfg(windows)'.dependencies]
-# 「サインイン時に起動する」: the HKCU Run value (src/login_item/os.rs).
-auto-launch = "=0.6.0"
 windows = { version = "=0.62.2", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

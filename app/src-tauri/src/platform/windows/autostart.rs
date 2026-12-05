@@ -1,41 +1,47 @@
 //! Where nogoji.exe is, as far as the sign-in item cares (the decisions are
-//! in `crate::login_item`), the command the item runs, and whether this
-//! nogoji may change it.
+//! in `crate::login_item`), and the command the item runs. The registry
+//! values themselves are in `runkey`.
 //!
-//! The item is the value [`RUN_VALUE_NAME`] under HKCU's [`RUN_KEY`],
-//! written by `crate::login_item::os` with the quoted path from
-//! [`run_command`]. It is registered only for an installed nogoji: right
-//! inside one of the program folders Windows names
-//! (`SHGetKnownFolderPath`), or the folder Tauri's per-user installer
-//! uses, on a fixed local drive; not in Downloads, Temp, a USB stick or a
-//! network share. The path checked and the path written are the same
-//! canonical one, and it must be the path Windows started nogoji with
-//! (no `subst` drive, junction or short 8.3 name in between).
+//! The item is registered only for an installed nogoji.exe on a fixed
+//! local drive, not in Downloads, Temp, a USB stick or a network share:
+//! - right inside its own folder in one of the program folders Windows
+//!   names (`SHGetKnownFolderPath`), or in the folder Tauri's per-user
+//!   installer uses by default; or
+//! - anywhere the user chose on the installer's folder page, recognised by
+//!   the uninstaller the installer writes next to it, when nobody but the
+//!   user, SYSTEM and Administrators may change that folder or nogoji.exe,
+//!   or move the folder away through a folder above it (another user
+//!   could otherwise swap the program run at sign-in).
+//!
+//! The path checked and the path written are the same canonical one, and
+//! it must be the path Windows started nogoji with (no `subst` drive,
+//! junction or short 8.3 name in between). nogoji must also run as the
+//! user signed in to this desktop: started as administrator with another
+//! account's password, its HKCU is that account's.
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::core::{GUID, HSTRING};
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_ANY};
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
     FOLDERID_UserProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
 };
+use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 
-use super::drive::this_process_is_elevated;
+use super::apps::{open_process, raw};
+use super::fs::{folders_above_are_kept, only_trusted_can_change, runs_as_this_user};
+pub use super::runkey::SignInItem;
 use super::win32_path;
 
-/// The name of the Run value (no existing Windows users: no migration).
-pub const RUN_VALUE_NAME: &str = "nogoji";
+/// The executable the bundle produces (the `[[bin]]` name in Cargo.toml,
+/// which Tauri's installers use as `MAINBINARYNAME`).
+const EXE_NAME: &str = "nogoji.exe";
 
-/// The key auto-launch writes the value under, in HKCU.
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-/// The program folders an installed nogoji.exe is under:
+/// The program folders an installed nogoji.exe may be under:
 /// `%LOCALAPPDATA%\Programs`, `Program Files`, `Program Files (x86)`.
 const PROGRAM_FOLDERS: [GUID; 3] = [
     FOLDERID_UserProgramFiles,
@@ -43,17 +49,24 @@ const PROGRAM_FOLDERS: [GUID; 3] = [
     FOLDERID_ProgramFilesX86,
 ];
 
-/// Installers put nogoji.exe in its own folder right inside a program
-/// folder: `<program folder>\nogoji\nogoji.exe`.
+/// How many names nogoji.exe is below a program folder: in its own folder
+/// right inside it, `<program folder>\<its folder>\nogoji.exe`.
 const PROGRAM_FOLDER_DEPTH: usize = 2;
 
 /// Tauri's NSIS installer in its default per-user mode installs to
 /// `$LOCALAPPDATA\${PRODUCTNAME}` (installer.nsi of tauri-cli 2.12.6:
 /// `StrCpy $INSTDIR "$LOCALAPPDATA\${PRODUCTNAME}"`), not under
-/// `%LOCALAPPDATA%\Programs`; nogoji.exe sits right in it
-/// ([`NSIS_PER_USER_DEPTH`]), not in a subfolder such as `models`.
+/// `%LOCALAPPDATA%\Programs`. nogoji.exe sits right in it
+/// (`%LOCALAPPDATA%\nogoji\nogoji.exe`, depth 1), not in a subfolder such
+/// as `models`.
 const NSIS_PER_USER_FOLDER: &str = "nogoji";
 const NSIS_PER_USER_DEPTH: usize = 1;
+
+/// The uninstaller Tauri's NSIS installer writes next to nogoji.exe
+/// (installer.nsi: `WriteUninstaller "$INSTDIR\uninstall.exe"`). It marks
+/// a folder the user chose on the installer's folder page
+/// (`MUI_PAGE_DIRECTORY`), such as `D:\Apps\nogoji`.
+const NSIS_UNINSTALLER: &str = "uninstall.exe";
 
 /// `GetDriveTypeW`'s value for a fixed local disk. The windows crate has
 /// it as `DRIVE_FIXED` in `Win32_System_WindowsProgramming`, a feature
@@ -74,13 +87,21 @@ pub enum LocationProblem {
     /// Started through another name for its folder (a `subst` drive, a
     /// junction, a short 8.3 name), not the path it is installed at.
     OtherName,
+    /// The path is too long for the Run value or has a character it
+    /// cannot hold (see [`run_command`]).
+    UnusablePath,
+    /// In a folder the user chose, which other users may change.
+    SharedFolder,
+    /// nogoji runs as another account than the user signed in here (or
+    /// that cannot be told).
+    OtherAccount,
 }
 
 impl LocationProblem {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotInstalled => {
-                "サインイン時に起動するには、インストーラーで nogoji をインストールしてください。ダウンロードしたフォルダなどに置いたままでは使えません。"
+                "サインイン時に起動するには、インストーラーで nogoji をインストールし、インストールされた nogoji.exe を名前を変えずに使ってください。ダウンロードしたフォルダなどに置いたままでは使えません。"
             }
             Self::NotLocal => {
                 "nogoji がネットワークや取り外せるドライブにあるため、サインイン時に起動できません。"
@@ -88,92 +109,126 @@ impl LocationProblem {
             Self::OtherName => {
                 "nogoji が、インストールした場所とは別の名前の場所から起動されています。インストールした場所から起動し直してください。"
             }
+            Self::UnusablePath => {
+                "nogoji の場所が長すぎるか、使えない文字が入っているため、サインイン時に起動できません。"
+            }
+            Self::SharedFolder => {
+                "nogoji をインストールしたフォルダは、このパソコンのほかのユーザーも書き換えられるため、サインイン時に起動できません。インストーラーが最初に示す場所にインストールし直してください。"
+            }
+            Self::OtherAccount => {
+                "nogoji が、サインインしているユーザーとは別のアカウントで動いているため、サインイン時の起動を設定できません。管理者としてではなく、ふつうに nogoji を起動し直してください。"
+            }
         }
     }
 }
 
-/// Shown when an elevated nogoji is asked to change the item: auto-launch
-/// would also delete the HKLM value, and HKCU may be another account's.
-pub const ELEVATED_MESSAGE: &str =
-    "管理者として実行している nogoji からは、サインイン時の起動を変更できません。ふつうに起動し直してください。";
-
-/// `exe` is the canonical path of the running executable (`\\?\C:\…`).
-/// `home` is not needed on Windows: the folders come from Windows itself.
+/// `exe` is the canonical path of the running executable (`\\?\C:\…`), the
+/// same one the Run value is then written with. `home` is not needed on
+/// Windows: the folders come from Windows itself.
 pub fn location_check(exe: &Path, _home: &Path) -> Result<(), LocationProblem> {
-    // First, so a drive letter mapped to a share reads as a share.
+    if !runs_as_signed_in_user() {
+        return Err(LocationProblem::OtherAccount);
+    }
+    // Before the name check, so a drive letter mapped to a share reads as
+    // a share.
     local_drive(exe).ok_or(LocationProblem::NotLocal)?;
+    run_command(exe).ok_or(LocationProblem::UnusablePath)?;
     let started = std::env::current_exe().map_err(|_| LocationProblem::NotInstalled)?;
     if !same_path(&started, exe) {
         return Err(LocationProblem::OtherName);
     }
-    location_check_in(exe, &install_folders(), is_fixed_drive)
+    let marks = Marks {
+        has_uninstaller,
+        kept_from_others: |path: &Path| {
+            only_trusted_can_change(path).unwrap_or(false)
+                && folders_above_are_kept(path).unwrap_or(false)
+        },
+    };
+    location_check_in(exe, &install_folders(), is_fixed_drive, &marks)
 }
 
-/// The checks of [`location_check`] but the start path, with the folders
-/// and the drive test given.
-fn location_check_in(
+/// What a folder chosen in the installer is recognised by, given so the
+/// tests need no real files.
+struct Marks<U, T> {
+    has_uninstaller: U,
+    /// Nobody but the user, SYSTEM and Administrators (and TrustedInstaller
+    /// above) may change the path, or move it away through a folder above.
+    kept_from_others: T,
+}
+
+/// The checks of [`location_check`] but the account, the command and the
+/// start path, with the folders, the drive test and the marks given.
+fn location_check_in<U: Fn(&Path) -> bool, T: Fn(&Path) -> bool>(
     exe: &Path,
     folders: &[InstallFolder],
     is_fixed: impl Fn(char) -> bool,
+    marks: &Marks<U, T>,
 ) -> Result<(), LocationProblem> {
     let drive = local_drive(exe).ok_or(LocationProblem::NotLocal)?;
     if !is_fixed(drive) {
         return Err(LocationProblem::NotLocal);
     }
+    let named = exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(EXE_NAME));
+    if !named || !only_plain_names(exe) {
+        return Err(LocationProblem::NotInstalled);
+    }
     if folders.iter().any(|folder| folder.holds(exe)) {
+        return Ok(());
+    }
+    let Some(folder) = exe
+        .parent()
+        .filter(|folder| (marks.has_uninstaller)(folder))
+    else {
+        return Err(LocationProblem::NotInstalled);
+    };
+    if (marks.kept_from_others)(folder) && (marks.kept_from_others)(exe) {
         Ok(())
     } else {
-        Err(LocationProblem::NotInstalled)
+        Err(LocationProblem::SharedFolder)
     }
 }
 
 /// The command the Run value holds: the path in double quotes, so a space
 /// in it (`Program Files`) cannot make Windows run another program first.
-/// `None` for a path that cannot be written so: not on a drive letter, a
-/// `"` in it (not allowed in Windows names), or a quoted command of
-/// `MAX_PATH` UTF-16 units or more (Windows' measure, not bytes).
+/// `None` for a path that cannot be written so: not a full path on a
+/// drive letter, a `"` (not allowed in Windows names) or a `%` (which
+/// could be read as a variable) in it, a name Windows would change (see
+/// `win32_path`), or a quoted command of `MAX_PATH` UTF-16 units or more
+/// (Windows' measure, not bytes).
 pub fn run_command(exe: &Path) -> Option<String> {
-    let Some(Component::Prefix(prefix)) = exe.components().next() else {
+    let mut parts = exe.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
         return None;
     };
-    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+    if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        || parts.next() != Some(Component::RootDir)
+    {
         return None;
     }
     let path = win32_path(exe)?.to_str()?;
     let command = format!("\"{path}\"");
-    (!path.contains('"') && command.encode_utf16().count() < MAX_PATH).then_some(command)
+    let plain = !path.contains(['"', '%']);
+    (plain && command.encode_utf16().count() < MAX_PATH).then_some(command)
 }
 
-/// The Run value exists in HKCU (whatever command it holds). auto-launch's
-/// own check also counts a value in HKLM, which nogoji never writes.
-pub fn run_value_exists() -> Result<bool, String> {
-    // SAFETY: a plain query of a value's presence: no buffers are passed.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            &HSTRING::from(RUN_KEY),
-            &HSTRING::from(RUN_VALUE_NAME),
-            RRF_RT_ANY,
-            None,
-            None,
-            None,
-        )
+/// This process runs as the user whose desktop it is on: the same user as
+/// the shell (Explorer). False when there is no shell or it cannot be
+/// asked, so an unclear case never writes the item.
+fn runs_as_signed_in_user() -> bool {
+    // SAFETY: plain queries; `pid` is writable.
+    let pid = unsafe {
+        let shell = GetShellWindow();
+        if shell.is_invalid() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(shell, Some(&raw mut pid));
+        pid
     };
-    match status {
-        ERROR_SUCCESS => Ok(true),
-        ERROR_FILE_NOT_FOUND => Ok(false),
-        // Only the OS's words: the caller says what could not be read.
-        other => Err(windows::core::Error::from(other.to_hresult()).message()),
-    }
-}
-
-/// `Err` with [`ELEVATED_MESSAGE`] when nogoji runs as administrator.
-pub fn changes_allowed() -> Result<(), String> {
-    if this_process_is_elevated() {
-        Err(ELEVATED_MESSAGE.to_owned())
-    } else {
-        Ok(())
-    }
+    pid != 0
+        && open_process(pid).is_some_and(|shell| runs_as_this_user(raw(&shell)).unwrap_or(false))
 }
 
 /// A folder an installed nogoji.exe may be in, canonical (`\\?\C:\…`, as
@@ -229,6 +284,15 @@ fn is_fixed_drive(drive: char) -> bool {
     unsafe { GetDriveTypeW(&HSTRING::from(format!("{drive}:\\"))) == DRIVE_FIXED }
 }
 
+/// The installer's uninstaller is a plain file in `folder` (not a link or
+/// a folder of that name).
+fn has_uninstaller(folder: &Path) -> bool {
+    folder
+        .join(NSIS_UNINSTALLER)
+        .symlink_metadata()
+        .is_ok_and(|meta| meta.is_file())
+}
+
 /// The drive letter of a plain local path (`C:\…` or `\\?\C:\…`); `None`
 /// for a network share (`\\server\…`), a device path or a relative one.
 fn local_drive(path: &Path) -> Option<char> {
@@ -239,6 +303,13 @@ fn local_drive(path: &Path) -> Option<char> {
         },
         _ => None,
     }
+}
+
+/// After its drive and root, `path` is plain names only (no `..` or `.`).
+fn only_plain_names(path: &Path) -> bool {
+    path.components()
+        .skip_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+        .all(|part| matches!(part, Component::Normal(_)))
 }
 
 /// How many plain names `path` goes below `folder` (`Some(0)`: the folder
@@ -256,7 +327,9 @@ fn names_below(path: &Path, folder: &Path) -> Option<usize> {
     (same && rest.iter().all(|part| matches!(part, Component::Normal(_)))).then_some(rest.len())
 }
 
-/// The same path, ignoring case and a `\\?\` before a drive letter.
+/// The same path, ignoring case and a `\\?\` before a drive letter. A
+/// path Windows would read as another (see `win32_path`) is never the
+/// same.
 fn same_path(a: &Path, b: &Path) -> bool {
     let (Some(a), Some(b)) = (win32_path(a), win32_path(b)) else {
         return false;
@@ -274,179 +347,4 @@ fn same_component(a: Component, b: Component) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PROGRAMS: &str = r"\\?\C:\Users\someone\AppData\Local\Programs";
-
-    #[test]
-    fn only_a_path_below_the_folder_counts_and_how_deep() {
-        let folder = Path::new(PROGRAMS);
-        let below = |exe: &str| names_below(Path::new(exe), folder);
-        assert_eq!(below(&format!(r"{PROGRAMS}\nogoji\nogoji.exe")), Some(2));
-        // Case does not matter on Windows.
-        assert_eq!(
-            below(r"\\?\c:\users\SOMEONE\appdata\local\programs\nogoji\nogoji.exe"),
-            Some(2)
-        );
-        // A sibling whose name starts the same is not inside.
-        assert_eq!(below(&format!(r"{PROGRAMS}2\nogoji\nogoji.exe")), None);
-        assert_eq!(
-            below(r"\\?\C:\Users\someone\Downloads\nogoji\nogoji.exe"),
-            None
-        );
-        assert_eq!(below(PROGRAMS), Some(0));
-        assert_eq!(below(&format!(r"{PROGRAMS}\..\nogoji.exe")), None);
-        // Another form of the same path is not compared (both canonical).
-        assert_eq!(
-            below(r"C:\Users\someone\AppData\Local\Programs\nogoji\nogoji.exe"),
-            None
-        );
-    }
-
-    fn folders() -> Vec<InstallFolder> {
-        vec![
-            InstallFolder {
-                path: PathBuf::from(r"\\?\C:\Program Files"),
-                depth: PROGRAM_FOLDER_DEPTH,
-            },
-            InstallFolder {
-                path: PathBuf::from(r"\\?\C:\Users\someone\AppData\Local\nogoji"),
-                depth: NSIS_PER_USER_DEPTH,
-            },
-        ]
-    }
-
-    fn check(exe: &str, fixed: bool) -> Result<(), LocationProblem> {
-        location_check_in(Path::new(exe), &folders(), |_| fixed)
-    }
-
-    #[test]
-    fn an_installed_exe_passes_only_where_its_installer_puts_it() {
-        assert_eq!(
-            check(r"\\?\C:\Program Files\nogoji\nogoji.exe", true),
-            Ok(())
-        );
-        assert_eq!(
-            check(
-                r"\\?\C:\Users\someone\AppData\Local\nogoji\nogoji.exe",
-                true
-            ),
-            Ok(())
-        );
-        // Too deep or not deep enough.
-        assert_eq!(
-            check(
-                r"\\?\C:\Users\someone\AppData\Local\nogoji\models\nogoji.exe",
-                true
-            ),
-            Err(LocationProblem::NotInstalled)
-        );
-        assert_eq!(
-            check(r"\\?\C:\Program Files\nogoji.exe", true),
-            Err(LocationProblem::NotInstalled)
-        );
-        assert_eq!(
-            check(r"\\?\C:\Program Files\a\b\nogoji.exe", true),
-            Err(LocationProblem::NotInstalled)
-        );
-        // In the right place on a removable drive, or on a share.
-        assert_eq!(
-            check(r"\\?\C:\Program Files\nogoji\nogoji.exe", false),
-            Err(LocationProblem::NotLocal)
-        );
-        assert_eq!(
-            check(r"\\?\UNC\server\share\nogoji\nogoji.exe", true),
-            Err(LocationProblem::NotLocal)
-        );
-    }
-
-    #[test]
-    fn only_a_local_drive_letter_counts() {
-        assert_eq!(local_drive(Path::new(r"\\?\D:\Apps\nogoji.exe")), Some('D'));
-        assert_eq!(local_drive(Path::new(r"C:\Apps\nogoji.exe")), Some('C'));
-        assert_eq!(local_drive(Path::new(r"\\server\share\nogoji.exe")), None);
-        assert_eq!(
-            local_drive(Path::new(r"\\?\UNC\server\share\nogoji.exe")),
-            None
-        );
-        assert_eq!(local_drive(Path::new(r"nogoji.exe")), None);
-    }
-
-    #[test]
-    fn the_run_command_is_the_quoted_plain_path() {
-        assert_eq!(
-            run_command(Path::new(r"C:\Program Files\nogoji\nogoji.exe")).as_deref(),
-            Some(r#""C:\Program Files\nogoji\nogoji.exe""#)
-        );
-        assert_eq!(
-            run_command(Path::new(
-                r"\\?\C:\Users\someone\AppData\Local\nogoji\nogoji.exe"
-            ))
-            .as_deref(),
-            Some(r#""C:\Users\someone\AppData\Local\nogoji\nogoji.exe""#)
-        );
-    }
-
-    #[test]
-    fn a_path_the_run_key_cannot_hold_gives_no_command() {
-        assert_eq!(
-            run_command(Path::new(r"\\?\UNC\server\share\nogoji.exe")),
-            None
-        );
-        assert_eq!(run_command(Path::new(r"\\server\share\nogoji.exe")), None);
-        assert_eq!(run_command(Path::new(r"\\?\GLOBALROOT\x\nogoji.exe")), None);
-        assert_eq!(run_command(Path::new(r"nogoji.exe")), None);
-        let long = format!(r"C:\{}\nogoji.exe", "a".repeat(MAX_PATH));
-        assert_eq!(run_command(Path::new(&long)), None);
-    }
-
-    #[test]
-    fn the_length_limit_counts_characters_as_windows_does() {
-        // 200 kanji: 600 bytes in UTF-8, 200 units in UTF-16.
-        let japanese = format!(r"C:\{}\nogoji.exe", "漢".repeat(200));
-        assert!(run_command(Path::new(&japanese)).is_some());
-        // The quotes count: 258 units of path give a 260-unit command.
-        let edge = format!(r"C:\{}", "a".repeat(255));
-        assert_eq!(edge.encode_utf16().count(), 258);
-        assert_eq!(run_command(Path::new(&edge)), None);
-        assert!(run_command(Path::new(&edge[..edge.len() - 1])).is_some());
-    }
-
-    #[test]
-    fn the_same_path_ignores_case_and_the_verbatim_prefix_only() {
-        let same = |a: &str, b: &str| same_path(Path::new(a), Path::new(b));
-        assert!(same(
-            r"C:\Program Files\nogoji",
-            r"\\?\c:\program files\NOGOJI"
-        ));
-        assert!(!same(r"C:\PROGRA~1\nogoji", r"\\?\C:\Program Files\nogoji"));
-        assert!(!same(r"S:\nogoji", r"\\?\C:\Program Files\nogoji"));
-        assert!(!same(r"C:\Program Files", r"C:\Program Files\nogoji"));
-    }
-
-    #[test]
-    fn the_program_folders_are_found_on_this_pc() {
-        let folders = install_folders();
-        assert!(
-            folders
-                .iter()
-                .any(|folder| folder.depth == PROGRAM_FOLDER_DEPTH
-                    && folder.path.ends_with("Program Files")),
-            "{folders:?}"
-        );
-        assert!(folders
-            .iter()
-            .all(|folder| local_drive(&folder.path).is_some()));
-    }
-
-    #[test]
-    fn a_downloaded_exe_is_not_installed() {
-        let temp = std::env::temp_dir().canonicalize().expect("temp folder");
-        let exe = temp.join("nogoji").join("nogoji.exe");
-        assert_eq!(
-            location_check_in(&exe, &install_folders(), |_| true),
-            Err(LocationProblem::NotInstalled)
-        );
-    }
-}
+mod tests;

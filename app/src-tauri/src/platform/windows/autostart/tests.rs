@@ -1,0 +1,316 @@
+use super::*;
+
+const PROGRAMS: &str = r"\\?\C:\Users\someone\AppData\Local\Programs";
+
+#[test]
+fn only_a_path_below_the_folder_counts_and_how_deep() {
+    let folder = Path::new(PROGRAMS);
+    let below = |exe: &str| names_below(Path::new(exe), folder);
+    assert_eq!(below(&format!(r"{PROGRAMS}\nogoji\nogoji.exe")), Some(2));
+    // Case does not matter on Windows.
+    assert_eq!(
+        below(r"\\?\c:\users\SOMEONE\appdata\local\programs\nogoji\nogoji.exe"),
+        Some(2)
+    );
+    // A sibling whose name starts the same is not inside.
+    assert_eq!(below(&format!(r"{PROGRAMS}2\nogoji\nogoji.exe")), None);
+    assert_eq!(
+        below(r"\\?\C:\Users\someone\Downloads\nogoji\nogoji.exe"),
+        None
+    );
+    assert_eq!(below(PROGRAMS), Some(0));
+    assert_eq!(below(&format!(r"{PROGRAMS}\..\nogoji.exe")), None);
+    // Another form of the same path is not compared (both canonical).
+    assert_eq!(
+        below(r"C:\Users\someone\AppData\Local\Programs\nogoji\nogoji.exe"),
+        None
+    );
+}
+
+fn folders() -> Vec<InstallFolder> {
+    vec![
+        InstallFolder {
+            path: PathBuf::from(r"\\?\C:\Program Files"),
+            depth: PROGRAM_FOLDER_DEPTH,
+        },
+        InstallFolder {
+            path: PathBuf::from(r"\\?\C:\Users\someone\AppData\Local\nogoji"),
+            depth: NSIS_PER_USER_DEPTH,
+        },
+    ]
+}
+
+/// The folder the user picked on the installer's folder page in these
+/// tests: only it holds an uninstaller.
+const CHOSEN: &str = r"\\?\D:\Apps\nogoji";
+/// Another picked folder with an uninstaller, which other users may
+/// change.
+const SHARED: &str = r"\\?\D:\Shared\nogoji";
+
+fn check(exe: &str, fixed: bool) -> Result<(), LocationProblem> {
+    let marks = Marks {
+        has_uninstaller: |folder: &Path| folder == Path::new(CHOSEN) || folder == Path::new(SHARED),
+        kept_from_others: |path: &Path| !path.starts_with(SHARED),
+    };
+    location_check_in(Path::new(exe), &folders(), |_| fixed, &marks)
+}
+
+#[test]
+fn an_installed_exe_passes_only_where_its_installer_puts_it() {
+    assert_eq!(
+        check(r"\\?\C:\Program Files\nogoji\nogoji.exe", true),
+        Ok(())
+    );
+    assert_eq!(
+        check(
+            r"\\?\C:\Users\someone\AppData\Local\nogoji\nogoji.exe",
+            true
+        ),
+        Ok(())
+    );
+    // Too deep or not deep enough.
+    assert_eq!(
+        check(
+            r"\\?\C:\Users\someone\AppData\Local\nogoji\models\nogoji.exe",
+            true
+        ),
+        Err(LocationProblem::NotInstalled)
+    );
+    assert_eq!(
+        check(r"\\?\C:\Program Files\nogoji.exe", true),
+        Err(LocationProblem::NotInstalled)
+    );
+    assert_eq!(
+        check(r"\\?\C:\Program Files\a\b\nogoji.exe", true),
+        Err(LocationProblem::NotInstalled)
+    );
+    // In the right place on a removable drive, or on a share.
+    assert_eq!(
+        check(r"\\?\C:\Program Files\nogoji\nogoji.exe", false),
+        Err(LocationProblem::NotLocal)
+    );
+    assert_eq!(
+        check(r"\\?\UNC\server\share\nogoji\nogoji.exe", true),
+        Err(LocationProblem::NotLocal)
+    );
+}
+
+#[test]
+fn a_folder_chosen_in_the_installer_passes_by_its_uninstaller() {
+    assert_eq!(check(&format!(r"{CHOSEN}\nogoji.exe"), true), Ok(()));
+    assert_eq!(
+        check(r"\\?\D:\Apps\other\nogoji.exe", true),
+        Err(LocationProblem::NotInstalled)
+    );
+    assert_eq!(
+        check(&format!(r"{CHOSEN}\nogoji.exe"), false),
+        Err(LocationProblem::NotLocal)
+    );
+}
+
+#[test]
+fn a_chosen_folder_other_users_may_change_is_refused() {
+    assert_eq!(
+        check(&format!(r"{SHARED}\nogoji.exe"), true),
+        Err(LocationProblem::SharedFolder)
+    );
+}
+
+#[test]
+fn only_a_folder_others_cannot_change_counts_as_kept() {
+    let folder = TempFolder::new("kept");
+    let exe = folder.0.join("nogoji.exe");
+    std::fs::write(&exe, b"").expect("file");
+    // A temp folder under the user's profile: only the user, SYSTEM and
+    // Administrators.
+    assert_eq!(only_trusted_can_change(&folder.0).ok(), Some(true));
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(true));
+    super::super::fs::testing::open_to_others(&exe);
+    assert_eq!(only_trusted_can_change(&exe).ok(), Some(false));
+    super::super::fs::testing::open_to_others(&folder.0);
+    assert_eq!(only_trusted_can_change(&folder.0).ok(), Some(false));
+}
+
+#[test]
+fn a_folder_others_can_move_away_from_above_is_not_kept() {
+    let parent = TempFolder::new("above");
+    let folder = parent.0.join("nogoji");
+    std::fs::create_dir(&folder).expect("folder");
+    // Up to the drive's root, as Windows sets them: the root's own
+    // entries and the inherit-only ones are not counted.
+    assert_eq!(folders_above_are_kept(&folder).ok(), Some(true));
+    // Others may delete or rename what is in the folder above.
+    super::super::fs::testing::open_to_others(&parent.0);
+    assert_eq!(folders_above_are_kept(&folder).ok(), Some(false));
+}
+
+#[test]
+fn the_test_runs_as_the_signed_in_user() {
+    assert!(runs_as_signed_in_user());
+}
+
+/// A new folder in Temp, removed with what is in it when dropped (also
+/// after a failed assert).
+struct TempFolder(PathBuf);
+
+impl TempFolder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .expect("temp folder")
+            .join(format!("nogoji-autostart-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("folder");
+        Self(path)
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        // A test folder in Temp only; failing to remove it is left for
+        // Windows' own Temp cleanup.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn only_the_bundles_exe_name_passes() {
+    assert_eq!(
+        check(r"\\?\C:\Program Files\nogoji\NOGOJI.EXE", true),
+        Ok(())
+    );
+    assert_eq!(
+        check(r"\\?\C:\Program Files\nogoji\other.exe", true),
+        Err(LocationProblem::NotInstalled)
+    );
+    assert_eq!(
+        check(&format!(r"{CHOSEN}\nogoji-app.exe"), true),
+        Err(LocationProblem::NotInstalled)
+    );
+}
+
+#[test]
+fn a_way_out_of_the_folder_never_passes() {
+    assert!(!only_plain_names(Path::new(
+        r"\\?\D:\Apps\nogoji\..\nogoji.exe"
+    )));
+    assert!(only_plain_names(Path::new(
+        r"\\?\D:\Apps\nogoji\nogoji.exe"
+    )));
+    assert!(only_plain_names(Path::new(r"C:\nogoji.exe")));
+}
+
+#[test]
+fn only_a_local_drive_letter_counts() {
+    assert_eq!(local_drive(Path::new(r"\\?\D:\Apps\nogoji.exe")), Some('D'));
+    assert_eq!(local_drive(Path::new(r"C:\Apps\nogoji.exe")), Some('C'));
+    assert_eq!(local_drive(Path::new(r"\\server\share\nogoji.exe")), None);
+    assert_eq!(
+        local_drive(Path::new(r"\\?\UNC\server\share\nogoji.exe")),
+        None
+    );
+    assert_eq!(local_drive(Path::new(r"nogoji.exe")), None);
+}
+
+#[test]
+fn the_run_command_is_the_quoted_plain_path() {
+    assert_eq!(
+        run_command(Path::new(r"C:\Program Files\nogoji\nogoji.exe")).as_deref(),
+        Some(r#""C:\Program Files\nogoji\nogoji.exe""#)
+    );
+    assert_eq!(
+        run_command(Path::new(
+            r"\\?\C:\Users\someone\AppData\Local\nogoji\nogoji.exe"
+        ))
+        .as_deref(),
+        Some(r#""C:\Users\someone\AppData\Local\nogoji\nogoji.exe""#)
+    );
+}
+
+#[test]
+fn a_path_the_run_key_cannot_hold_gives_no_command() {
+    assert_eq!(
+        run_command(Path::new(r"\\?\UNC\server\share\nogoji.exe")),
+        None
+    );
+    assert_eq!(run_command(Path::new(r"\\server\share\nogoji.exe")), None);
+    assert_eq!(run_command(Path::new(r"\\?\GLOBALROOT\x\nogoji.exe")), None);
+    assert_eq!(run_command(Path::new(r"nogoji.exe")), None);
+    // Without \\?\ Windows would drop the dot and the space.
+    assert_eq!(run_command(Path::new(r"\\?\C:\Apps.\nogoji.exe")), None);
+    assert_eq!(run_command(Path::new(r"\\?\C:\Apps \nogoji.exe")), None);
+    // Relative to the drive's current folder, or a `%` read as a variable.
+    assert_eq!(run_command(Path::new(r"C:nogoji.exe")), None);
+    assert_eq!(run_command(Path::new(r"C:\%TEMP%\nogoji.exe")), None);
+    let long = format!(r"C:\{}\nogoji.exe", "a".repeat(MAX_PATH));
+    assert_eq!(run_command(Path::new(&long)), None);
+}
+
+#[test]
+fn the_length_limit_counts_characters_as_windows_does() {
+    // 200 kanji: 600 bytes in UTF-8, 200 units in UTF-16.
+    let japanese = format!(r"C:\{}\nogoji.exe", "漢".repeat(200));
+    assert!(run_command(Path::new(&japanese)).is_some());
+    // The quotes count: 258 units of path give a 260-unit command.
+    let edge = format!(r"C:\{}", "a".repeat(255));
+    assert_eq!(edge.encode_utf16().count(), 258);
+    assert_eq!(run_command(Path::new(&edge)), None);
+    assert!(run_command(Path::new(&edge[..edge.len() - 1])).is_some());
+}
+
+#[test]
+fn the_same_path_ignores_case_and_the_verbatim_prefix_only() {
+    let same = |a: &str, b: &str| same_path(Path::new(a), Path::new(b));
+    assert!(same(
+        r"C:\Program Files\nogoji",
+        r"\\?\c:\program files\NOGOJI"
+    ));
+    assert!(!same(r"C:\PROGRA~1\nogoji", r"\\?\C:\Program Files\nogoji"));
+    assert!(!same(r"S:\nogoji", r"\\?\C:\Program Files\nogoji"));
+    assert!(!same(r"C:\Program Files", r"C:\Program Files\nogoji"));
+    assert!(!same(r"C:\Apps\nogoji", r"\\?\C:\Apps.\nogoji"));
+}
+
+#[test]
+fn the_program_folders_are_found_on_this_pc() {
+    let folders = install_folders();
+    assert!(
+        folders
+            .iter()
+            .any(|folder| folder.depth == PROGRAM_FOLDER_DEPTH
+                && folder.path.ends_with("Program Files")),
+        "{folders:?}"
+    );
+    assert!(folders
+        .iter()
+        .all(|folder| local_drive(&folder.path).is_some()));
+}
+
+#[test]
+fn a_downloaded_exe_is_not_installed() {
+    let temp = std::env::temp_dir().canonicalize().expect("temp folder");
+    let exe = temp.join("nogoji").join("nogoji.exe");
+    assert_eq!(
+        location_check_in(
+            &exe,
+            &install_folders(),
+            |_| true,
+            &Marks {
+                has_uninstaller,
+                kept_from_others: |_: &Path| true,
+            }
+        ),
+        Err(LocationProblem::NotInstalled)
+    );
+}
+
+#[test]
+fn only_a_plain_file_counts_as_the_uninstaller() {
+    let folder = TempFolder::new("uninstaller");
+    let folder = &folder.0;
+    std::fs::create_dir_all(folder.join(NSIS_UNINSTALLER)).expect("folder");
+    // A folder of that name is not the uninstaller.
+    assert!(!has_uninstaller(folder));
+    std::fs::remove_dir(folder.join(NSIS_UNINSTALLER)).expect("remove");
+    std::fs::write(folder.join(NSIS_UNINSTALLER), b"").expect("file");
+    assert!(has_uninstaller(folder));
+}

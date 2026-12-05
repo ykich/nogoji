@@ -21,7 +21,8 @@
 //!   front shows one, else centred on the display under the mouse.
 //! - `shell`: Explorer through the Shell, in-process (refused when nogoji
 //!   runs elevated); `autostart`: where an installed nogoji.exe may be and
-//!   the quoted command of its Run value; `hotkey`: the default
+//!   the quoted command of its Run value; `runkey`: that value and Task
+//!   Manager's mark on it, in HKCU only; `hotkey`: the default
 //!   (Ctrl+Shift+X) and how keys are written.
 //!
 //! # Threading
@@ -55,6 +56,7 @@ pub mod fs;
 pub mod hotkey;
 mod keys;
 mod linecopy;
+mod runkey;
 pub mod shell;
 mod window;
 mod winfocus;

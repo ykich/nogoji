@@ -30,6 +30,12 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 const DENY_ACE_TYPES: [u8; 4] = [1, 6, 10, 12];
 /// `ACCESS_ALLOWED_ACE_TYPE`.
 const ALLOW_ACE_TYPE: u8 = 0;
+/// `INHERIT_ONLY_ACE`: the entry is only handed down to what is made
+/// inside; it does not apply to the folder itself.
+const INHERIT_ONLY_FLAG: u8 = 0x08;
+/// `NT SERVICE\TrustedInstaller`, the owner of `C:\` and of Windows' own
+/// files (it has no `WELL_KNOWN_SID_TYPE`).
+const TRUSTED_INSTALLER: &str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
 
 /// `HRESULT_FROM_WIN32`: facility 7 with the failure bit.
 const WIN32_HRESULT_PREFIX: u32 = 0x8007_0000;
@@ -132,10 +138,17 @@ impl UserSid {
     }
 
     fn from_process() -> std::io::Result<Self> {
+        // SAFETY: the pseudo handle is always valid and needs no closing.
+        Self::of_process(unsafe { GetCurrentProcess() })
+    }
+
+    /// The user `process` runs as (the handle needs
+    /// `PROCESS_QUERY_LIMITED_INFORMATION`).
+    pub(super) fn of_process(process: HANDLE) -> std::io::Result<Self> {
         let mut token = HANDLE::default();
-        // SAFETY: the pseudo handle needs no closing; `token` is writable
+        // SAFETY: `process` is an open process handle; `token` is writable
         // and closed below.
-        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token).io()? };
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token).io()? };
         let copied = Self::from_token(token);
         // SAFETY: `token` came from OpenProcessToken and is closed only here.
         unsafe { CloseHandle(token).io()? };
@@ -164,6 +177,11 @@ impl UserSid {
         // points into the same buffer and is valid while it lives.
         let sid = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
         copy_sid(sid).map(Self)
+    }
+
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        // SAFETY: both SIDs are valid while `self` and `other` live.
+        unsafe { EqualSid(self.psid(), other.psid()) }.is_ok()
     }
 
     fn psid(&self) -> PSID {
@@ -235,6 +253,22 @@ impl Security {
         !self.owner.is_invalid() && unsafe { EqualSid(self.owner, user.psid()) }.is_ok()
     }
 
+    /// The owner is the user, SYSTEM, Administrators or TrustedInstaller
+    /// (an owner may always change the DACL).
+    pub(super) fn owner_is_trusted(&self, user: &UserSid) -> bool {
+        if self.owner.is_invalid() {
+            return false;
+        }
+        // SAFETY: both SIDs are valid while `self` and `user` live.
+        let known = unsafe {
+            EqualSid(self.owner, user.psid()).is_ok()
+                || [WinLocalSystemSid, WinBuiltinAdministratorsSid]
+                    .into_iter()
+                    .any(|known| IsWellKnownSid(self.owner, known).as_bool())
+        };
+        known || sid_string(self.owner).is_ok_and(|sid| sid == TRUSTED_INSTALLER)
+    }
+
     /// True when the DACL takes nothing from the parent folder, so a later
     /// change there cannot reach this file.
     pub(super) fn is_protected(&self) -> std::io::Result<bool> {
@@ -255,6 +289,21 @@ impl Security {
     /// everyone everything; an allow entry of a kind this does not read
     /// counts as someone else.
     pub(super) fn others(&self, user: &UserSid, rights: u32) -> std::io::Result<Vec<String>> {
+        self.allowed_others(user, rights, true)
+    }
+
+    /// Like [`Self::others`], but only the entries that apply to this file
+    /// or folder itself: inherit-only entries are left out.
+    pub(super) fn others_here(&self, user: &UserSid, rights: u32) -> std::io::Result<Vec<String>> {
+        self.allowed_others(user, rights, false)
+    }
+
+    fn allowed_others(
+        &self,
+        user: &UserSid,
+        rights: u32,
+        inherit_only_counts: bool,
+    ) -> std::io::Result<Vec<String>> {
         if self.dacl.is_null() {
             return Ok(vec!["everyone (no DACL)".to_string()]);
         }
@@ -275,7 +324,7 @@ impl Security {
             // SAFETY: `index` is below the ACE count; the ACE points into
             // the DACL, valid while `self` lives.
             unsafe { GetAce(self.dacl, index, &raw mut ace).io()? };
-            if let Some(other) = other_in(ace, user, rights)? {
+            if let Some(other) = other_in(ace, user, rights, inherit_only_counts)? {
                 if !others.contains(&other) {
                     others.push(other);
                 }
@@ -286,9 +335,17 @@ impl Security {
 }
 
 /// The someone else one ACE lets use the file, if any.
-fn other_in(ace: *mut c_void, user: &UserSid, rights: u32) -> std::io::Result<Option<String>> {
+fn other_in(
+    ace: *mut c_void,
+    user: &UserSid,
+    rights: u32,
+    inherit_only_counts: bool,
+) -> std::io::Result<Option<String>> {
     // SAFETY: every ACE starts with an ACE_HEADER.
     let header = unsafe { *ace.cast::<ACE_HEADER>() };
+    if !inherit_only_counts && header.AceFlags & INHERIT_ONLY_FLAG != 0 {
+        return Ok(None);
+    }
     if DENY_ACE_TYPES.contains(&header.AceType) {
         return Ok(None);
     }
@@ -318,7 +375,8 @@ impl Drop for Security {
 }
 
 /// The user, SYSTEM, Administrators, CREATOR OWNER and OWNER RIGHTS. The
-/// last two stand for the owner, which callers check is the user.
+/// last two stand for the owner, which callers check is the user or (with
+/// [`Security::owner_is_trusted`]) another trusted account.
 fn is_trusted(sid: PSID, user: &UserSid) -> bool {
     // SAFETY: both SIDs are valid for the duration of the calls.
     unsafe {

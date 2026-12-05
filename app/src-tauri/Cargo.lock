@@ -2582,7 +2582,6 @@ dependencies = [
 name = "nogoji-app"
 version = "0.3.0"
 dependencies = [
- "auto-launch",
  "flate2",
  "libc",
  "nogoji-core",
