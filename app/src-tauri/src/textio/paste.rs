@@ -5,11 +5,12 @@ use std::time::Instant;
 
 use tauri::AppHandle;
 
+use super::field::{check_field, check_log_line};
 use super::guard::RestoreGuard;
 use super::{millis, recheck_can_drive, Outcome, PasteAbort};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::{self, Target};
+use crate::platform::os::{self, FocusedField, Target};
 use crate::platform::Shortcut;
 
 const ABORT_FRONTMOST_CHANGED: Outcome = Outcome::PasteAborted(PasteAbort::FrontmostChanged);
@@ -38,13 +39,46 @@ fn ensure_frontmost(app: &AppHandle, target: &Target, stage: &'static str) -> Re
     }
 }
 
+/// Is the input field in focus still `field_at_copy`? Waits a little for
+/// focus to come back (see `textio::field`). Logs one line per paste with
+/// the result, the role names at the copy and now, and the wait; never
+/// text, values or titles.
+fn ensure_same_field(
+    target: &Target,
+    field_at_copy: Option<&FocusedField>,
+) -> Result<(), PasteAbort> {
+    let started = Instant::now();
+    let mut now_role = None;
+    let check = check_field(
+        field_at_copy,
+        |field| {
+            let look = os::same_field(target, field);
+            now_role = look.role;
+            look.matched
+        },
+        || started.elapsed(),
+        sleep,
+    );
+    log::line(&check_log_line(
+        check,
+        &os::loggable_role(field_at_copy.and_then(FocusedField::role)),
+        &os::loggable_role(now_role.as_deref()),
+        millis(started.elapsed()),
+    ));
+    check.abort().map_or(Ok(()), Err)
+}
+
 /// Pastes `output` into `target`. The guard is told every changeCount this
-/// produces, so dropping it afterwards restores the original clipboard.
+/// produces, so dropping it afterwards restores the original clipboard;
+/// unless the input field may be another one than at the copy
+/// (`field_at_copy`): then nothing is pasted and `output` stays on the
+/// clipboard for the user to paste by hand.
 pub fn paste(
     app: &AppHandle,
     config: &Config,
     target: &Target,
     output: &str,
+    field_at_copy: Option<&FocusedField>,
     guard: &mut RestoreGuard,
 ) -> Outcome {
     let step = Instant::now();
@@ -67,6 +101,23 @@ pub fn paste(
         }
     };
     guard.expect(written_count);
+    // An app switch is not a field change: it gives FrontmostChanged, which
+    // restores the clipboard, before and (for a switch during the wait)
+    // after the field check.
+    if let Err(outcome) = ensure_frontmost(app, target, "before field check") {
+        return outcome;
+    }
+    // With `output` already on the clipboard, so it can stay there. Before
+    // the last two checks, which must stay right next to Cmd+V.
+    if let Err(abort) = ensure_same_field(target, field_at_copy) {
+        if let Err(outcome) = ensure_frontmost(app, target, "after field check") {
+            return outcome;
+        }
+        if abort.keeps_clipboard() {
+            guard.keep_clipboard();
+        }
+        return Outcome::PasteAborted(abort);
+    }
     if let Err(outcome) = ensure_frontmost(app, target, "before Cmd+V") {
         return outcome;
     }

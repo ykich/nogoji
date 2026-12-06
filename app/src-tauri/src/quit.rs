@@ -27,18 +27,26 @@ pub struct FlowLimits {
     pub refocus: Duration,
     pub paste_delay: Duration,
     pub restore_delay: Duration,
-    /// The "paste aborted" notice, shown after a failed paste.
+    /// Reading the input field before Cmd+C, and the check that it is
+    /// still the same right before Cmd+V (`textio::field::FIELD_CHECK_LIMIT`
+    /// bounds each).
+    pub field_check: Duration,
+    /// The longest "paste aborted" notice, shown after a failed paste.
     pub notice: Duration,
 }
 
 /// How long a quit waits for a running flow: the longer of "capture, then
-/// close" and "refocus, paste, restore (and maybe the abort notice)", plus
+/// close" and "refocus, field check, paste, restore (and maybe the abort
+/// notice)", plus
 /// [`QUIT_WAIT_MARGIN`].
 pub fn wait_limit(limits: &FlowLimits) -> Duration {
-    let capture_then_close = limits.key_release + limits.copy_wait + limits.refocus;
+    // The field is also read once before Cmd+C; `field_check` bounds that.
+    let capture_then_close =
+        limits.key_release + limits.field_check + limits.copy_wait + limits.refocus;
     let paste = limits.refocus
         + limits.key_release
         + limits.paste_delay
+        + limits.field_check
         + limits.restore_delay
         + limits.notice;
     capture_then_close.max(paste) + QUIT_WAIT_MARGIN
@@ -203,8 +211,22 @@ mod tests {
             refocus: Duration::from_millis(1_000),
             paste_delay: Duration::from_millis(paste_ms),
             restore_delay: Duration::from_millis(restore_ms),
+            field_check: Duration::ZERO,
             notice: Duration::from_millis(2_500),
         }
+    }
+
+    #[test]
+    fn wait_limit_covers_the_field_check_before_cmd_v() {
+        let without = limits(100, 300, 0);
+        let with = FlowLimits {
+            field_check: Duration::from_millis(1_300),
+            ..without
+        };
+        assert_eq!(
+            wait_limit(&with),
+            wait_limit(&without) + Duration::from_millis(1_300)
+        );
     }
 
     #[test]

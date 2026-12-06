@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Manager};
 
-use super::{controller, request_cancel, NOTICE_DURATION, QUIT_THREAD_NAME};
+use super::{controller, request_cancel, LONG_NOTICE_DURATION, QUIT_THREAD_NAME};
 use crate::app_state::AppState;
 use crate::engine::Engine;
 use crate::log;
 use crate::onboarding;
 use crate::platform::os;
 use crate::quit::{self, ExitDecision, FlowLimits, QuitState};
-use crate::textio::{capture, millis};
+use crate::textio::{capture, field, millis};
 
 /// Called for every exit request with a code (menu 「終了」, Cmd+Q).
 /// Returns true when the exit must be prevented for now: a running flow is
@@ -88,7 +88,8 @@ fn flow_wait_limit(app: &AppHandle) -> Duration {
         refocus: os::REFOCUS_TIMEOUT,
         paste_delay: config.paste_delay,
         restore_delay: config.restore_delay,
-        notice: NOTICE_DURATION,
+        field_check: field::FIELD_CHECK_LIMIT,
+        notice: LONG_NOTICE_DURATION,
     })
 }
 

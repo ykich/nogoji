@@ -15,7 +15,7 @@
 //! | `NSWorkspace.frontmostApplication`, `NSRunningApplication` activation, `NSApplication.yieldActivation…` | main | `NSApplication` is main-thread-only; `NSRunningApplication` properties only update while the main run loop turns, which it now does freely because the flow no longer blocks it. |
 //! | `NSScreen`, `NSEvent.mouseLocation`, `NSWindow` frame (placing the window) | main | AppKit window and screen state. |
 //! | `CGEventSource` key/flag state, `CGEvent` create/post | background | Core Graphics (Quartz Event Services) is plain C with no main-thread requirement in its documentation; the objc2 bindings ask for no `MainThreadMarker`. |
-//! | `AXIsProcessTrusted`, `AXUIElement` (focused element) | background | Plain C, no main-thread requirement. |
+//! | `AXIsProcessTrusted`, `AXUIElement` (focused element, and the field kept from copy to paste) | background | Plain C, no main-thread requirement. |
 //! | every `sleep` and poll loop | background | Never block the main thread. |
 //!
 //! Main-thread calls go through [`main_thread::on_main`], which only this
@@ -42,7 +42,7 @@ pub use apps::{
     can_drive, frontmost, input_permitted, return_focus, Target, TargetRefusal, REFOCUS_TIMEOUT,
 };
 pub use clipboard::ClipboardCallError;
-pub use focus::{focused_element, loggable_role};
+pub use focus::{focused_element, focused_field, loggable_role, same_field, FocusedField};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use main_thread::MainThreadError as CallError;
 pub use pasteboard::{PasteboardError as ClipboardWriteError, Snapshot as ClipboardSnapshot};

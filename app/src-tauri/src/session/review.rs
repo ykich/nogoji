@@ -61,8 +61,14 @@ pub(super) fn review(
         change_count,
         guard,
         selected_all,
+        field_at_copy,
     } = captured;
-    controller(app).lock().selected_all = selected_all;
+    {
+        let state = controller(app);
+        let mut inner = state.lock();
+        inner.selected_all = selected_all;
+        inner.field_at_copy = field_at_copy;
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     if !submit(app, &text, &cancel, sender) {
         return problem(app, &target, guard, receiver, MESSAGE_STOPPED);
@@ -278,9 +284,11 @@ fn unchanged(
 
 /// Enter: paste, and if the paste was dropped (or the OS refused the
 /// target right before Cmd+V), say why. `guard` is dropped inside `apply`,
-/// so the clipboard is back before the notice is shown. After a refusal, a
-/// whole-field selection may stay selected on purpose: no key (→) is sent
-/// to a target that may not be driven.
+/// so the clipboard is settled before the notice is shown: back to the
+/// user's, or holding the fixed text when the input field may be another
+/// one. A whole-field selection may stay selected on purpose after a
+/// refusal (no key (→) is sent to a target that may not be driven) and
+/// when the field may be another one (the → would land there).
 pub(super) fn apply_and_report(
     app: &AppHandle,
     config: &Config,
@@ -292,7 +300,9 @@ pub(super) fn apply_and_report(
     let outcome = apply(app, config, target, output, count_after_copy, guard);
     match outcome {
         Outcome::PasteAborted(abort) => {
-            undo_select_all(app, target);
+            if abort.may_deselect() {
+                undo_select_all(app, target);
+            }
             show_notice(app, abort);
         }
         Outcome::TargetRefused(refusal) => {

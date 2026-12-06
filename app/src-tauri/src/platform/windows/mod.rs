@@ -16,7 +16,9 @@
 //! - keys (`keys`, `SendInput`), the clipboard (`clipboard`, `clipdata`,
 //!   `clipsnap`, `clipformat`, and `linecopy` for an editor's line copy),
 //!   the focused element (`focus`, UI Automation, with a caret check for
-//!   editors that draw their own text; `winfocus`).
+//!   editors that draw their own text; `winfocus`). `field`, the input
+//!   field kept from the copy to the paste, is still a stub that reads
+//!   none, so every paste goes ahead as before that check.
 //! - `place_window` (`window`): next to the caret when the program in
 //!   front shows one, else centred on the display under the mouse.
 //! - `shell`: Explorer through the Shell, in-process (refused when nogoji
@@ -51,6 +53,7 @@ mod clipformat;
 mod clipsnap;
 mod com;
 mod drive;
+mod field;
 mod focus;
 pub mod fs;
 pub mod hotkey;
@@ -66,6 +69,7 @@ pub use clipboard::ClipboardCallError;
 pub use clipdata::ClipboardWriteError;
 pub use clipsnap::ClipboardSnapshot;
 pub use drive::{can_drive, TargetRefusal};
+pub use field::{focused_field, same_field, FocusedField};
 pub use focus::{focused_element, loggable_role};
 pub use keys::{send, wait_keys_released, KEY_RELEASE_TIMEOUT};
 pub use window::place_window;

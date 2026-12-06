@@ -16,6 +16,7 @@
 
 pub mod capture;
 pub mod clipboard;
+pub mod field;
 pub mod guard;
 pub mod paste;
 pub mod whole_field;
@@ -83,11 +84,15 @@ pub enum PasteAbort {
     MainThread,
     /// Another app held the clipboard (never on macOS).
     ClipboardBusy,
+    /// Another input field is in focus than at the copy (see `field`).
+    FieldChanged,
+    /// The input field in focus cannot be read now (see `field`).
+    FieldUnknown,
 }
 
 impl PasteAbort {
     #[cfg(test)]
-    pub const ALL: [PasteAbort; 8] = [
+    pub const ALL: [PasteAbort; 10] = [
         Self::FocusNotReturned,
         Self::KeysHeld,
         Self::ClipboardChanged,
@@ -96,6 +101,8 @@ impl PasteAbort {
         Self::KeyPostFailed,
         Self::MainThread,
         Self::ClipboardBusy,
+        Self::FieldChanged,
+        Self::FieldUnknown,
     ];
 
     pub fn message(self) -> &'static str {
@@ -114,7 +121,27 @@ impl PasteAbort {
             Self::ClipboardBusy => {
                 "ほかのアプリがクリップボードを使っていたため、貼り付けを中止しました。"
             }
+            Self::FieldChanged => {
+                "入力欄が切り替わっていたため、貼り付けを中止しました。修正後の文章はクリップボードにあります。"
+            }
+            Self::FieldUnknown => {
+                "入力欄を確かめられなかったため、貼り付けを中止しました。修正後の文章はクリップボードにあります。"
+            }
         }
+    }
+
+    /// The fixed text stays on the clipboard instead of the user's old
+    /// content: the paste stopped only because the field may be another
+    /// one, so the user can paste it where it belongs.
+    pub fn keeps_clipboard(self) -> bool {
+        matches!(self, Self::FieldChanged | Self::FieldUnknown)
+    }
+
+    /// Whether a whole-field selection nogoji made may be undone (→) after
+    /// this abort. Not when the field in focus may be another one: the key
+    /// would land there.
+    pub fn may_deselect(self) -> bool {
+        !matches!(self, Self::FieldChanged | Self::FieldUnknown)
     }
 
     /// Why a paste stops when a clipboard call did not complete: another
@@ -149,6 +176,28 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), messages.len());
+    }
+
+    #[test]
+    fn a_field_abort_says_the_fixed_text_is_on_the_clipboard() {
+        for abort in [PasteAbort::FieldChanged, PasteAbort::FieldUnknown] {
+            assert!(PasteAbort::ALL.contains(&abort), "{abort:?}");
+            let message = abort.message();
+            assert!(
+                message.ends_with("修正後の文章はクリップボードにあります。"),
+                "{message}"
+            );
+            assert!(!message.contains('\n'), "{message}");
+        }
+    }
+
+    #[test]
+    fn only_a_field_abort_keeps_the_fixed_text_and_sends_no_key() {
+        for abort in PasteAbort::ALL {
+            let field = matches!(abort, PasteAbort::FieldChanged | PasteAbort::FieldUnknown);
+            assert_eq!(abort.keeps_clipboard(), field, "{abort:?}");
+            assert_eq!(abort.may_deselect(), !field, "{abort:?}");
+        }
     }
 
     #[test]

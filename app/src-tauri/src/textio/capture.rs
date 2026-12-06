@@ -10,7 +10,9 @@ use super::guard::RestoreGuard;
 use super::{millis, recheck_can_drive, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
-use crate::platform::os::{self, CallError, ClipboardCallError, ClipboardSnapshot, Target};
+use crate::platform::os::{
+    self, CallError, ClipboardCallError, ClipboardSnapshot, FocusedField, Target,
+};
 use crate::platform::{ChangeCount, Shortcut, TextRead};
 use crate::transform::char_count;
 
@@ -43,6 +45,9 @@ pub struct Captured {
     pub guard: RestoreGuard,
     /// nogoji selected the whole field (Cmd+A); undo it if nothing is pasted.
     pub selected_all: bool,
+    /// The input field in focus at the copy, checked again before Cmd+V
+    /// (see `textio::field`). `None` when it could not be read.
+    pub field_at_copy: Option<FocusedField>,
 }
 
 struct Copied {
@@ -108,6 +113,9 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
             return Err(Outcome::Aborted("keys not released before copy"));
         }
     }
+    // Before the snapshot: the lookup may wait for a slow app, and the
+    // snapshot and Cmd+C should follow the frontmost check closely.
+    let field_at_copy = read_field_at_copy(&target);
     // Snapshot as late as possible (right before Cmd+C), so anything written
     // while we waited for the keys is part of the snapshot, not mistaken for
     // the selection.
@@ -133,7 +141,24 @@ pub fn capture(app: &AppHandle, config: &Config) -> Result<Captured, Outcome> {
         change_count,
         guard,
         selected_all,
+        field_at_copy,
     })
+}
+
+/// The input field in focus before Cmd+C. Logs whether it was read and its
+/// role name, never its value or title.
+fn read_field_at_copy(target: &Target) -> Option<FocusedField> {
+    let step = Instant::now();
+    let field = os::focused_field(target);
+    let state = match &field {
+        Some(field) => format!("readable role={}", os::loggable_role(field.role())),
+        None => "unreadable".to_owned(),
+    };
+    log::line(&format!(
+        "field_at_copy={state} ms={}",
+        millis(step.elapsed())
+    ));
+    field
 }
 
 /// Takes the snapshot and checks that it can be put back whole. Nothing has

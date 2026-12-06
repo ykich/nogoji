@@ -3,6 +3,10 @@
 //! OS-neutral [`ElementRole`] that `crate::select_all` decides on. A
 //! Windows version would do the same with UI Automation. Plain C calls, so any thread will do;
 //! a short messaging timeout keeps a hung app from blocking the flow.
+//!
+//! The focused element itself is also kept from the copy to the paste
+//! ([`FocusedField`]), to tell whether the same input field is in focus
+//! again; two of them are compared with `CFEqual`, nothing is read.
 
 use std::ptr::NonNull;
 
@@ -10,6 +14,7 @@ use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFString, CFType};
 
 use super::apps::Target;
+use crate::platform::{FieldLook, FieldMatch};
 use crate::select_all::{ElementRole, FocusInfo};
 
 const ATTRIBUTE_FOCUSED: &str = "AXFocusedUIElement";
@@ -51,16 +56,7 @@ const MESSAGING_TIMEOUT_SECONDS: f32 = 0.5;
 /// cannot be told (no focused element, no permission, a timeout, or an app
 /// that does not expose its accessibility tree).
 pub fn focused_element(target: &Target) -> FocusInfo {
-    // SAFETY: `pid` is a plain process id; the element is a CF object owned
-    // by `CFRetained` and released on drop.
-    let app = unsafe { AXUIElement::new_application(target.pid) };
-    set_timeout(&app);
-    let focused = copy_attribute(&app, ATTRIBUTE_FOCUSED)
-        .and_then(|value| value.downcast::<AXUIElement>().ok());
-    if let Some(focused) = &focused {
-        // The timeout is per element: the focused one needs its own.
-        set_timeout(focused);
-    }
+    let focused = focused_ax_element(target);
     let role = focused
         .as_ref()
         .and_then(|focused| copy_string(focused, ATTRIBUTE_ROLE));
@@ -73,6 +69,81 @@ pub fn focused_element(target: &Target) -> FocusInfo {
             .map(|role| element_role(role, subrole.as_deref())),
         platform_role: role,
         secure_input: secure_input_enabled(),
+    }
+}
+
+/// The focused element of `target` (its AXFocusedUIElement), with the
+/// short messaging timeout set on it. `None` when it cannot be told (see
+/// [`focused_element`]).
+fn focused_ax_element(target: &Target) -> Option<CFRetained<AXUIElement>> {
+    // SAFETY: `pid` is a plain process id; the element is a CF object owned
+    // by `CFRetained` and released on drop.
+    let app = unsafe { AXUIElement::new_application(target.pid) };
+    set_timeout(&app);
+    let focused = copy_attribute(&app, ATTRIBUTE_FOCUSED)
+        .and_then(|value| value.downcast::<AXUIElement>().ok())?;
+    // The timeout is per element: the focused one needs its own.
+    set_timeout(&focused);
+    Some(focused)
+}
+
+/// The input field in focus at the copy, compared at the paste (see
+/// `crate::textio::field`). Holds the element only as an identity, plus its
+/// AXRole read at the copy for the log; its text, title and value are never
+/// read.
+pub struct FocusedField {
+    element: CFRetained<AXUIElement>,
+    role: Option<String>,
+}
+
+impl FocusedField {
+    /// The AXRole at the copy, for the log through [`loggable_role`].
+    pub fn role(&self) -> Option<&str> {
+        self.role.as_deref()
+    }
+}
+
+// SAFETY: an AXUIElement is a CF token (a pid and an element id), not tied
+// to a thread: CFRetain / CFRelease are thread-safe, and the AX calls are
+// plain C that any thread may make (see the header and the threading table
+// in `platform/macos/mod.rs`). Its only change, the messaging timeout, is
+// set in `focused_ax_element` before it is wrapped here; afterwards the only
+// use is `CFEqual`, which reads the token without changing it (the role is
+// read once, before wrapping, and kept as a `String`). Apple does
+// not document AXUIElement as thread-safe: this rests on the same practice
+// as the rest of this file (AX from the flow thread). It is kept in the
+// session's shared state, so it crosses from the flow thread into a mutex.
+unsafe impl Send for FocusedField {}
+// SAFETY: see `Send` above; a shared `&FocusedField` only allows `CFEqual`.
+unsafe impl Sync for FocusedField {}
+
+/// The focused element of `target` as a [`FocusedField`], or `None` when it
+/// cannot be read.
+pub fn focused_field(target: &Target) -> Option<FocusedField> {
+    focused_ax_element(target).map(|element| FocusedField {
+        role: copy_string(&element, ATTRIBUTE_ROLE),
+        element,
+    })
+}
+
+/// Whether `target`'s focused element is `at_copy` again (`CFEqual`: same
+/// process and same element), with its AXRole for the log. An element of
+/// another process is never equal.
+pub fn same_field(target: &Target, at_copy: &FocusedField) -> FieldLook {
+    let Some(now) = focused_ax_element(target) else {
+        return FieldLook {
+            matched: FieldMatch::Unreadable,
+            role: None,
+        };
+    };
+    let matched = if *now == *at_copy.element {
+        FieldMatch::Same
+    } else {
+        FieldMatch::Different
+    };
+    FieldLook {
+        matched,
+        role: copy_string(&now, ATTRIBUTE_ROLE),
     }
 }
 

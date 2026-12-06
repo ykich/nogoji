@@ -23,10 +23,11 @@ mod windows;
 macro_rules! seam_names {
     ($os:ident) => {
         pub use super::$os::{
-            autostart, can_drive, clipboard, focused_element, frontmost, fs, hotkey,
-            input_permitted, loggable_role, place_window, return_focus, send, shell,
+            autostart, can_drive, clipboard, focused_element, focused_field, frontmost, fs, hotkey,
+            input_permitted, loggable_role, place_window, return_focus, same_field, send, shell,
             wait_keys_released, CallError, ClipboardCallError, ClipboardSnapshot,
-            ClipboardWriteError, Target, TargetRefusal, KEY_RELEASE_TIMEOUT, REFOCUS_TIMEOUT,
+            ClipboardWriteError, FocusedField, Target, TargetRefusal, KEY_RELEASE_TIMEOUT,
+            REFOCUS_TIMEOUT,
         };
     };
 }
@@ -126,6 +127,29 @@ pub enum Shortcut {
     Collapse,
 }
 
+/// Whether the input field in focus right before Cmd+V is the one that was
+/// in focus at the copy (see `os::same_field`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldMatch {
+    // Windows reads no field yet (a stub until the UI Automation
+    // RuntimeId replaces it), so only macOS builds these two.
+    #[cfg_attr(windows, allow(dead_code))]
+    Same,
+    #[cfg_attr(windows, allow(dead_code))]
+    Different,
+    /// The focused element could not be read (none, no permission, a
+    /// timeout, or an app without an accessibility tree).
+    Unreadable,
+}
+
+/// One look at the input field in focus before Cmd+V (see `os::same_field`).
+pub struct FieldLook {
+    pub matched: FieldMatch,
+    /// The platform role of the element in focus now (macOS: its AXRole),
+    /// for the log only through `os::loggable_role`; `None` when unread.
+    pub role: Option<String>,
+}
+
 /// The clipboard's change counter: it moves on every write by anyone.
 /// macOS: `NSPasteboard.changeCount`.
 pub type ChangeCount = isize;
@@ -192,6 +216,10 @@ const _: () = {
     plain_data::<os::ClipboardWriteError>();
     plain_data::<os::ClipboardCallError>();
     plain_data::<os::CallError>();
+    // Kept in the session's shared state from the copy to the paste.
+    plain_data::<os::FocusedField>();
+    plain_data::<FieldMatch>();
+    plain_data::<FieldLook>();
     plain_data::<crate::select_all::FocusInfo>();
     plain_data::<Refocused>();
     plain_data::<TextRead>();

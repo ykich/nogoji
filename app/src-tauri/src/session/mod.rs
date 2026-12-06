@@ -49,6 +49,9 @@ const SESSION_THREAD_NAME: &str = "nogoji-session";
 const QUIT_THREAD_NAME: &str = "nogoji-quit";
 /// How long the "paste aborted" notice stays up.
 const NOTICE_DURATION: Duration = Duration::from_millis(2_500);
+/// How long a notice that also says where the fixed text is stays up: it is
+/// read before the user pastes it by hand. The longest notice.
+const LONG_NOTICE_DURATION: Duration = Duration::from_millis(4_000);
 const MESSAGE_NOT_RECORDABLE: &str =
     "今は置き換えられません（結果を表示しているときだけ置き換えられます）。";
 
@@ -125,6 +128,9 @@ struct Inner {
     record_lengths: Option<(usize, usize)>,
     /// nogoji selected the whole field for this flow (select-all option).
     selected_all: bool,
+    /// The input field in focus at the copy, checked again before Cmd+V;
+    /// `None` when it could not be read (then the paste goes ahead as before).
+    field_at_copy: Option<os::FocusedField>,
 }
 
 impl Default for Controller {
@@ -137,6 +143,7 @@ impl Default for Controller {
                 quit: QuitState::Running,
                 record_lengths: None,
                 selected_all: false,
+                field_at_copy: None,
             }),
             session_ended: Condvar::new(),
         }
@@ -284,6 +291,7 @@ fn end_session(app: &AppHandle) {
         inner.sender = None;
         inner.record_lengths = None;
         inner.selected_all = false;
+        inner.field_at_copy = None;
     }
     state.dispatch(Event::SessionEnded);
     state.session_ended.notify_all();
@@ -410,12 +418,27 @@ fn leave_window(app: &AppHandle, target: &Target) -> bool {
 /// Tells the user why Enter did not paste: a line in the window, which
 /// closes by itself. Shown without taking focus from the app in front.
 fn show_notice(app: &AppHandle, abort: PasteAbort) {
-    show_message(app, abort.message());
+    show_message_for(app, abort.message(), notice_duration(abort));
+}
+
+/// How long the notice for `abort` stays up: longer when it also says that
+/// the fixed text is on the clipboard.
+fn notice_duration(abort: PasteAbort) -> Duration {
+    if abort.keeps_clipboard() {
+        LONG_NOTICE_DURATION
+    } else {
+        NOTICE_DURATION
+    }
 }
 
 /// A short line in the window that closes by itself, shown without taking
 /// focus from the app in front. Never text content.
 fn show_message(app: &AppHandle, message: &str) {
+    show_message_for(app, message, NOTICE_DURATION);
+}
+
+/// [`show_message`], up for `duration`.
+fn show_message_for(app: &AppHandle, message: &str, duration: Duration) {
     set_view(
         app,
         View::Notice {
@@ -423,7 +446,7 @@ fn show_message(app: &AppHandle, message: &str) {
         },
     );
     ui_windows::show_notice(app);
-    sleep(NOTICE_DURATION);
+    sleep(duration);
     ui_windows::hide_notice(app);
     set_view(app, View::Idle);
 }
@@ -449,7 +472,8 @@ fn undo_select_all(app: &AppHandle, target: &Target) {
 }
 
 /// Enter: back to the original app, paste, and (when `guard` drops at the
-/// end) restore the clipboard.
+/// end) restore the clipboard, unless the paste stopped because the input
+/// field may be another one (then the fixed text stays on the clipboard).
 fn apply(
     app: &AppHandle,
     config: &Config,
@@ -478,5 +502,36 @@ fn apply(
     }
     // Frontmost app != focused input field; give the field time to refocus.
     sleep(config.paste_delay);
-    paste::paste(app, config, target, output, &mut guard)
+    let field_at_copy = controller(app).lock().field_at_copy.take();
+    paste::paste(
+        app,
+        config,
+        target,
+        output,
+        field_at_copy.as_ref(),
+        &mut guard,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notice_that_says_where_the_text_is_stays_up_longer() {
+        for abort in PasteAbort::ALL {
+            let expected = if abort.keeps_clipboard() {
+                LONG_NOTICE_DURATION
+            } else {
+                NOTICE_DURATION
+            };
+            assert_eq!(notice_duration(abort), expected, "{abort:?}");
+        }
+        assert_eq!(
+            notice_duration(PasteAbort::FieldChanged),
+            Duration::from_millis(4_000)
+        );
+        // The quit waits for the longest notice.
+        assert!(LONG_NOTICE_DURATION >= NOTICE_DURATION);
+    }
 }
