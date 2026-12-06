@@ -211,11 +211,13 @@ impl Refresh {
 /// it points at this executable (e.g. after nogoji.app was replaced).
 /// Nothing is shown to the user. When the item is there for this
 /// executable, on or off (on Windows: stopped in Task Manager, which can
-/// start it again), and the folder check alone finds it unsafe to keep
-/// (on Windows: others, or a sync service, may change what it starts), it
-/// is removed, whatever the location check said. Any other problem can be
-/// passing (a drive not yet mounted), or only refuses turning it on, so
-/// the item is kept.
+/// start it again), and the folder check alone finds it unsafe to keep, it
+/// is removed, whatever the location check said. On Windows that is a
+/// folder others, or a sync service, may change, and a folder outside the
+/// installer's default ones that could not be checked to the end (see
+/// `autostart::unsafe_location`). Any other problem can be passing (in a
+/// default folder, a permission not readable yet), or only refuses
+/// turning it on, so the item is kept.
 pub fn refresh_at_startup(items: &impl LoginItems, launch: &Launch) -> Refresh {
     refresh_with(
         items,
@@ -257,6 +259,14 @@ fn refresh_on(
             Err(_) => Refresh::Failed(FailedStep::Rewrite),
         };
     };
+    // As another account (or with nobody to compare with), this HKCU is
+    // not the signed-in user's: its item is not looked at. The Windows
+    // backend's is_enabled checks the account first, so this is reached
+    // only if the account changes between the two checks; it keeps the
+    // item instead of failing in points_here.
+    if account_problem(problem) {
+        return Refresh::Kept(problem);
+    }
     // An item for another copy (say, a safe install) is not this copy's
     // to remove.
     match items.points_here() {
@@ -274,6 +284,23 @@ fn refresh_on(
     match found {
         Some(unsafe_problem) => remove(items, Refresh::Removed(unsafe_problem)),
         None => Refresh::Kept(problem),
+    }
+}
+
+/// A location problem about who nogoji runs as, not where it is (on
+/// Windows; macOS has none).
+fn account_problem(problem: LocationProblem) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(
+            problem,
+            LocationProblem::OtherAccount | LocationProblem::UserUnknown
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = problem;
+        false
     }
 }
 

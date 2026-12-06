@@ -75,11 +75,13 @@ impl LoginItems for Fake {
 
 const UNSAFE: [LocationProblem; 2] = [LocationProblem::SharedFolder, LocationProblem::SyncedFolder];
 
-/// The problems the location check may give that say nothing about
+/// Problems with who nogoji runs as: its HKCU is not the signed-in
+/// user's, so the item there is not looked at.
+const ACCOUNT: [LocationProblem; 2] = [LocationProblem::OtherAccount, LocationProblem::UserUnknown];
+
+/// The other problems the location check may give that say nothing about
 /// whether others may change the folder.
-const OTHERS: [LocationProblem; 9] = [
-    LocationProblem::OtherAccount,
-    LocationProblem::UserUnknown,
+const OTHERS: [LocationProblem; 7] = [
     LocationProblem::NotLocal,
     LocationProblem::NotInstalled,
     LocationProblem::NotDefaultFolder,
@@ -166,6 +168,49 @@ fn an_unsafe_folder_is_removed_whatever_the_location_check_said() {
         refresh,
         Refresh::RemovedWhileOff(LocationProblem::SyncedFolder)
     );
+}
+
+/// Outside the default folders, a folder that could not be checked to the
+/// end is removed as not a default one (`autostart::unsafe_location`
+/// decides; the refresh carries its answer through).
+#[test]
+fn an_unchecked_item_outside_the_default_folders_is_removed() {
+    let on = Fake::on();
+    let refresh = refresh_with(
+        &on,
+        false,
+        || Err(LocationProblem::NotDefaultFolder),
+        || Some(LocationProblem::NotDefaultFolder),
+    );
+    assert_eq!(refresh, Refresh::Removed(LocationProblem::NotDefaultFolder));
+    let stopped = Fake::stopped();
+    let refresh = refresh_with(
+        &stopped,
+        false,
+        || panic!("not asked when off"),
+        || Some(LocationProblem::NotDefaultFolder),
+    );
+    assert_eq!(
+        refresh,
+        Refresh::RemovedWhileOff(LocationProblem::NotDefaultFolder)
+    );
+    assert!(!stopped.here.get());
+}
+
+/// As another account, `points_here` would fail its own account check:
+/// it is not asked, and the item is kept, as before the folder check was
+/// split off.
+#[test]
+fn an_item_seen_as_another_account_is_kept_without_reading_it() {
+    for problem in ACCOUNT {
+        let items = Fake {
+            points_fails: true,
+            ..Fake::on()
+        };
+        let refresh = refresh_with(&items, false, || Err(problem), || panic!("not asked"));
+        assert_eq!(refresh, Refresh::Kept(problem));
+        assert_eq!(*items.calls.borrow(), ["is_enabled"], "{problem:?}");
+    }
 }
 
 #[test]

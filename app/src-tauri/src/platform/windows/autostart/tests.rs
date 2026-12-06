@@ -163,26 +163,76 @@ fn each_finding_on_the_folder_has_its_own_problem() {
     }
 }
 
+/// What the folder check alone makes of an item already there: in a
+/// default folder and outside one.
 #[test]
-fn only_a_folder_others_or_a_sync_service_may_change_is_unsafe_to_keep() {
-    // Wherever it is: a folder that is not a default one too.
-    let exe = Path::new(r"\\?\D:\Apps\nogoji\nogoji.exe");
-    for (kept, expected) in [
-        (Kept::No, Some(LocationProblem::SharedFolder)),
-        (Kept::Synced, Some(LocationProblem::SyncedFolder)),
-        (Kept::TooMany, None),
-        (Kept::Unknown, None),
-        (Kept::Yes, None),
+fn which_folders_make_an_item_unsafe_to_keep() {
+    let default = r"\\?\C:\Program Files\nogoji\nogoji.exe";
+    let picked = &format!(r"{CHOSEN}\nogoji.exe");
+    for (exe, kept, expected) in [
+        // Others or a sync service may change it: wherever it is.
+        (default, Kept::No, Some(LocationProblem::SharedFolder)),
+        (picked, Kept::No, Some(LocationProblem::SharedFolder)),
+        (default, Kept::Synced, Some(LocationProblem::SyncedFolder)),
+        (picked, Kept::Synced, Some(LocationProblem::SyncedFolder)),
+        // Not checked to the end: kept in a default folder, where the
+        // reason may pass; removed outside one.
+        (default, Kept::TooMany, None),
+        (default, Kept::Unknown, None),
+        (
+            picked,
+            Kept::TooMany,
+            Some(LocationProblem::NotDefaultFolder),
+        ),
+        (
+            picked,
+            Kept::Unknown,
+            Some(LocationProblem::NotDefaultFolder),
+        ),
+        // Safe: kept wherever it is.
+        (default, Kept::Yes, None),
+        (picked, Kept::Yes, None),
     ] {
+        let exe = Path::new(exe);
         let asked = std::cell::RefCell::new(Vec::new());
-        let found = unsafe_location_in(exe, |folder: &Path| {
+        let found = unsafe_location_in(exe, Some(&folders()), |folder: &Path| {
             asked.borrow_mut().push(folder.to_path_buf());
             kept
         });
-        assert_eq!(found, expected, "{kept:?}");
+        assert_eq!(found, expected, "{} {kept:?}", exe.display());
         // The folder nogoji.exe is in, and nothing else.
-        assert_eq!(*asked.borrow(), [PathBuf::from(r"\\?\D:\Apps\nogoji")]);
+        assert_eq!(
+            *asked.borrow(),
+            [exe.parent().expect("a folder").to_path_buf()]
+        );
     }
+}
+
+/// When the default folders could not all be named, an item that could
+/// not be checked is kept wherever it is: removing it is not undone.
+#[test]
+fn an_unchecked_item_is_kept_when_the_default_folders_are_not_known() {
+    let picked = PathBuf::from(format!(r"{CHOSEN}\nogoji.exe"));
+    for kept in [Kept::TooMany, Kept::Unknown] {
+        assert_eq!(unsafe_location_in(&picked, None, |_: &Path| kept), None);
+    }
+    // What others may change is still unsafe.
+    assert_eq!(
+        unsafe_location_in(&picked, None, |_: &Path| Kept::No),
+        Some(LocationProblem::SharedFolder)
+    );
+}
+
+#[test]
+fn the_default_folders_are_all_named_on_this_pc() {
+    let folders = known_install_folders().expect("every default folder named");
+    assert!(
+        folders
+            .iter()
+            .any(|folder| folder.depth == PROGRAM_FOLDER_DEPTH
+                && folder.path.ends_with("Program Files")),
+        "{folders:?}"
+    );
 }
 
 /// The real folder check, on a folder that is not a default one: an exe

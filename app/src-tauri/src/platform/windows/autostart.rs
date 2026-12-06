@@ -16,14 +16,17 @@
 //! other reparse point but a compressed or deduplicated file, and none
 //! may be kept in sync by a cloud service: another user could
 //! otherwise swap what runs at sign-in (`kept`). The folder may hold at
-//! most 1000 entries, so all of them can be checked; nogoji.exe and its
-//! DLLs are checked first, and always.
+//! most 1000 entries, so all of them can be checked; nogoji.exe and what
+//! Windows reads to start it (DLLs, a manifest) are checked first, and
+//! always.
 //!
 //! An item already registered is removed at startup when that check of
 //! the folder alone ([`unsafe_location`]) finds others may change it,
 //! whatever the rest of the location check says: a folder that is not a
 //! default one is refused for turning the item on, but says nothing about
-//! whether an item already there is safe.
+//! whether an item already there is safe. Outside the default folders an
+//! item is also removed when that check cannot finish (a permission it
+//! cannot read, too many entries): it could not be turned on there now.
 //!
 //! The path checked and the path written are the same canonical one, and
 //! it must be the path Windows started nogoji with (no `subst` drive,
@@ -48,6 +51,7 @@ pub use self::account::account_check;
 use self::kept::{install_kept, Kept};
 pub use super::runkey::SignInItem;
 use super::{same_ignoring_case, win32_path};
+use crate::log;
 
 mod account;
 mod kept;
@@ -180,19 +184,42 @@ pub fn location_check(exe: &Path, _home: &Path) -> Result<(), LocationProblem> {
 
 /// At startup, for an item already registered for `exe` (the canonical
 /// path of the running executable): the problem that makes it unsafe to
-/// keep, found by the folder check alone, so no other problem (a folder
-/// that is not a default one, a renamed exe) hides it. Others may change
-/// the folder ([`LocationProblem::SharedFolder`]) or a sync service writes
-/// into it ([`LocationProblem::SyncedFolder`]); `None` for anything else,
-/// a check that could not be read included.
+/// keep, found by the folder check alone, so no other problem (a renamed
+/// exe, say) hides it.
+/// - Others may change the folder ([`LocationProblem::SharedFolder`]) or
+///   a sync service writes into it ([`LocationProblem::SyncedFolder`]).
+/// - Outside the default folders, a folder that could not be checked to
+///   the end (unreadable, too many entries) is
+///   [`LocationProblem::NotDefaultFolder`]: such an item could not be
+///   turned on now, and a sync client nogoji cannot detect may be behind
+///   it. In a default folder that is `None`: the item is kept, as the
+///   reason may pass. So is it when the default folders could not all be
+///   named ([`known_install_folders`]): removing is not undone, so a
+///   passing failure there must not read as "not a default folder".
+/// - `None` for a folder found safe, wherever it is.
 pub fn unsafe_location(exe: &Path) -> Option<LocationProblem> {
-    unsafe_location_in(exe, install_kept)
+    let folders = known_install_folders();
+    if folders.is_none() {
+        log::line("sign-in item: the default folders could not all be named");
+    }
+    unsafe_location_in(exe, folders.as_deref(), install_kept)
 }
 
-fn unsafe_location_in(exe: &Path, install_kept: impl Fn(&Path) -> Kept) -> Option<LocationProblem> {
+/// [`unsafe_location`] with the default folders (`None`: not known) and
+/// the folder check given.
+fn unsafe_location_in(
+    exe: &Path,
+    folders: Option<&[InstallFolder]>,
+    install_kept: impl Fn(&Path) -> Kept,
+) -> Option<LocationProblem> {
+    let outside_default =
+        || folders.is_some_and(|folders| !folders.iter().any(|known| known.holds(exe)));
     match install_kept(exe.parent()?) {
         Kept::No => Some(LocationProblem::SharedFolder),
         Kept::Synced => Some(LocationProblem::SyncedFolder),
+        Kept::TooMany | Kept::Unknown if outside_default() => {
+            Some(LocationProblem::NotDefaultFolder)
+        }
         Kept::TooMany | Kept::Unknown | Kept::Yes => None,
     }
 }
@@ -289,6 +316,34 @@ fn install_folders() -> Vec<InstallFolder> {
             })
         })
         .collect()
+}
+
+/// [`install_folders`], but `None` unless each one was found or is known
+/// to be missing: Windows named every folder, and each either resolved or
+/// does not exist (`%LOCALAPPDATA%\nogoji` with no per-user install, say).
+/// For removing an item, where a folder dropped by a passing failure
+/// would be read as "not a default folder".
+fn known_install_folders() -> Option<Vec<InstallFolder>> {
+    let mut named = Vec::new();
+    for id in &PROGRAM_FOLDERS {
+        named.push((known_folder(id)?, PROGRAM_FOLDER_DEPTH));
+    }
+    let local = known_folder(&FOLDERID_LocalAppData)?;
+    named.push((local.join(NSIS_PER_USER_FOLDER), NSIS_PER_USER_DEPTH));
+    let mut folders = Vec::new();
+    for (path, depth) in named {
+        match path.canonicalize() {
+            Ok(canonical) if same_path(&path, &canonical) => folders.push(InstallFolder {
+                path: canonical,
+                depth,
+            }),
+            // Reached through another name: never a default folder.
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(folders)
 }
 
 fn known_folder(id: &GUID) -> Option<PathBuf> {
