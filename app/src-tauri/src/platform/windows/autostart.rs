@@ -2,26 +2,28 @@
 //! in `crate::login_item`), and the command the item runs. The registry
 //! values themselves are in `runkey`.
 //!
-//! The item is registered only for nogoji.exe on a fixed local drive, not
-//! in Downloads, Temp, a USB stick or a network share, and only in a
-//! folder that is either
-//! - its own folder right inside one of the program folders Windows names
-//!   (`SHGetKnownFolderPath`), or the folder Tauri's per-user installer
-//!   uses by default; or
-//! - one with an `uninstall.exe` beside nogoji.exe, as the installer leaves
-//!   in a folder the user chose on its folder page. That file proves no
-//!   installer (the same user can put one there); it only says the folder
-//!   was meant as an install folder. What makes any folder safe is the
-//!   rule below.
+//! The item is registered only for nogoji.exe on a fixed local drive, in
+//! a folder the installer uses by default: its own folder right inside
+//! one of the program folders Windows names (`SHGetKnownFolderPath`), or
+//! the folder Tauri's per-user installer uses. Not in Downloads, Temp, a
+//! USB stick, a network share or a folder the user picked on the
+//! installer's folder page.
 //!
-//! In every case nobody but the user, SYSTEM, Administrators and
+//! There, too, nobody but the user, SYSTEM, Administrators and
 //! TrustedInstaller may change the folder or anything right in it
 //! (nogoji.exe, a DLL beside it), or move the folder away through a folder
 //! above it, none of them may be a link, an app execution alias or any
 //! other reparse point but a compressed or deduplicated file, and none
 //! may be kept in sync by a cloud service: another user could
 //! otherwise swap what runs at sign-in (`kept`). The folder may hold at
-//! most 1000 entries, so all of them can be checked.
+//! most 1000 entries, so all of them can be checked; nogoji.exe and its
+//! DLLs are checked first, and always.
+//!
+//! An item already registered is removed at startup when that check of
+//! the folder alone ([`unsafe_location`]) finds others may change it,
+//! whatever the rest of the location check says: a folder that is not a
+//! default one is refused for turning the item on, but says nothing about
+//! whether an item already there is safe.
 //!
 //! The path checked and the path written are the same canonical one, and
 //! it must be the path Windows started nogoji with (no `subst` drive,
@@ -75,12 +77,6 @@ const PROGRAM_FOLDER_DEPTH: usize = 2;
 const NSIS_PER_USER_FOLDER: &str = "nogoji";
 const NSIS_PER_USER_DEPTH: usize = 1;
 
-/// The uninstaller Tauri's NSIS installer writes next to nogoji.exe
-/// (installer.nsi: `WriteUninstaller "$INSTDIR\uninstall.exe"`). It marks
-/// a folder the user chose on the installer's folder page
-/// (`MUI_PAGE_DIRECTORY`), such as `D:\Apps\nogoji`.
-const NSIS_UNINSTALLER: &str = "uninstall.exe";
-
 /// `GetDriveTypeW`'s value for a fixed local disk. The windows crate has
 /// it as `DRIVE_FIXED` in `Win32_System_WindowsProgramming`, a feature
 /// not enabled for this one number.
@@ -93,8 +89,13 @@ const MAX_PATH: usize = 260;
 /// Why the sign-in item is not registered for this executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocationProblem {
-    /// Not where an installer puts it (downloaded, unpacked, a dev build).
+    /// Not the installed executable: renamed, or reached by a path with
+    /// `..` or `.` in it.
     NotInstalled,
+    /// Not in a folder the installer uses by default (downloaded,
+    /// unpacked, a dev build, a folder picked on the installer's folder
+    /// page). Says nothing about whether others may change it.
+    NotDefaultFolder,
     /// On a network share or a drive that can be removed.
     NotLocal,
     /// Started through another name for its folder (a `subst` drive, a
@@ -125,7 +126,10 @@ impl LocationProblem {
     pub fn message(self) -> &'static str {
         match self {
             Self::NotInstalled => {
-                "サインイン時に起動するには、インストーラーで nogoji をインストールし、インストールされた nogoji.exe を名前を変えずに使ってください。ダウンロードしたフォルダなどに置いたままでは使えません。"
+                "サインイン時に起動するには、インストールされた nogoji.exe を、名前を変えずにそのまま起動してください。"
+            }
+            Self::NotDefaultFolder => {
+                "nogoji がインストーラーの既定の場所にないため、サインイン時に起動できません。既定の場所に入れ直してください。"
             }
             Self::NotLocal => {
                 "nogoji がネットワークや取り外せるドライブにあるため、サインイン時に起動できません。"
@@ -171,29 +175,36 @@ pub fn location_check(exe: &Path, _home: &Path) -> Result<(), LocationProblem> {
     if !same_path(&started, exe) {
         return Err(LocationProblem::OtherName);
     }
-    let marks = Marks {
-        has_uninstaller,
-        install_kept,
-    };
-    location_check_in(exe, &install_folders(), is_fixed_drive, &marks)
+    location_check_in(exe, &install_folders(), is_fixed_drive, install_kept)
 }
 
-/// What the location rule asks of the file system, given so the tests
-/// need no real files.
-struct Marks<U, K> {
-    /// The installer's uninstaller is in the folder.
-    has_uninstaller: U,
-    /// Whether other users can change the folder (see [`kept`]).
-    install_kept: K,
+/// At startup, for an item already registered for `exe` (the canonical
+/// path of the running executable): the problem that makes it unsafe to
+/// keep, found by the folder check alone, so no other problem (a folder
+/// that is not a default one, a renamed exe) hides it. Others may change
+/// the folder ([`LocationProblem::SharedFolder`]) or a sync service writes
+/// into it ([`LocationProblem::SyncedFolder`]); `None` for anything else,
+/// a check that could not be read included.
+pub fn unsafe_location(exe: &Path) -> Option<LocationProblem> {
+    unsafe_location_in(exe, install_kept)
+}
+
+fn unsafe_location_in(exe: &Path, install_kept: impl Fn(&Path) -> Kept) -> Option<LocationProblem> {
+    match install_kept(exe.parent()?) {
+        Kept::No => Some(LocationProblem::SharedFolder),
+        Kept::Synced => Some(LocationProblem::SyncedFolder),
+        Kept::TooMany | Kept::Unknown | Kept::Yes => None,
+    }
 }
 
 /// The checks of [`location_check`] but the account, the command and the
-/// start path, with the folders, the drive test and the marks given.
-fn location_check_in<U: Fn(&Path) -> bool, K: Fn(&Path) -> Kept>(
+/// start path, with the folders, the drive test and the folder check
+/// ([`kept`]) given, so the tests need no real files.
+fn location_check_in(
     exe: &Path,
     folders: &[InstallFolder],
     is_fixed: impl Fn(char) -> bool,
-    marks: &Marks<U, K>,
+    install_kept: impl Fn(&Path) -> Kept,
 ) -> Result<(), LocationProblem> {
     let drive = local_drive(exe).ok_or(LocationProblem::NotLocal)?;
     if !is_fixed(drive) {
@@ -208,11 +219,10 @@ fn location_check_in<U: Fn(&Path) -> bool, K: Fn(&Path) -> Kept>(
     let Some(folder) = exe.parent() else {
         return Err(LocationProblem::NotInstalled);
     };
-    let in_known_folder = folders.iter().any(|known| known.holds(exe));
-    if !in_known_folder && !(marks.has_uninstaller)(folder) {
-        return Err(LocationProblem::NotInstalled);
+    if !folders.iter().any(|known| known.holds(exe)) {
+        return Err(LocationProblem::NotDefaultFolder);
     }
-    match (marks.install_kept)(folder) {
+    match install_kept(folder) {
         Kept::Yes => Ok(()),
         Kept::No => Err(LocationProblem::SharedFolder),
         Kept::Synced => Err(LocationProblem::SyncedFolder),
@@ -295,15 +305,6 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
 fn is_fixed_drive(drive: char) -> bool {
     // SAFETY: a plain query with a NUL-terminated root such as `C:\`.
     unsafe { GetDriveTypeW(&HSTRING::from(format!("{drive}:\\"))) == DRIVE_FIXED }
-}
-
-/// The installer's uninstaller is a plain file in `folder` (not a link or
-/// a folder of that name).
-fn has_uninstaller(folder: &Path) -> bool {
-    folder
-        .join(NSIS_UNINSTALLER)
-        .symlink_metadata()
-        .is_ok_and(|meta| meta.is_file())
 }
 
 /// The drive letter of a plain local path (`C:\…` or `\\?\C:\…`); `None`

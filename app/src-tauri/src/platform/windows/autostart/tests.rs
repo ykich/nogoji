@@ -42,31 +42,24 @@ fn folders() -> Vec<InstallFolder> {
     ]
 }
 
-/// The folder the user picked on the installer's folder page in these
-/// tests: only it holds an uninstaller.
+/// A folder the user picked on the installer's folder page.
 const CHOSEN: &str = r"\\?\D:\Apps\nogoji";
-/// Another picked folder with an uninstaller, which other users may
-/// change.
-const SHARED: &str = r"\\?\D:\Shared\nogoji";
 /// A folder in Program Files that an old installer left open to Users.
 const OPEN_VENDOR: &str = r"\\?\C:\Program Files\OldVendor";
 /// An installed folder whose permissions could not be read.
 const UNREADABLE: &str = r"\\?\C:\Program Files\Unreadable";
 
 fn check(exe: &str, fixed: bool) -> Result<(), LocationProblem> {
-    let marks = Marks {
-        has_uninstaller: |folder: &Path| folder == Path::new(CHOSEN) || folder == Path::new(SHARED),
-        install_kept: |folder: &Path| {
-            if folder == Path::new(UNREADABLE) {
-                Kept::Unknown
-            } else if folder == Path::new(SHARED) || folder.starts_with(OPEN_VENDOR) {
-                Kept::No
-            } else {
-                Kept::Yes
-            }
-        },
+    let install_kept = |folder: &Path| {
+        if folder == Path::new(UNREADABLE) {
+            Kept::Unknown
+        } else if folder.starts_with(OPEN_VENDOR) {
+            Kept::No
+        } else {
+            Kept::Yes
+        }
     };
-    location_check_in(Path::new(exe), &folders(), |_| fixed, &marks)
+    location_check_in(Path::new(exe), &folders(), |_| fixed, install_kept)
 }
 
 #[test]
@@ -88,15 +81,15 @@ fn an_installed_exe_passes_only_where_its_installer_puts_it() {
             r"\\?\C:\Users\someone\AppData\Local\nogoji\models\nogoji.exe",
             true
         ),
-        Err(LocationProblem::NotInstalled)
+        Err(LocationProblem::NotDefaultFolder)
     );
     assert_eq!(
         check(r"\\?\C:\Program Files\nogoji.exe", true),
-        Err(LocationProblem::NotInstalled)
+        Err(LocationProblem::NotDefaultFolder)
     );
     assert_eq!(
         check(r"\\?\C:\Program Files\a\b\nogoji.exe", true),
-        Err(LocationProblem::NotInstalled)
+        Err(LocationProblem::NotDefaultFolder)
     );
     // In the right place on a removable drive, or on a share.
     assert_eq!(
@@ -110,11 +103,10 @@ fn an_installed_exe_passes_only_where_its_installer_puts_it() {
 }
 
 #[test]
-fn a_folder_chosen_in_the_installer_passes_by_its_uninstaller() {
-    assert_eq!(check(&format!(r"{CHOSEN}\nogoji.exe"), true), Ok(()));
+fn a_folder_chosen_in_the_installer_is_not_a_default_one() {
     assert_eq!(
-        check(r"\\?\D:\Apps\other\nogoji.exe", true),
-        Err(LocationProblem::NotInstalled)
+        check(&format!(r"{CHOSEN}\nogoji.exe"), true),
+        Err(LocationProblem::NotDefaultFolder)
     );
     assert_eq!(
         check(&format!(r"{CHOSEN}\nogoji.exe"), false),
@@ -122,13 +114,23 @@ fn a_folder_chosen_in_the_installer_passes_by_its_uninstaller() {
     );
 }
 
+/// The uninstaller once let a picked folder pass; it no longer counts. A
+/// real folder with nogoji.exe and uninstall.exe, both only the user's.
 #[test]
-fn a_folder_other_users_may_change_is_refused_wherever_it_is() {
+fn a_folder_with_only_the_uninstaller_is_refused() {
+    let folder = TempFolder::new("uninstaller");
+    let exe = folder.0.join("nogoji.exe");
+    std::fs::write(&exe, b"").expect("exe");
+    std::fs::write(folder.0.join("uninstall.exe"), b"").expect("uninstaller");
+    assert_eq!(install_kept(&folder.0), Kept::Yes);
     assert_eq!(
-        check(&format!(r"{SHARED}\nogoji.exe"), true),
-        Err(LocationProblem::SharedFolder)
+        location_check_in(&exe, &install_folders(), |_| true, install_kept),
+        Err(LocationProblem::NotDefaultFolder)
     );
-    // Also in a known program folder.
+}
+
+#[test]
+fn a_default_folder_other_users_may_change_is_refused() {
     assert_eq!(
         check(&format!(r"{OPEN_VENDOR}\nogoji.exe"), true),
         Err(LocationProblem::SharedFolder)
@@ -153,16 +155,46 @@ fn each_finding_on_the_folder_has_its_own_problem() {
         (Kept::TooMany, Err(LocationProblem::TooManyFiles)),
         (Kept::Unknown, Err(LocationProblem::PermissionsUnreadable)),
     ] {
-        let marks = Marks {
-            has_uninstaller: |_: &Path| false,
-            install_kept: |_: &Path| kept,
-        };
         assert_eq!(
-            location_check_in(exe, &folders(), |_| true, &marks),
+            location_check_in(exe, &folders(), |_| true, |_: &Path| kept),
             expected,
             "{kept:?}"
         );
     }
+}
+
+#[test]
+fn only_a_folder_others_or_a_sync_service_may_change_is_unsafe_to_keep() {
+    // Wherever it is: a folder that is not a default one too.
+    let exe = Path::new(r"\\?\D:\Apps\nogoji\nogoji.exe");
+    for (kept, expected) in [
+        (Kept::No, Some(LocationProblem::SharedFolder)),
+        (Kept::Synced, Some(LocationProblem::SyncedFolder)),
+        (Kept::TooMany, None),
+        (Kept::Unknown, None),
+        (Kept::Yes, None),
+    ] {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let found = unsafe_location_in(exe, |folder: &Path| {
+            asked.borrow_mut().push(folder.to_path_buf());
+            kept
+        });
+        assert_eq!(found, expected, "{kept:?}");
+        // The folder nogoji.exe is in, and nothing else.
+        assert_eq!(*asked.borrow(), [PathBuf::from(r"\\?\D:\Apps\nogoji")]);
+    }
+}
+
+/// The real folder check, on a folder that is not a default one: an exe
+/// next to a file others may change.
+#[test]
+fn an_unsafe_folder_is_found_without_the_default_folder_rule() {
+    let folder = TempFolder::new("unsafe");
+    let exe = folder.0.join("nogoji.exe");
+    std::fs::write(&exe, b"").expect("exe");
+    assert_eq!(unsafe_location(&exe), None);
+    super::super::fs::testing::open_to_others(&exe);
+    assert_eq!(unsafe_location(&exe), Some(LocationProblem::SharedFolder));
 }
 
 #[test]
@@ -240,16 +272,20 @@ fn a_link_right_in_the_install_folder_is_refused_as_shared() {
     let folder = TempFolder::new("link");
     let exe = folder.0.join("nogoji.exe");
     std::fs::write(&exe, b"").expect("exe");
-    let marks = Marks {
-        has_uninstaller: |_: &Path| true,
-        install_kept,
-    };
-    assert_eq!(location_check_in(&exe, &[], |_| true, &marks), Ok(()));
+    // The test folder taken as a default one, nogoji.exe right in it.
+    let default = [InstallFolder {
+        path: folder.0.clone(),
+        depth: 1,
+    }];
+    assert_eq!(
+        location_check_in(&exe, &default, |_| true, install_kept),
+        Ok(())
+    );
     // A junction beside nogoji.exe, to a folder of the user's own.
     let elsewhere = TempFolder::new("link-target");
     super::super::fs::testing::junction(&folder.0.join("resources"), &elsewhere.0);
     assert_eq!(
-        location_check_in(&exe, &[], |_| true, &marks),
+        location_check_in(&exe, &default, |_| true, install_kept),
         Err(LocationProblem::SharedFolder)
     );
 }
@@ -460,31 +496,11 @@ fn the_program_folders_are_found_on_this_pc() {
 }
 
 #[test]
-fn a_downloaded_exe_is_not_installed() {
+fn a_downloaded_exe_is_not_in_a_default_folder() {
     let temp = std::env::temp_dir().canonicalize().expect("temp folder");
     let exe = temp.join("nogoji").join("nogoji.exe");
     assert_eq!(
-        location_check_in(
-            &exe,
-            &install_folders(),
-            |_| true,
-            &Marks {
-                has_uninstaller,
-                install_kept: |_: &Path| Kept::Yes,
-            }
-        ),
-        Err(LocationProblem::NotInstalled)
+        location_check_in(&exe, &install_folders(), |_| true, |_: &Path| Kept::Yes),
+        Err(LocationProblem::NotDefaultFolder)
     );
-}
-
-#[test]
-fn only_a_plain_file_counts_as_the_uninstaller() {
-    let folder = TempFolder::new("uninstaller");
-    let folder = &folder.0;
-    std::fs::create_dir_all(folder.join(NSIS_UNINSTALLER)).expect("folder");
-    // A folder of that name is not the uninstaller.
-    assert!(!has_uninstaller(folder));
-    std::fs::remove_dir(folder.join(NSIS_UNINSTALLER)).expect("remove");
-    std::fs::write(folder.join(NSIS_UNINSTALLER), b"").expect("file");
-    assert!(has_uninstaller(folder));
 }

@@ -62,8 +62,9 @@ pub trait LoginItems {
     fn enable(&self) -> Result<(), String>;
     fn disable(&self) -> Result<(), String>;
     /// The item is there and starts this executable (not another copy of
-    /// nogoji), whether or not it is stopped. Only asked at startup, before
-    /// an item whose location is unsafe is removed; false keeps it.
+    /// nogoji), whether or not it is stopped. Only asked at startup, when
+    /// the item is off or the location check failed, before its folder is
+    /// checked for removal; false keeps it.
     fn points_here(&self) -> Result<bool, String>;
 }
 
@@ -113,6 +114,20 @@ impl Launch<'_> {
     fn location(&self) -> Result<(), LocationProblem> {
         autostart::location_check(self.exe, self.home)
     }
+
+    /// Why an item already there for this executable is unsafe to keep,
+    /// found on its own (see [`refresh_at_startup`]).
+    #[cfg(windows)]
+    fn unsafe_location(&self) -> Option<LocationProblem> {
+        autostart::unsafe_location(self.exe)
+    }
+
+    /// No location is unsafe to keep on macOS.
+    #[cfg(not(windows))]
+    #[allow(clippy::unused_self)]
+    fn unsafe_location(&self) -> Option<LocationProblem> {
+        None
+    }
 }
 
 /// Registers or removes the login item, then returns the state the OS now
@@ -151,7 +166,7 @@ pub enum Refresh {
     /// On, but the app is not where it may be registered: left as it is.
     Kept(LocationProblem),
     /// Was on, but where the app is makes it unsafe to keep (see
-    /// [`unsafe_to_keep`]): turned off.
+    /// [`refresh_at_startup`]): turned off.
     Removed(LocationProblem),
     /// Was off (stopped in Task Manager) but still there, and unsafe to
     /// keep: removed, so starting it again there cannot run it.
@@ -192,37 +207,49 @@ impl Refresh {
     }
 }
 
-/// When the item is on, writes it again so it points at this executable
-/// (e.g. after nogoji.app was replaced). Nothing is shown to the user. An
-/// item whose location became unsafe ([`unsafe_to_keep`]) is turned off;
-/// other problems can be passing (a drive not yet mounted), so the item
-/// is kept. An item that is off but still there for this executable (on
-/// Windows: stopped in Task Manager, which can start it again) is removed
-/// when its location is unsafe, and left as it is otherwise.
+/// When the item is on and the location check passes, writes it again so
+/// it points at this executable (e.g. after nogoji.app was replaced).
+/// Nothing is shown to the user. When the item is there for this
+/// executable, on or off (on Windows: stopped in Task Manager, which can
+/// start it again), and the folder check alone finds it unsafe to keep
+/// (on Windows: others, or a sync service, may change what it starts), it
+/// is removed, whatever the location check said. Any other problem can be
+/// passing (a drive not yet mounted), or only refuses turning it on, so
+/// the item is kept.
 pub fn refresh_at_startup(items: &impl LoginItems, launch: &Launch) -> Refresh {
-    refresh_with(items, launch.debug_build, || launch.location())
+    refresh_with(
+        items,
+        launch.debug_build,
+        || launch.location(),
+        || launch.unsafe_location(),
+    )
 }
 
-/// [`refresh_at_startup`] with the location check given (asked only when
-/// the item is on, or off but still there for this executable).
+/// [`refresh_at_startup`] with the location check and the unsafe-folder
+/// check given. The location check is asked only when the item is on; the
+/// unsafe-folder check only when, besides, the item is there for this
+/// executable and the location check failed, or when it is off but
+/// still there for this executable.
 fn refresh_with(
     items: &impl LoginItems,
     debug_build: bool,
     location: impl FnOnce() -> Result<(), LocationProblem>,
+    unsafe_location: impl FnOnce() -> Option<LocationProblem>,
 ) -> Refresh {
     if debug_build {
         return Refresh::DevBuild;
     }
     match items.is_enabled() {
         Err(_) => Refresh::Failed(FailedStep::ReadState),
-        Ok(false) => refresh_off(items, location),
-        Ok(true) => refresh_on(items, location),
+        Ok(false) => refresh_off(items, unsafe_location),
+        Ok(true) => refresh_on(items, location, unsafe_location),
     }
 }
 
 fn refresh_on(
     items: &impl LoginItems,
     location: impl FnOnce() -> Result<(), LocationProblem>,
+    unsafe_location: impl FnOnce() -> Option<LocationProblem>,
 ) -> Refresh {
     let Err(problem) = location() else {
         return match items.enable() {
@@ -230,32 +257,57 @@ fn refresh_on(
             Err(_) => Refresh::Failed(FailedStep::Rewrite),
         };
     };
-    if !unsafe_to_keep(problem) {
-        return Refresh::Kept(problem);
-    }
     // An item for another copy (say, a safe install) is not this copy's
     // to remove.
     match items.points_here() {
-        Ok(true) => remove(items, Refresh::Removed(problem)),
-        Ok(false) => Refresh::Kept(problem),
-        Err(_) => Refresh::Failed(FailedStep::CheckTarget),
+        Ok(true) => {}
+        Ok(false) => return Refresh::Kept(problem),
+        Err(_) => return Refresh::Failed(FailedStep::CheckTarget),
+    }
+    // An unsafe folder the location check already found is not checked
+    // again: a second look that fails to read must not keep the item.
+    let found = if unsafe_problem(problem) {
+        Some(problem)
+    } else {
+        unsafe_location()
+    };
+    match found {
+        Some(unsafe_problem) => remove(items, Refresh::Removed(unsafe_problem)),
+        None => Refresh::Kept(problem),
     }
 }
 
-/// The location is checked only for an item still there for this
+/// A location problem that by itself makes an item unsafe to keep: others,
+/// or a sync service, may change the folder (on Windows; never on macOS).
+fn unsafe_problem(problem: LocationProblem) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(
+            problem,
+            LocationProblem::SharedFolder | LocationProblem::SyncedFolder
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = problem;
+        false
+    }
+}
+
+/// The folder is checked only for an item still there for this
 /// executable, so an item that is simply off costs one read.
 fn refresh_off(
     items: &impl LoginItems,
-    location: impl FnOnce() -> Result<(), LocationProblem>,
+    unsafe_location: impl FnOnce() -> Option<LocationProblem>,
 ) -> Refresh {
     match items.points_here() {
         Ok(true) => {}
         Ok(false) => return Refresh::Off,
         Err(_) => return Refresh::Failed(FailedStep::CheckTarget),
     }
-    match location() {
-        Err(problem) if unsafe_to_keep(problem) => remove(items, Refresh::RemovedWhileOff(problem)),
-        _ => Refresh::Off,
+    match unsafe_location() {
+        Some(problem) => remove(items, Refresh::RemovedWhileOff(problem)),
+        None => Refresh::Off,
     }
 }
 
@@ -264,23 +316,6 @@ fn remove(items: &impl LoginItems, done: Refresh) -> Refresh {
         Ok(()) => done,
         Err(_) => Refresh::Failed(FailedStep::Remove),
     }
-}
-
-/// A problem that makes an item already on unsafe to keep: on Windows, a
-/// folder other users, or a sync service writing what someone else
-/// changed, may change, so the program it starts could be swapped. macOS
-/// has none.
-#[cfg(windows)]
-fn unsafe_to_keep(problem: LocationProblem) -> bool {
-    matches!(
-        problem,
-        LocationProblem::SharedFolder | LocationProblem::SyncedFolder
-    )
-}
-
-#[cfg(not(windows))]
-fn unsafe_to_keep(_problem: LocationProblem) -> bool {
-    false
 }
 
 // The cases name macOS locations (/Applications, ~/Applications) and the

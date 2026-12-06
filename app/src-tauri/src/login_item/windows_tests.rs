@@ -1,6 +1,7 @@
-//! The startup refresh on Windows: an item in a folder other users or a
-//! sync service may change is removed, whether it is on or stopped in Task
-//! Manager; any other problem leaves it as it is.
+//! The startup refresh on Windows: an item for this executable in a folder
+//! other users or a sync service may change is removed, whether it is on
+//! or stopped in Task Manager, and whatever else the location check says;
+//! any other problem leaves it as it is.
 
 use std::cell::{Cell, RefCell};
 
@@ -74,24 +75,31 @@ impl LoginItems for Fake {
 
 const UNSAFE: [LocationProblem; 2] = [LocationProblem::SharedFolder, LocationProblem::SyncedFolder];
 
-/// The problems that may pass or that say nothing about others changing
-/// the folder.
-const OTHERS: [LocationProblem; 8] = [
+/// The problems the location check may give that say nothing about
+/// whether others may change the folder.
+const OTHERS: [LocationProblem; 9] = [
     LocationProblem::OtherAccount,
     LocationProblem::UserUnknown,
     LocationProblem::NotLocal,
     LocationProblem::NotInstalled,
+    LocationProblem::NotDefaultFolder,
     LocationProblem::OtherName,
     LocationProblem::UnusablePath,
     LocationProblem::PermissionsUnreadable,
     LocationProblem::TooManyFiles,
 ];
 
+fn safe() -> Option<LocationProblem> {
+    None
+}
+
+/// Found by the location check: removed without the folder checked again,
+/// so a second check that cannot read it does not keep the item.
 #[test]
 fn an_item_in_a_folder_others_may_change_is_turned_off() {
     for problem in UNSAFE {
         let items = Fake::on();
-        let refresh = refresh_with(&items, false, || Err(problem));
+        let refresh = refresh_with(&items, false, || Err(problem), || panic!("not asked again"));
         assert_eq!(refresh, Refresh::Removed(problem));
         assert!(!items.here.get(), "{problem:?}");
         assert_eq!(
@@ -109,7 +117,12 @@ fn an_item_in_a_folder_others_may_change_is_turned_off() {
 fn a_stopped_item_in_such_a_folder_is_removed_too() {
     for problem in UNSAFE {
         let items = Fake::stopped();
-        let refresh = refresh_with(&items, false, || Err(problem));
+        let refresh = refresh_with(
+            &items,
+            false,
+            || panic!("not asked when off"),
+            || Some(problem),
+        );
         assert_eq!(refresh, Refresh::RemovedWhileOff(problem));
         assert!(!items.here.get(), "{problem:?}");
         assert_eq!(
@@ -123,14 +136,45 @@ fn a_stopped_item_in_such_a_folder_is_removed_too() {
     );
 }
 
+/// A writable folder whose uninstall.exe was deleted used to read as "not
+/// installed" and keep the item: the folder check is asked on its own.
+#[test]
+fn an_unsafe_folder_is_removed_whatever_the_location_check_said() {
+    for problem in OTHERS {
+        let on = Fake::on();
+        let refresh = refresh_with(
+            &on,
+            false,
+            || Err(problem),
+            || Some(LocationProblem::SharedFolder),
+        );
+        assert_eq!(
+            refresh,
+            Refresh::Removed(LocationProblem::SharedFolder),
+            "{problem:?}"
+        );
+        assert!(!on.here.get(), "{problem:?}");
+    }
+    let stopped = Fake::stopped();
+    let refresh = refresh_with(
+        &stopped,
+        false,
+        || panic!("not asked when off"),
+        || Some(LocationProblem::SyncedFolder),
+    );
+    assert_eq!(
+        refresh,
+        Refresh::RemovedWhileOff(LocationProblem::SyncedFolder)
+    );
+}
+
 #[test]
 fn a_stopped_item_is_otherwise_left_as_it_is() {
-    for location in [Ok(()), Err(LocationProblem::PermissionsUnreadable)] {
-        let items = Fake::stopped();
-        assert_eq!(refresh_with(&items, false, || location), Refresh::Off);
-        assert!(items.here.get());
-        assert_eq!(*items.calls.borrow(), ["is_enabled", "points_here"]);
-    }
+    let items = Fake::stopped();
+    let refresh = refresh_with(&items, false, || panic!("not asked when off"), safe);
+    assert_eq!(refresh, Refresh::Off);
+    assert!(items.here.get());
+    assert_eq!(*items.calls.borrow(), ["is_enabled", "points_here"]);
 }
 
 #[test]
@@ -145,7 +189,14 @@ fn a_failed_removal_is_reported_as_that_step() {
             ..Fake::stopped()
         },
     ] {
-        let refresh = refresh_with(&items, false, || Err(LocationProblem::SharedFolder));
+        // On: the location check finds it shared. Stopped: the folder
+        // check does.
+        let refresh = refresh_with(
+            &items,
+            false,
+            || Err(LocationProblem::SharedFolder),
+            || Some(LocationProblem::SharedFolder),
+        );
         assert_eq!(refresh, Refresh::Failed(FailedStep::Remove));
     }
 }
@@ -159,7 +210,12 @@ fn a_failed_read_of_the_target_is_reported_as_that_step() {
         points_fails: true,
         ..Fake::on()
     };
-    let refresh = refresh_with(&on, false, || Err(LocationProblem::SharedFolder));
+    let refresh = refresh_with(
+        &on,
+        false,
+        || Err(LocationProblem::SharedFolder),
+        || panic!("not asked"),
+    );
     assert_eq!(refresh, Refresh::Failed(FailedStep::CheckTarget));
     assert!(on.here.get());
 
@@ -167,7 +223,12 @@ fn a_failed_read_of_the_target_is_reported_as_that_step() {
         points_fails: true,
         ..Fake::stopped()
     };
-    let refresh = refresh_with(&stopped, false, || panic!("not asked"));
+    let refresh = refresh_with(
+        &stopped,
+        false,
+        || panic!("not asked"),
+        || panic!("not asked"),
+    );
     assert_eq!(refresh, Refresh::Failed(FailedStep::CheckTarget));
     assert_eq!(
         refresh.log_line(),
@@ -180,19 +241,56 @@ fn other_problems_keep_the_item_as_it_is() {
     for problem in OTHERS {
         let items = Fake::on();
         assert_eq!(
-            refresh_with(&items, false, || Err(problem)),
+            refresh_with(&items, false, || Err(problem), safe),
             Refresh::Kept(problem)
         );
         assert!(items.enabled.get(), "{problem:?}");
-        assert_eq!(*items.calls.borrow(), ["is_enabled"], "{problem:?}");
+        assert_eq!(
+            *items.calls.borrow(),
+            ["is_enabled", "points_here"],
+            "{problem:?}"
+        );
     }
+}
+
+#[test]
+fn an_item_in_a_safe_default_folder_is_rewritten_without_the_folder_asked_again() {
+    let items = Fake::on();
+    let refresh = refresh_with(&items, false, || Ok(()), || panic!("not asked"));
+    assert_eq!(refresh, Refresh::Rewritten);
+    assert_eq!(*items.calls.borrow(), ["is_enabled", "enable"]);
 }
 
 #[test]
 fn an_item_that_is_not_there_is_not_checked_or_touched() {
     let items = Fake::absent();
-    let refresh = refresh_with(&items, false, || panic!("not asked when absent"));
+    let refresh = refresh_with(
+        &items,
+        false,
+        || panic!("not asked when off"),
+        || panic!("not asked when absent"),
+    );
     assert_eq!(refresh, Refresh::Off);
+    assert_eq!(*items.calls.borrow(), ["is_enabled", "points_here"]);
+}
+
+/// Off and not there for this copy, in a folder others may change: the
+/// folder is not even asked, and nothing is removed.
+#[test]
+fn an_absent_item_stays_off_even_where_the_folder_is_unsafe() {
+    let items = Fake::absent();
+    let asked = Cell::new(false);
+    let refresh = refresh_with(
+        &items,
+        false,
+        || Err(LocationProblem::SharedFolder),
+        || {
+            asked.set(true);
+            Some(LocationProblem::SharedFolder)
+        },
+    );
+    assert_eq!(refresh, Refresh::Off);
+    assert!(!asked.get());
     assert_eq!(*items.calls.borrow(), ["is_enabled", "points_here"]);
 }
 
@@ -200,7 +298,12 @@ fn an_item_that_is_not_there_is_not_checked_or_touched() {
 fn an_unsafe_item_for_another_copy_is_left_alone() {
     let items = Fake::on();
     items.here.set(false);
-    let refresh = refresh_with(&items, false, || Err(LocationProblem::SharedFolder));
+    let refresh = refresh_with(
+        &items,
+        false,
+        || Err(LocationProblem::SharedFolder),
+        || panic!("not asked for another copy"),
+    );
     assert_eq!(refresh, Refresh::Kept(LocationProblem::SharedFolder));
     assert!(items.enabled.get());
     assert_eq!(*items.calls.borrow(), ["is_enabled", "points_here"]);
