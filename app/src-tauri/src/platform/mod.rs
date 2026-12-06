@@ -191,6 +191,10 @@ pub struct TextRead {
     /// Editor), as told by the marker it puts on the clipboard. Such a copy
     /// is not a selection: the flow treats it as "nothing was selected".
     pub from_empty_selection: bool,
+    /// The copy is refused because of who wrote the clipboard (Windows:
+    /// another process than the target's). The clipboard is left as it
+    /// is. Always `None` on macOS.
+    pub refused: Option<os::TargetRefusal>,
 }
 
 /// A transient write that failed; the clipboard may already be cleared.

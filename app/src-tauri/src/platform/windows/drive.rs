@@ -112,6 +112,10 @@ pub enum TargetRefusal {
     PasswordField,
     /// Whether the focused element is a password field could not be read.
     FocusUnknown,
+    /// After nogoji's Ctrl+C, another process than the target's wrote the
+    /// clipboard (see `clipboard::read_text`): its content may not be the
+    /// selection, and it stays as it is.
+    OtherWriter,
 }
 
 impl TargetRefusal {
@@ -136,6 +140,9 @@ impl TargetRefusal {
             Self::PasswordField => "パスワードなどを入力する欄では修正しません。",
             Self::FocusUnknown => {
                 "入力欄がパスワード欄かどうか確かめられなかったため、修正しませんでした。"
+            }
+            Self::OtherWriter => {
+                "ほかのアプリがクリップボードに書き込んだため、修正しませんでした。"
             }
         }
     }
@@ -301,8 +308,13 @@ mod tests {
             TargetRefusal::LevelUnknown,
             TargetRefusal::PasswordField,
             TargetRefusal::FocusUnknown,
+            TargetRefusal::OtherWriter,
         ] {
             assert!(!refusal.message().is_empty(), "{refusal:?}");
         }
+        assert_eq!(
+            TargetRefusal::OtherWriter.message(),
+            "ほかのアプリがクリップボードに書き込んだため、修正しませんでした。"
+        );
     }
 }

@@ -237,7 +237,7 @@ pub(super) fn class_name(hwnd: HWND) -> Option<String> {
 
 /// Whose process wrote the clipboard, as the log names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Writer {
+pub(super) enum Writer {
     /// nogoji itself.
     Nogoji,
     /// The process drawing the target's content (for a UWP app its own
@@ -273,17 +273,34 @@ fn writer_kind(owner_pid: u32, own_pid: u32, target_pids: &[u32]) -> Writer {
 /// The target is [`last_target_window`]: the hotkey's target, unless the
 /// user switched programs before the copy; `target=<unknown>` when its
 /// content process cannot be found (a window that is gone, a suspended
-/// UWP app).
-pub(super) fn clipboard_writer(owner_pid: u32) -> String {
+/// UWP app). Every `frontmost` call runs on the flow's thread, so while
+/// the copy is awaited the last one is the flow's own check that the
+/// target is still in front (any other app there has ended the flow).
+///
+/// Returns the kind too, for the refusal: see [`refusable_writer`].
+pub(super) fn clipboard_writer(owner_pid: u32) -> (Option<Writer>, String) {
     let target = last_target_window();
-    let content = content_process(target, window_pid(target)).filter(|pid| *pid != 0);
-    let kind = writer_kind(owner_pid, std::process::id(), content.as_slice());
-    format!(
+    let window = window_pid(target);
+    let content = content_process(target, window).filter(|pid| *pid != 0);
+    // Like `Target::owns_process`: the window's process or its content's.
+    let target_pids: Vec<u32> = content
+        .map(|content| vec![window, content])
+        .unwrap_or_default();
+    let kind = writer_kind(owner_pid, std::process::id(), &target_pids);
+    let line = format!(
         "owner={} program={} target={}",
         kind.label(),
         loggable_name(owner_pid),
         content.map_or_else(|| UNKNOWN_PROGRAM.to_owned(), loggable_name)
-    )
+    );
+    (refusable_writer(kind, content.is_some()), line)
+}
+
+/// The writer the refusal goes by: `None` without a known target, where
+/// every owner reads as another process, which tells nothing about who
+/// wrote it (the log still shows `other-process target=<unknown>`).
+fn refusable_writer(kind: Writer, target_known: bool) -> Option<Writer> {
+    target_known.then_some(kind)
 }
 
 /// The process's file name as the log shows it.
@@ -394,6 +411,21 @@ mod tests {
         // No target known: anyone else is another process.
         assert_eq!(writer_kind(target, own, &[]), Writer::OtherProcess);
         assert_eq!(Writer::SameProcess.label(), "same-process");
+    }
+
+    /// Without a known target every writer looks like another process, so
+    /// none is handed on to refuse the copy.
+    #[test]
+    fn a_writer_counts_for_the_refusal_only_against_a_known_target() {
+        assert_eq!(
+            refusable_writer(Writer::OtherProcess, true),
+            Some(Writer::OtherProcess)
+        );
+        assert_eq!(
+            refusable_writer(Writer::SameProcess, true),
+            Some(Writer::SameProcess)
+        );
+        assert_eq!(refusable_writer(Writer::OtherProcess, false), None);
     }
 
     fn target(hwnd: isize, pid: u32, program: &str) -> Target {

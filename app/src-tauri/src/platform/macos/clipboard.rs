@@ -48,6 +48,7 @@ pub fn read_text(app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
             text: pasteboard::read_string(&general),
             from_empty_selection: linecopy::from_empty_selection(&general),
             change_count: general.changeCount(),
+            refused: None,
         }
     })
     .map_err(ClipboardCallError)

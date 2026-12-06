@@ -11,7 +11,7 @@ use super::{millis, recheck_can_drive, whole_field, Outcome};
 use crate::config::Config;
 use crate::log;
 use crate::platform::os::{
-    self, CallError, ClipboardCallError, ClipboardSnapshot, FocusedField, Target,
+    self, CallError, ClipboardCallError, ClipboardSnapshot, FocusedField, Target, TargetRefusal,
 };
 use crate::platform::{ChangeCount, Shortcut, TextRead};
 use crate::transform::char_count;
@@ -64,6 +64,10 @@ enum CopyWait {
     LineCopy(ChangeCount),
     /// The copy landed only after the timeout; holds the settled changeCount.
     Late(ChangeCount),
+    /// The clipboard moved, but who wrote it refuses the copy (see
+    /// `TextRead::refused`). The clipboard stays as it is: the guard is not
+    /// armed for this write, so nothing is put back over it.
+    Refused(TargetRefusal),
     Copied(Copied),
 }
 
@@ -307,6 +311,10 @@ fn selection_verdict(
             Some(change_count),
             Err(Outcome::Aborted("copy arrived after timeout")),
         ),
+        // Not armed for the refused write: the other program's content is
+        // never overwritten by the snapshot. (A guard armed by an earlier
+        // line copy sees the count moved past it and skips the restore.)
+        CopyWait::Refused(refusal) => (None, Err(Outcome::TargetRefused(refusal))),
         CopyWait::Copied(copied) => (
             Some(copied.change_count),
             copied
@@ -322,6 +330,9 @@ fn selection_verdict(
 fn read_verdict(read: TextRead, settled: ChangeCount) -> Option<CopyWait> {
     if read.change_count != settled {
         return None;
+    }
+    if let Some(refusal) = read.refused {
+        return Some(CopyWait::Refused(refusal));
     }
     if read.from_empty_selection {
         return Some(CopyWait::LineCopy(settled));
@@ -387,13 +398,24 @@ fn wait_for_copy(
     }
     if changed {
         let count = settle_change_count(clipboard)?;
-        let copied = CopyWait::Copied(Copied {
-            text: None,
-            change_count: count,
-        });
-        return Ok(log_wait(copied, started.elapsed()));
+        let waited = verdict_after_timeout(clipboard.read_text()?, count);
+        return Ok(log_wait(waited, started.elapsed()));
     }
     wait_for_late_copy(clipboard, baseline, timeout, started)
+}
+
+/// The clipboard moved but gave no text before the timeout: a copy
+/// without text, which arms the restore; unless a read at the settled
+/// count refuses it, so the restore never goes over what the other
+/// program wrote.
+fn verdict_after_timeout(read: TextRead, settled: ChangeCount) -> CopyWait {
+    match read_verdict(read, settled) {
+        Some(CopyWait::Refused(refusal)) => CopyWait::Refused(refusal),
+        _ => CopyWait::Copied(Copied {
+            text: None,
+            change_count: settled,
+        }),
+    }
 }
 
 fn wait_for_late_copy(
@@ -433,6 +455,10 @@ fn log_wait(waited: CopyWait, elapsed: Duration) -> CopyWait {
         }
         CopyWait::LineCopy(change_count) => log::line(&format!(
             "copy was a line copy (empty selection); treated as no selection ms={} change_count={change_count}",
+            millis(elapsed)
+        )),
+        CopyWait::Refused(refusal) => log::line(&format!(
+            "copy refused: {refusal:?} ms={}; the clipboard is left as written",
             millis(elapsed)
         )),
         CopyWait::Unchanged | CopyWait::Late(_) => {}
@@ -477,6 +503,7 @@ mod tests {
             text: text.map(str::to_owned),
             change_count,
             from_empty_selection: line_copy,
+            refused: None,
         }
     }
 
@@ -485,10 +512,67 @@ mod tests {
             CopyWait::Unchanged => "unchanged".to_owned(),
             CopyWait::LineCopy(count) => format!("line {count}"),
             CopyWait::Late(count) => format!("late {count}"),
+            CopyWait::Refused(refusal) => format!("refused {refusal:?}"),
             CopyWait::Copied(copied) => {
                 format!("copied {} {:?}", copied.change_count, copied.text)
             }
         })
+    }
+
+    /// Windows only: macOS has no refusal to build.
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_written_by_another_program_is_refused_and_left_alone() {
+        let refused = |text: Option<&str>, change_count, line_copy| TextRead {
+            refused: Some(TargetRefusal::OtherWriter),
+            ..read(text, change_count, line_copy)
+        };
+        // Refused whatever it holds: text, a line-copy marker, or nothing.
+        for (text, line_copy) in [
+            (Some("選んだ文"), false),
+            (Some("x\n"), true),
+            (None, false),
+        ] {
+            assert_eq!(
+                verdict_of(refused(text, 8, line_copy), 8),
+                Some("refused OtherWriter".to_owned())
+            );
+        }
+        // Still moving: keep waiting, as for any read.
+        assert_eq!(verdict_of(refused(Some("x"), 9, false), 8), None);
+        // The guard is not armed, so the other program's content stays.
+        assert_eq!(
+            outcome_of(CopyWait::Refused(TargetRefusal::OtherWriter)),
+            (
+                None,
+                Err(Outcome::TargetRefused(TargetRefusal::OtherWriter))
+            )
+        );
+        // Past the timeout too: refused at the settled count, not armed.
+        assert_eq!(
+            outcome_of(verdict_after_timeout(refused(None, 8, false), 8)),
+            (
+                None,
+                Err(Outcome::TargetRefused(TargetRefusal::OtherWriter))
+            )
+        );
+        // Refused only at the settled count: a read still moving is not.
+        assert_eq!(
+            outcome_of(verdict_after_timeout(refused(None, 9, false), 8)),
+            (Some(8), Err(Outcome::NonTextSelection))
+        );
+    }
+
+    /// Past the timeout without a refusal it stays what it was: a copy
+    /// without text, which arms the restore.
+    #[test]
+    fn past_the_timeout_a_moved_clipboard_is_a_copy_without_text() {
+        for (text, count, line_copy) in [(None, 8, false), (Some("x"), 8, false), (None, 9, true)] {
+            assert_eq!(
+                outcome_of(verdict_after_timeout(read(text, count, line_copy), 8)),
+                (Some(8), Err(Outcome::NonTextSelection))
+            );
+        }
     }
 
     #[test]

@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::apps;
 use super::clipdata;
 use super::clipsnap::{self, ClipboardSnapshot};
+use super::drive::TargetRefusal;
 use super::linecopy;
 use crate::log;
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
@@ -183,22 +184,45 @@ pub fn snapshot(_app: &AppHandle) -> Result<ClipboardSnapshot, ClipboardCallErro
 /// set even without text; the caller lets it win.
 ///
 /// It is called only after nogoji's own Ctrl+C, once the sequence number
-/// has moved, so it also logs which program wrote the clipboard: the owner
-/// is taken before the text is read, and named and logged once the
-/// clipboard is closed again (see [`log_writer_once`]).
+/// has moved, so it also tells which program wrote the clipboard: the
+/// owner is taken before the text is read, and named and logged once the
+/// clipboard is closed again (see [`log_writer_once`]). Another process
+/// than the target's refuses the copy ([`writer_refusal`]).
 pub fn read_text(_app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
-    let (read, owner) = {
+    let (text, change_count, from_empty_selection, owner) = {
         let open = Open::new()?;
         let owner = owner_now(&open);
-        let read = TextRead {
-            text: clipsnap::read_text(&open),
-            change_count: sequence_number(),
-            from_empty_selection: linecopy::from_empty_selection(&open),
-        };
-        (read, owner)
+        (
+            clipsnap::read_text(&open),
+            sequence_number(),
+            linecopy::from_empty_selection(&open),
+            owner,
+        )
     };
-    log_writer_once(owner, read.change_count);
-    Ok(read)
+    let named = match owner {
+        Owner::Process(pid) if pid != 0 => Some(apps::clipboard_writer(pid)),
+        Owner::Null | Owner::Error(_) | Owner::Process(_) => None,
+    };
+    log_writer_once(
+        owner,
+        named.as_ref().map(|(_, line)| line.as_str()),
+        change_count,
+    );
+    Ok(TextRead {
+        text,
+        change_count,
+        from_empty_selection,
+        refused: writer_refusal(named.and_then(|(writer, _)| writer)),
+    })
+}
+
+/// Only a write by another process than the target's (a helper, a
+/// clipboard tool, another program) refuses the copy: what it wrote may
+/// not be the selection. No owner, a failed query, a gone owner window,
+/// an unknown target (`None`), nogoji and the target's own process go
+/// ahead.
+fn writer_refusal(writer: Option<apps::Writer>) -> Option<TargetRefusal> {
+    (writer == Some(apps::Writer::OtherProcess)).then_some(TargetRefusal::OtherWriter)
 }
 
 /// Who owned the clipboard when it was read.
@@ -235,18 +259,18 @@ static WRITER_LOGGED_FOR: AtomicIsize = AtomicIsize::new(0);
 
 /// Logs who wrote the clipboard: `owner=null`, `owner=error code=N`,
 /// `owner=gone`, or nogoji, the target's process or another process with
-/// the program's and the target's file names. A measurement for now:
-/// nothing is refused on it. A copy seen only after the wait timed out
-/// (`copy: LATE`) is not read here and gets no line.
-fn log_writer_once(owner: Owner, change_count: ChangeCount) {
+/// the program's and the target's file names (`named`, the owner process
+/// as [`apps::clipboard_writer`] put it). A copy seen only after the wait
+/// timed out (`copy: LATE`) is not read here and gets no line.
+fn log_writer_once(owner: Owner, named: Option<&str>, change_count: ChangeCount) {
     if WRITER_LOGGED_FOR.swap(change_count, Ordering::Relaxed) == change_count {
         return;
     }
-    let writer = match owner {
-        Owner::Null => "owner=null".to_owned(),
-        Owner::Error(code) => format!("owner=error code={code}"),
-        Owner::Process(0) => "owner=gone".to_owned(),
-        Owner::Process(pid) => apps::clipboard_writer(pid),
+    let writer = match (owner, named) {
+        (Owner::Null, _) => "owner=null".to_owned(),
+        (Owner::Error(code), _) => format!("owner=error code={code}"),
+        (Owner::Process(_), Some(named)) => named.to_owned(),
+        (Owner::Process(_), None) => "owner=gone".to_owned(),
     };
     log::line(&format!("copy writer {writer} change_count={change_count}"));
 }
@@ -315,5 +339,17 @@ mod tests {
     #[test]
     fn no_error_code_counts_as_held() {
         assert!(held_by_another(&Error::from_hresult(HRESULT(0))));
+    }
+
+    #[test]
+    fn only_another_process_writing_the_clipboard_refuses_the_copy() {
+        assert_eq!(
+            writer_refusal(Some(apps::Writer::OtherProcess)),
+            Some(TargetRefusal::OtherWriter)
+        );
+        assert_eq!(writer_refusal(Some(apps::Writer::SameProcess)), None);
+        assert_eq!(writer_refusal(Some(apps::Writer::Nogoji)), None);
+        // No owner, a failed query or a gone owner window: nobody named.
+        assert_eq!(writer_refusal(None), None);
     }
 }
