@@ -4,15 +4,22 @@
 //! checked, even after one cannot be read, and the worst finding decides:
 //! an unsafe one wins over one that could not be read.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
-use super::super::fs::{folders_above_are_kept, only_trusted_can_change, PathCheck};
+use super::super::fs::{folders_above_are_kept, in_sync_root, only_trusted_can_change, PathCheck};
+use super::EXE_NAME;
 use crate::log;
 
-/// The most entries read right in the install folder. A folder with more
-/// (one the user picked that also holds other things) is not checked
-/// further: [`Kept::TooMany`], unless one already read was unsafe.
+/// The most entries checked right in the install folder. nogoji.exe and
+/// every DLL are checked first, whatever their number; the other entries
+/// fill up to this. A folder with more is [`Kept::TooMany`], unless one
+/// checked was unsafe.
 const MAX_ENTRIES: usize = 1000;
+
+/// How many entries are listed, at most, for each one checked: past
+/// `MAX_ENTRIES` times this, the folder is too many without listing on.
+const LISTED_PER_CHECKED: usize = 4;
 
 /// What the check of an install folder found, the worst first. The order
 /// of the variants is what [`worst`] decides by: keep it so.
@@ -35,17 +42,31 @@ pub(super) enum Kept {
 }
 
 /// One path's finding; `Err` when it could not be read.
-type Finding = std::io::Result<PathCheck>;
+type Finding = io::Result<PathCheck>;
 
 /// [`Kept`] for `folder` on the real file system. Why a path could not be
 /// read goes to the log (an OS error; it names no path).
 pub(super) fn install_kept(folder: &Path) -> Kept {
-    install_kept_up_to(folder, MAX_ENTRIES)
+    install_kept_with(folder, MAX_ENTRIES, in_sync_root)
 }
 
-/// [`install_kept`] with at most `max_entries` entries read.
-fn install_kept_up_to(folder: &Path, max_entries: usize) -> Kept {
-    let mut findings = vec![only_trusted_can_change(folder)];
+/// [`install_kept`] with at most `max_entries` entries checked (see
+/// [`in_check_order`]) and the sync root query given.
+fn install_kept_with(
+    folder: &Path,
+    max_entries: usize,
+    in_sync_root: impl Fn(&Path) -> io::Result<bool>,
+) -> Kept {
+    // The folder and every folder above: a sync root anywhere up there
+    // means a sync engine writes into the folder. A query that fails is a
+    // finding of its own (unknown), not a "no".
+    let mut findings: Vec<Finding> = folder
+        .ancestors()
+        .map(&in_sync_root)
+        .filter(|found| !matches!(found, Ok(false)))
+        .map(|found| found.map(|_| PathCheck::Synced))
+        .collect();
+    findings.push(only_trusted_can_change(folder));
     findings.extend(folders_above_are_kept(folder));
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -54,15 +75,63 @@ fn install_kept_up_to(folder: &Path, max_entries: usize) -> Kept {
             return worst(findings, false);
         }
     };
-    let mut too_many = false;
-    for (count, entry) in entries.enumerate() {
-        if count == max_entries {
-            too_many = true;
+    let paths = entries.map(|entry| entry.map(|entry| entry.path()));
+    let (checked, too_many) = in_check_order(paths, max_entries);
+    findings.extend(
+        checked
+            .into_iter()
+            .map(|path| path.and_then(|path| only_trusted_can_change(&path))),
+    );
+    worst(findings, too_many)
+}
+
+/// The entries to check, and whether some were left out: nogoji.exe and
+/// every DLL (what Windows loads when the item starts) all, first; then
+/// the others, in the order listed, until `max_entries` are taken in all.
+/// An entry that could not be listed counts as another one. The loaded
+/// ones have no cap of their own (a folder others cannot write to holds
+/// only what its installer put there), but at most
+/// [`LISTED_PER_CHECKED`] times `max_entries` entries are listed, and a
+/// longer folder is too many. Other files Windows may read at
+/// start (a `.manifest`, a `.local`) are among the others: in a folder
+/// with more entries, the result is [`Kept::TooMany`] and nothing passes.
+fn in_check_order(
+    entries: impl IntoIterator<Item = io::Result<PathBuf>>,
+    max_entries: usize,
+) -> (Vec<io::Result<PathBuf>>, bool) {
+    let (mut first, mut rest) = (Vec::new(), Vec::new());
+    let mut others = 0usize;
+    // Listing stops too, so a folder filled with names cannot hold up
+    // startup: an entry left unlisted counts as one more.
+    let max_listed = max_entries.saturating_mul(LISTED_PER_CHECKED);
+    for (listed, entry) in entries.into_iter().enumerate() {
+        if listed == max_listed {
+            others += 1;
             break;
         }
-        findings.push(entry.and_then(|entry| only_trusted_can_change(&entry.path())));
+        if entry.as_ref().is_ok_and(|path| is_loaded(path)) {
+            first.push(entry);
+        } else {
+            others += 1;
+            if rest.len() < max_entries {
+                rest.push(entry);
+            }
+        }
     }
-    worst(findings, too_many)
+    let room = max_entries.saturating_sub(first.len());
+    rest.truncate(room);
+    let too_many = others > rest.len();
+    first.extend(rest);
+    (first, too_many)
+}
+
+/// nogoji.exe or a DLL, by name (letter case ignored, as Windows does).
+fn is_loaded(path: &Path) -> bool {
+    let named = |wanted: &str, part: Option<&std::ffi::OsStr>| {
+        part.and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|part| part.eq_ignore_ascii_case(wanted))
+    };
+    named(EXE_NAME, path.file_name()) || named("dll", path.extension())
 }
 
 /// The worst of `findings`, with `too_many` entries left unread.
@@ -77,7 +146,7 @@ fn worst(findings: Vec<Finding>, too_many: bool) -> Kept {
             Err(error) => {
                 if !logged {
                     log::line(&format!(
-                        "sign-in item: a folder's permissions could not be read ({error})"
+                        "sign-in item: a path's permissions or sync state could not be read ({error})"
                     ));
                     logged = true;
                 }
@@ -94,7 +163,33 @@ mod tests {
     use super::*;
 
     fn unreadable() -> Finding {
-        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn no_sync_root(_: &Path) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    /// A new folder in Temp, removed with what is in it when dropped.
+    struct TempFolder(PathBuf);
+
+    impl TempFolder {
+        fn new(name: &str) -> Self {
+            let path = std::env::temp_dir()
+                .canonicalize()
+                .expect("temp folder")
+                .join(format!("nogoji-kept-{name}-{}", std::process::id()));
+            std::fs::create_dir_all(&path).expect("folder");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFolder {
+        fn drop(&mut self) {
+            // A test folder in Temp only; a failed removal is left for
+            // Windows' own Temp cleanup.
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
@@ -110,21 +205,13 @@ mod tests {
 
     #[test]
     fn a_folder_with_more_entries_than_the_limit_is_too_many() {
-        let folder = std::env::temp_dir()
-            .canonicalize()
-            .expect("temp folder")
-            .join(format!("nogoji-kept-limit-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("folder");
-        for name in ["nogoji.exe", "uninstall.exe", "a.dll"] {
-            std::fs::write(folder.join(name), b"").expect("file");
+        let folder = TempFolder::new("limit");
+        for name in ["nogoji.exe", "uninstall.exe", "a.txt"] {
+            std::fs::write(folder.0.join(name), b"").expect("file");
         }
-        let at_limit = install_kept_up_to(&folder, 3);
-        std::fs::write(folder.join("b.dll"), b"").expect("file");
-        let over = install_kept_up_to(&folder, 3);
-        // A test folder in Temp only; a failed removal is left for Windows.
-        let _ = std::fs::remove_dir_all(&folder);
-        assert_eq!(at_limit, Kept::Yes);
-        assert_eq!(over, Kept::TooMany);
+        assert_eq!(install_kept_with(&folder.0, 3, no_sync_root), Kept::Yes);
+        std::fs::write(folder.0.join("b.txt"), b"").expect("file");
+        assert_eq!(install_kept_with(&folder.0, 3, no_sync_root), Kept::TooMany);
     }
 
     #[test]
@@ -133,5 +220,108 @@ mod tests {
         assert_eq!(worst(vec![unreadable()], true), Kept::TooMany);
         assert_eq!(worst(vec![Ok(PathCheck::Synced)], true), Kept::Synced);
         assert_eq!(worst(vec![Ok(PathCheck::Open)], true), Kept::No);
+    }
+
+    #[test]
+    fn nogoji_and_its_dlls_are_checked_first_whatever_the_limit() {
+        let listed = [
+            "a.txt",
+            "b.txt",
+            "c.txt",
+            "WebView2Loader.DLL",
+            "NOGOJI.EXE",
+            "d.txt",
+            "vulkan-1.dll",
+        ]
+        .map(|name| Ok(PathBuf::from(name)));
+        let names = |(checked, too_many): (Vec<io::Result<PathBuf>>, bool)| {
+            let names: Vec<String> = checked
+                .into_iter()
+                .map(|path| path.expect("listed").display().to_string())
+                .collect();
+            (names, too_many)
+        };
+        let loaded = ["WebView2Loader.DLL", "NOGOJI.EXE", "vulkan-1.dll"];
+        // Room for one more: the first other entry listed.
+        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 4));
+        assert_eq!(checked, [&loaded[..], &["a.txt"]].concat());
+        assert!(too_many);
+        // No room left: the loaded ones still, and nothing else.
+        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 2));
+        assert_eq!(checked, loaded);
+        assert!(too_many);
+        // Room for all.
+        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 7));
+        assert_eq!(checked.len(), 7);
+        assert!(!too_many);
+    }
+
+    /// The test's listed entries are all `Ok`; copied, as `io::Error` is
+    /// not `Clone`.
+    fn copy(entry: &io::Result<PathBuf>) -> io::Result<PathBuf> {
+        Ok(entry.as_ref().expect("listed").clone())
+    }
+
+    #[test]
+    fn listing_stops_at_four_entries_per_one_checked() {
+        // Only DLLs: all would be checked, but the listing stops first.
+        let dlls = |count: usize| (0..count).map(|n| Ok(PathBuf::from(format!("{n}.dll"))));
+        let (checked, too_many) = in_check_order(dlls(8), 2);
+        assert_eq!((checked.len(), too_many), (8, false));
+        let (checked, too_many) = in_check_order(dlls(9), 2);
+        assert_eq!((checked.len(), too_many), (8, true));
+    }
+
+    #[test]
+    fn an_entry_that_could_not_be_listed_counts_as_another_one() {
+        let entries = vec![
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            Ok(PathBuf::from("nogoji.exe")),
+        ];
+        let (checked, too_many) = in_check_order(entries, 1);
+        assert!(too_many);
+        assert_eq!(checked.len(), 1);
+        assert!(checked[0].is_ok());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_listed_is_unknown() {
+        let folder = TempFolder::new("unlisted");
+        // A file in place of the folder: its permissions and the folders
+        // above read as kept, but it cannot be listed.
+        let file = folder.0.join("nogoji.exe");
+        std::fs::write(&file, b"").expect("file");
+        assert_eq!(install_kept_with(&file, 3, no_sync_root), Kept::Unknown);
+    }
+
+    #[test]
+    fn a_sync_root_at_or_above_the_folder_makes_it_synced() {
+        let parent = TempFolder::new("sync-root");
+        let folder = parent.0.join("nogoji");
+        std::fs::create_dir(&folder).expect("folder");
+        std::fs::write(folder.join("nogoji.exe"), b"").expect("file");
+        assert_eq!(install_kept_with(&folder, 3, no_sync_root), Kept::Yes);
+        for root in [&folder, &parent.0] {
+            assert_eq!(
+                install_kept_with(&folder, 3, |path: &Path| Ok(path == root.as_path())),
+                Kept::Synced,
+                "{}",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_sync_root_query_that_fails_is_unknown_not_a_no() {
+        let folder = TempFolder::new("sync-query");
+        std::fs::write(folder.0.join("nogoji.exe"), b"").expect("file");
+        let failing = |path: &Path| {
+            if path == folder.0.as_path() {
+                Err(io::Error::from(io::ErrorKind::Other))
+            } else {
+                Ok(false)
+            }
+        };
+        assert_eq!(install_kept_with(&folder.0, 3, failing), Kept::Unknown);
     }
 }

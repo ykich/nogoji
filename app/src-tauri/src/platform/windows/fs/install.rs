@@ -6,6 +6,11 @@
 
 use std::path::Path;
 
+use windows::core::HSTRING;
+use windows::Win32::Foundation::ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT;
+use windows::Win32::Storage::CloudFilters::{
+    CfGetSyncRootInfoByPath, CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC,
+};
 use windows::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
@@ -32,11 +37,13 @@ const SYNC_TAGS: [u32; 4] = [0x8000_0015, 0x8000_001E, 0x8000_0021, 0x9000_001C]
 /// compressed file). Any other tag, known or not, is refused.
 const PLAIN_TAGS: [u32; 2] = [0x8000_0013, 0x8000_0017];
 
-/// A cloud file: fetched when opened or read
-/// (`FILE_ATTRIBUTE_RECALL_ON_OPEN`, `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`),
+/// A cloud file: fetched when read (`FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS`),
 /// or kept on the device or not by the user's choice
 /// (`FILE_ATTRIBUTE_PINNED`, `FILE_ATTRIBUTE_UNPINNED`).
-const CLOUD_ATTRIBUTES: u32 = 0x0004_0000 | 0x0040_0000 | 0x0008_0000 | 0x0010_0000;
+/// `FILE_ATTRIBUTE_RECALL_ON_OPEN` (0x40000) is not one of them: it has
+/// the value of `FILE_ATTRIBUTE_EA`, which a file with extended
+/// attributes (WSL's, say) has too.
+const CLOUD_ATTRIBUTES: u32 = 0x0040_0000 | 0x0008_0000 | 0x0010_0000;
 
 /// What one path is, for the install rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +98,38 @@ pub(crate) fn folders_above_are_kept(folder: &Path) -> Vec<std::io::Result<PathC
             })
         })
         .collect()
+}
+
+/// The size of the sync root query's answer (an 8-byte id).
+const SYNC_ROOT_INFO_SIZE: u32 = std::mem::size_of::<CF_SYNC_ROOT_BASIC_INFO>() as u32;
+
+/// `path` is in a folder a cloud sync engine registered as its sync root
+/// (OneDrive and the like, `CfGetSyncRootInfoByPath`), whatever its
+/// files' attributes and tags show this process: from nogoji.exe a
+/// OneDrive file kept on the PC showed neither the cloud tag nor the
+/// reparse attribute (Windows 11, 2026-12-06), only this query found it.
+/// `Ok(false)` only for `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT`; any other
+/// failure is an error, so a query that cannot answer does not pass.
+pub(crate) fn in_sync_root(path: &Path) -> std::io::Result<bool> {
+    let mut info = CF_SYNC_ROOT_BASIC_INFO::default();
+    // SAFETY: the buffer is a CF_SYNC_ROOT_BASIC_INFO, writable for the
+    // size passed; the path lives for the call.
+    let found = unsafe {
+        CfGetSyncRootInfoByPath(
+            &HSTRING::from(path.as_os_str()),
+            CF_SYNC_ROOT_INFO_BASIC,
+            (&raw mut info).cast(),
+            SYNC_ROOT_INFO_SIZE,
+            None,
+        )
+    };
+    match found {
+        Ok(()) => Ok(true),
+        Err(error) if error.code() == ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT.to_hresult() => {
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn check(
@@ -161,8 +200,8 @@ mod tests {
                 "{tag:#x}"
             );
         }
-        // Recall on data access or on open, pinned, unpinned.
-        for attribute in [0x0040_0000, 0x0004_0000, 0x0008_0000, 0x0010_0000] {
+        // Recall on data access, pinned, unpinned.
+        for attribute in [0x0040_0000, 0x0008_0000, 0x0010_0000] {
             assert_eq!(
                 by_attributes(attribute, 0),
                 Some(PathCheck::Synced),
@@ -203,5 +242,37 @@ mod tests {
         assert_eq!(by_attributes(REPARSE, DEDUP), None);
         // A tag without the reparse attribute is not read.
         assert_eq!(by_attributes(0, SYMLINK), None);
+        // Extended attributes (WSL keeps its metadata in them) share their
+        // bit with "recall on open": not a cloud file.
+        assert_eq!(by_attributes(0x0004_0000, 0), None);
+    }
+
+    #[test]
+    fn a_folder_outside_any_sync_root_is_not_in_one() {
+        // Answered "no", not an error: Temp and every folder above it, up
+        // to the drive's root, and a system folder.
+        let temp = std::env::temp_dir().canonicalize().expect("temp folder");
+        for path in temp.ancestors() {
+            assert_eq!(
+                in_sync_root(path).map_err(|error| error.raw_os_error()),
+                Ok(false),
+                "{}",
+                path.display()
+            );
+        }
+        assert_eq!(in_sync_root(Path::new(r"\\?\C:\Windows")).ok(), Some(false));
+    }
+
+    /// Not a check of nogoji's code but of this PC: the OneDrive folder
+    /// (`%OneDrive%`) is a sync root and the folder above it is not. Run
+    /// with `--ignored` on a PC signed in to OneDrive.
+    #[test]
+    #[ignore = "needs this PC's OneDrive folder"]
+    fn onedrive_on_this_pc() {
+        let root = std::env::var_os("OneDrive").expect("a OneDrive folder");
+        let root = Path::new(&root).canonicalize().expect("OneDrive folder");
+        assert_eq!(in_sync_root(&root).ok(), Some(true));
+        let above = root.parent().expect("a folder above");
+        assert_eq!(in_sync_root(above).ok(), Some(false));
     }
 }

@@ -60,7 +60,9 @@ use windows::Win32::Storage::FileSystem::{
 
 use self::identity::info_by_handle;
 pub use self::identity::FileIdentity;
-pub(super) use self::install::{folders_above_are_kept, only_trusted_can_change, PathCheck};
+pub(super) use self::install::{
+    folders_above_are_kept, in_sync_root, only_trusted_can_change, PathCheck,
+};
 pub use self::rename::rename_open;
 use self::security::{
     handle, io_error, wide_path, Inherit, PrivateDescriptor, Security, UserSid, Win32Io,
