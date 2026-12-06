@@ -15,6 +15,7 @@ mod fsutil;
 mod hotkey;
 mod intent_fix_log;
 mod licenses;
+mod linecopy;
 mod log;
 mod login_item;
 mod navigation;
