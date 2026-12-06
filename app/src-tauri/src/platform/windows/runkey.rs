@@ -14,10 +14,11 @@ use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
 };
+use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RRF_RT_ANY,
+    REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY,
 };
 
 /// The name of the Run value (no existing Windows users: no migration).
@@ -42,10 +43,18 @@ const STOPPED_BIT: u8 = 0x01;
 /// asked for again.
 const READ_TRIES: usize = 3;
 
+/// A registry value as stored: its type and its data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Value {
+    pub kind: REG_VALUE_TYPE,
+    pub data: Vec<u8>,
+}
+
 /// The HKCU values the item needs. Errors are the OS's own words.
 pub trait UserValues {
-    /// The value's data; `Ok(None)` when the value or its key is missing.
-    fn read(&self, key: &str, name: &str) -> Result<Option<Vec<u8>>, String>;
+    /// The value as stored (a `REG_EXPAND_SZ` is not expanded); `Ok(None)`
+    /// when the value or its key is missing.
+    fn read(&self, key: &str, name: &str) -> Result<Option<Value>, String>;
     /// Writes a string value, creating the key if it is missing.
     fn write_string(&self, key: &str, name: &str, text: &str) -> Result<(), String>;
     /// Writes a binary value; `Ok(false)` and nothing written when the key
@@ -79,7 +88,7 @@ impl<V: UserValues> SignInItem<V> {
             return Ok(false);
         }
         let approval = self.values.read(APPROVED_KEY, RUN_VALUE_NAME)?;
-        Ok(approved(approval.as_deref()))
+        Ok(approved(approval.as_ref().map(|mark| mark.data.as_slice())))
     }
 
     /// Marks the item allowed in Task Manager, when Task Manager keeps such
@@ -98,18 +107,33 @@ impl<V: UserValues> SignInItem<V> {
         self.values.delete(RUN_KEY, RUN_VALUE_NAME)
     }
 
-    /// The Run value holds `command` (a quoted path, as [`Self::enable`]
-    /// writes it), stopped in Task Manager or not. Letter case is ignored,
-    /// as Windows ignores it in paths; anything more (an argument) or less
-    /// (no quotes) is another command. So a value written by hand in
-    /// another form reads as another copy's, and the startup refresh
-    /// keeps it: nogoji only ever writes this form.
+    /// The Run value is a `REG_SZ` holding `command` (a quoted path, as
+    /// [`Self::enable`] writes it), stopped in Task Manager or not. Letter
+    /// case is ignored as Windows ignores it in paths
+    /// ([`same_ignoring_case`]); anything more (an argument) or less (no
+    /// quotes) is another command. So a value written by hand in another
+    /// form or of another type reads as another copy's, and the startup
+    /// refresh keeps it: nogoji only ever writes this form.
     pub fn holds(&self, command: &str) -> Result<bool, String> {
-        let Some(data) = self.values.read(RUN_KEY, RUN_VALUE_NAME)? else {
+        let Some(value) = self.values.read(RUN_KEY, RUN_VALUE_NAME)? else {
             return Ok(false);
         };
-        Ok(string_data(&data).is_some_and(|held| held.to_lowercase() == command.to_lowercase()))
+        Ok(value.kind == REG_SZ
+            && string_data(&value.data).is_some_and(|held| same_ignoring_case(&held, command)))
     }
+}
+
+/// The same text ignoring letter case as the file system does
+/// (`CompareStringOrdinal`, Windows' own case table): unlike
+/// `to_lowercase`, the Kelvin sign (U+212A) is not a `k`.
+fn same_ignoring_case(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    // A Run value is far shorter than the i32 length the call takes.
+    if i32::try_from(a.len()).is_err() || i32::try_from(b.len()).is_err() {
+        return false;
+    }
+    // SAFETY: two slices alive for the call, their lengths checked above.
+    unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
 }
 
 /// Task Manager lets the item start. Its mark is a state byte, three zero
@@ -125,19 +149,20 @@ fn approved(mark: Option<&[u8]>) -> bool {
         .is_some_and(|state| state & STOPPED_BIT != 0)
 }
 
-/// The text of a string value's data (UTF-16 little-endian), without the
-/// NULs that end it; `None` for data that is not such text.
+/// The text of a string value's data (UTF-16 little-endian) up to its
+/// first NUL, as Windows reads the command it starts; `None` for data
+/// that is not such text.
 fn string_data(data: &[u8]) -> Option<String> {
     let (pairs, rest) = data.as_chunks::<2>();
     if !rest.is_empty() {
         return None;
     }
-    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-    let end = units
+    let units: Vec<u16> = pairs
         .iter()
-        .rposition(|unit| *unit != 0)
-        .map_or(0, |last| last + 1);
-    String::from_utf16(&units[..end]).ok()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    String::from_utf16(&units).ok()
 }
 
 /// A `REG_SZ` value's data: UTF-16 little-endian with its terminating NUL.
@@ -152,8 +177,11 @@ fn reg_sz(text: &str) -> Vec<u8> {
 pub struct Hkcu;
 
 impl UserValues for Hkcu {
-    fn read(&self, key: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn read(&self, key: &str, name: &str) -> Result<Option<Value>, String> {
         let (key, name) = (HSTRING::from(key), HSTRING::from(name));
+        // Any type, as stored: a REG_EXPAND_SZ is neither expanded nor
+        // reported as REG_SZ.
+        let flags = RRF_RT_ANY | RRF_NOEXPAND;
         for _ in 0..READ_TRIES {
             let mut size = 0u32;
             // SAFETY: a size query: no buffer, a valid out-pointer.
@@ -162,7 +190,7 @@ impl UserValues for Hkcu {
                     HKEY_CURRENT_USER,
                     &key,
                     &name,
-                    RRF_RT_ANY,
+                    flags,
                     None,
                     None,
                     Some(&raw mut size),
@@ -174,14 +202,16 @@ impl UserValues for Hkcu {
                 other => return Err(os_message(other)),
             }
             let mut data = vec![0u8; size as usize];
-            // SAFETY: the buffer is writable for `size` bytes, as passed.
+            let mut kind = REG_VALUE_TYPE::default();
+            // SAFETY: the buffer is writable for `size` bytes, as passed;
+            // the type and size are valid out-pointers.
             let status = unsafe {
                 RegGetValueW(
                     HKEY_CURRENT_USER,
                     &key,
                     &name,
-                    RRF_RT_ANY,
-                    None,
+                    flags,
+                    Some(&raw mut kind),
                     Some(data.as_mut_ptr().cast()),
                     Some(&raw mut size),
                 )
@@ -189,7 +219,7 @@ impl UserValues for Hkcu {
             match status {
                 ERROR_SUCCESS => {
                     data.truncate(size as usize);
-                    return Ok(Some(data));
+                    return Ok(Some(Value { kind, data }));
                 }
                 ERROR_FILE_NOT_FOUND => return Ok(None),
                 // It grew in between: ask again.

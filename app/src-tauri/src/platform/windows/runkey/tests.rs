@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use windows::Win32::System::Registry::{REG_EXPAND_SZ, REG_MULTI_SZ};
+
 use super::*;
 
 #[test]
@@ -9,6 +11,26 @@ fn a_string_value_is_utf16_with_its_nul() {
     // A kanji is one unit, low byte first.
     assert_eq!(reg_sz("漢"), vec![0x22, 0x6F, 0, 0]);
     assert_eq!(reg_sz(""), vec![0, 0]);
+}
+
+#[test]
+fn a_string_values_text_ends_before_its_nuls() {
+    // Several NULs at the end, as a value written with a padded size.
+    assert_eq!(string_data(b"a\0b\0\0\0\0\0\0\0").as_deref(), Some("ab"));
+    // None at all: RegGetValueW adds one, but a value may lack it.
+    assert_eq!(string_data(b"a\0b\0").as_deref(), Some("ab"));
+    assert_eq!(string_data(b"").as_deref(), Some(""));
+    // The text ends at the first NUL, as Windows reads the command.
+    assert_eq!(string_data(b"a\0\0\0b\0\0\0").as_deref(), Some("a"));
+}
+
+#[test]
+fn letter_case_is_ignored_as_the_file_system_ignores_it() {
+    assert!(same_ignoring_case(r"C:\Kit\N.exe", r"c:\kIT\n.EXE"));
+    assert!(same_ignoring_case("ÄÖ", "äö"));
+    // The Kelvin sign lowercases to `k`, but Windows keeps it apart.
+    assert!(!same_ignoring_case("\u{212A}it", "kit"));
+    assert!(!same_ignoring_case("kit", "kit "));
 }
 
 /// One registry call of the fake, to fail on demand and to see the
@@ -26,7 +48,7 @@ enum Call {
 #[derive(Default)]
 struct FakeValues {
     keys: RefCell<BTreeSet<String>>,
-    values: RefCell<BTreeMap<(String, String), Vec<u8>>>,
+    values: RefCell<BTreeMap<(String, String), Value>>,
     /// The call that fails, if any.
     failing: Option<Call>,
     /// The writes made, in order.
@@ -49,18 +71,27 @@ impl FakeValues {
         }
     }
 
+    /// Stores a binary value, as Task Manager writes its marks.
     fn put(&self, key: &str, name: &str, data: &[u8]) {
+        self.put_typed(key, name, REG_BINARY, data);
+    }
+
+    fn put_typed(&self, key: &str, name: &str, kind: REG_VALUE_TYPE, data: &[u8]) {
         self.keys.borrow_mut().insert(key.to_owned());
-        self.values
-            .borrow_mut()
-            .insert((key.to_owned(), name.to_owned()), data.to_vec());
+        self.values.borrow_mut().insert(
+            (key.to_owned(), name.to_owned()),
+            Value {
+                kind,
+                data: data.to_vec(),
+            },
+        );
     }
 
     fn get(&self, key: &str, name: &str) -> Option<Vec<u8>> {
         self.values
             .borrow()
             .get(&(key.to_owned(), name.to_owned()))
-            .cloned()
+            .map(|value| value.data.clone())
     }
 
     fn call(&self, call: Call) -> Result<(), String> {
@@ -75,13 +106,17 @@ impl FakeValues {
 }
 
 impl UserValues for FakeValues {
-    fn read(&self, key: &str, name: &str) -> Result<Option<Vec<u8>>, String> {
+    fn read(&self, key: &str, name: &str) -> Result<Option<Value>, String> {
         self.call(Call::Read)?;
-        Ok(self.get(key, name))
+        Ok(self
+            .values
+            .borrow()
+            .get(&(key.to_owned(), name.to_owned()))
+            .cloned())
     }
     fn write_string(&self, key: &str, name: &str, text: &str) -> Result<(), String> {
         self.call(Call::WriteString)?;
-        self.put(key, name, &reg_sz(text));
+        self.put_typed(key, name, REG_SZ, &reg_sz(text));
         Ok(())
     }
     fn write_bytes_if_key_exists(
@@ -190,9 +225,26 @@ fn the_held_command_is_compared_without_letter_case_but_whole() {
     assert_eq!(item.holds(COMMAND), Ok(true));
     item.enable(&format!("{COMMAND} --hidden")).expect("enable");
     assert_eq!(item.holds(COMMAND), Ok(false));
+    // Anything after a NUL is not read, by Windows or here.
+    let mut padded = reg_sz(COMMAND);
+    padded.extend(reg_sz(" --hidden"));
+    item.values
+        .put_typed(RUN_KEY, RUN_VALUE_NAME, REG_SZ, &padded);
+    assert_eq!(item.holds(COMMAND), Ok(true));
     // Not text: an odd number of bytes.
-    item.values.put(RUN_KEY, RUN_VALUE_NAME, &[0x22, 0, 0x43]);
+    item.values
+        .put_typed(RUN_KEY, RUN_VALUE_NAME, REG_SZ, &[0x22, 0, 0x43]);
     assert_eq!(item.holds(COMMAND), Ok(false));
+}
+
+#[test]
+fn only_a_plain_string_value_is_held() {
+    let item = item(FakeValues::default());
+    for kind in [REG_SZ, REG_EXPAND_SZ, REG_BINARY, REG_MULTI_SZ] {
+        item.values
+            .put_typed(RUN_KEY, RUN_VALUE_NAME, kind, &reg_sz(COMMAND));
+        assert_eq!(item.holds(COMMAND), Ok(kind == REG_SZ), "{kind:?}");
+    }
 }
 
 #[test]
@@ -234,7 +286,7 @@ fn disable_removes_only_the_run_value() {
 #[test]
 fn a_value_stopped_in_task_manager_is_off() {
     let values = FakeValues::default();
-    values.put(RUN_KEY, RUN_VALUE_NAME, &reg_sz(COMMAND));
+    values.put_typed(RUN_KEY, RUN_VALUE_NAME, REG_SZ, &reg_sz(COMMAND));
     values.put(APPROVED_KEY, RUN_VALUE_NAME, &STOPPED);
     assert_eq!(item(values).is_enabled(), Ok(false));
 }
