@@ -6,7 +6,10 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
+use objc2_app_kit::{
+    NSPasteboard, NSPasteboardContentsOptions, NSPasteboardItem, NSPasteboardTypeString,
+    NSPasteboardWriting,
+};
 use objc2_foundation::{NSArray, NSData, NSString};
 
 use crate::platform::{ChangeCount, Restored};
@@ -200,8 +203,10 @@ pub fn read_string(pasteboard: &NSPasteboard) -> Option<String> {
 }
 
 /// Writes `text` together with the clipboard-manager opt-out marker types on
-/// the same item. The item is built before the pasteboard is cleared.
-/// Returns the new changeCount.
+/// the same item. The item is built before the pasteboard is cleared. The
+/// text stays on this Mac: it is not offered to the user's other devices
+/// through Universal Clipboard (`CurrentHostOnly`). Returns the new
+/// changeCount.
 pub fn write_transient_string(
     pasteboard: &NSPasteboard,
     text: &str,
@@ -217,7 +222,9 @@ pub fn write_transient_string(
             return Err(PasteboardError::SetDataFailed);
         }
     }
-    pasteboard.clearContents();
+    // Clears the pasteboard like `clearContents`, and keeps what follows on
+    // this Mac.
+    pasteboard.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
     write_objects(pasteboard, &[ProtocolObject::from_retained(item)])
 }
 
