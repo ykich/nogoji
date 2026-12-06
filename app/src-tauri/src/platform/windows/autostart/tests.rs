@@ -478,6 +478,11 @@ fn the_same_path_ignores_case_and_the_verbatim_prefix_only() {
     assert!(!same(r"S:\nogoji", r"\\?\C:\Program Files\nogoji"));
     assert!(!same(r"C:\Program Files", r"C:\Program Files\nogoji"));
     assert!(!same(r"C:\Apps\nogoji", r"\\?\C:\Apps.\nogoji"));
+    // The Kelvin sign lowercases to `k`, but Windows keeps the two apart,
+    // either way round.
+    assert!(!same(r"C:\Kit\nogoji", "C:\\\u{212A}it\\nogoji"));
+    assert!(!same("C:\\\u{212A}it\\nogoji", r"C:\kit\nogoji"));
+    assert!(same(r"C:\ÄÖ\nogoji", r"c:\äö\NOGOJI"));
 }
 
 #[test]

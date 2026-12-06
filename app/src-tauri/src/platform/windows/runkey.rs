@@ -14,12 +14,13 @@ use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
 };
-use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_BINARY, REG_OPTION_NON_VOLATILE, REG_SZ,
     REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY,
 };
+
+use super::same_ignoring_case;
 
 /// The name of the Run value (no existing Windows users: no migration).
 pub const RUN_VALUE_NAME: &str = "nogoji";
@@ -113,7 +114,9 @@ impl<V: UserValues> SignInItem<V> {
     /// ([`same_ignoring_case`]); anything more (an argument) or less (no
     /// quotes) is another command. So a value written by hand in another
     /// form or of another type reads as another copy's, and the startup
-    /// refresh keeps it: nogoji only ever writes this form.
+    /// refresh keeps it: nogoji only ever writes this form. That includes
+    /// a `REG_EXPAND_SZ` written by hand with the very same path: it is
+    /// not nogoji's, on purpose.
     pub fn holds(&self, command: &str) -> Result<bool, String> {
         let Some(value) = self.values.read(RUN_KEY, RUN_VALUE_NAME)? else {
             return Ok(false);
@@ -121,19 +124,6 @@ impl<V: UserValues> SignInItem<V> {
         Ok(value.kind == REG_SZ
             && string_data(&value.data).is_some_and(|held| same_ignoring_case(&held, command)))
     }
-}
-
-/// The same text ignoring letter case as the file system does
-/// (`CompareStringOrdinal`, Windows' own case table): unlike
-/// `to_lowercase`, the Kelvin sign (U+212A) is not a `k`.
-fn same_ignoring_case(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
-    // A Run value is far shorter than the i32 length the call takes.
-    if i32::try_from(a.len()).is_err() || i32::try_from(b.len()).is_err() {
-        return false;
-    }
-    // SAFETY: two slices alive for the call, their lengths checked above.
-    unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
 }
 
 /// Task Manager lets the item start. Its mark is a state byte, three zero

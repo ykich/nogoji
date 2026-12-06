@@ -47,7 +47,7 @@ use windows::Win32::UI::Shell::{
 pub use self::account::account_check;
 use self::kept::{install_kept, Kept};
 pub use super::runkey::SignInItem;
-use super::win32_path;
+use super::{same_ignoring_case, win32_path};
 
 mod account;
 mod kept;
@@ -354,15 +354,15 @@ fn same_path(a: &Path, b: &Path) -> bool {
             .all(|(a, b)| same_component(a, b))
 }
 
-/// Simple lowercasing, not Windows' own case table: a name that only
-/// Windows would call equal is treated as different, which refuses. The
-/// executable's path is UTF-8 by then (`location_check` asks
+/// Letter case ignored as the file system ignores it
+/// ([`same_ignoring_case`]), so the Kelvin sign is not a `k` here either.
+/// The executable's path is UTF-8 by then (`location_check` asks
 /// [`run_command`] first, and `win32_path` rejects anything else); a name
 /// that is not UTF-8 is never equal to anything, so no lossy conversion
 /// can make two names match.
 fn same_component(a: Component, b: Component) -> bool {
     match (a.as_os_str().to_str(), b.as_os_str().to_str()) {
-        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        (Some(a), Some(b)) => same_ignoring_case(a, b),
         _ => false,
     }
 }

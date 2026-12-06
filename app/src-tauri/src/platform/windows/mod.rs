@@ -97,6 +97,20 @@ fn win32_path(path: &std::path::Path) -> Option<&std::path::Path> {
         .map(std::path::Path::new)
 }
 
+/// The same text ignoring letter case as the file system does
+/// (`CompareStringOrdinal`, Windows' own case table): unlike
+/// `to_lowercase`, the Kelvin sign (U+212A) is not a `k`.
+fn same_ignoring_case(a: &str, b: &str) -> bool {
+    use windows::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+    let (a, b): (Vec<u16>, Vec<u16>) = (a.encode_utf16().collect(), b.encode_utf16().collect());
+    // The call takes i32 lengths; a path or a Run value is far shorter.
+    if i32::try_from(a.len()).is_err() || i32::try_from(b.len()).is_err() {
+        return false;
+    }
+    // SAFETY: two slices alive for the call, their lengths checked above.
+    unsafe { CompareStringOrdinal(&a, &b, true) == CSTR_EQUAL }
+}
+
 /// A Tauri or Win32 call that placing the window needed did not complete.
 #[derive(Debug)]
 pub enum CallError {
