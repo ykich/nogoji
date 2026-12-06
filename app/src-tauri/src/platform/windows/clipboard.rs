@@ -4,8 +4,10 @@
 //! can write.
 //!
 //! The change count is `GetClipboardSequenceNumber`, which moves on every
-//! change by anyone. Nothing is ever logged but format names and sizes.
+//! change by anyone. Nothing is ever logged but format names and sizes,
+//! and, after nogoji's copy, which program wrote the clipboard.
 
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -13,15 +15,17 @@ use tauri::AppHandle;
 use windows::core::w;
 use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, HWND};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    CloseClipboard, GetClipboardOwner, GetClipboardSequenceNumber, OpenClipboard,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
 };
 
+use super::apps;
 use super::clipdata;
 use super::clipsnap::{self, ClipboardSnapshot};
 use super::linecopy;
+use crate::log;
 use crate::platform::{ChangeCount, RestoreReport, TextRead, WriteFailed};
 
 /// How often, and how far apart, opening the clipboard is tried while
@@ -177,13 +181,74 @@ pub fn snapshot(_app: &AppHandle) -> Result<ClipboardSnapshot, ClipboardCallErro
 /// The text, the sequence number and the line-copy mark, all read while
 /// the clipboard is open, so they belong to the same copy. The mark is
 /// set even without text; the caller lets it win.
+///
+/// It is called only after nogoji's own Ctrl+C, once the sequence number
+/// has moved, so it also logs which program wrote the clipboard: the owner
+/// is taken before the text is read, and named and logged once the
+/// clipboard is closed again (see [`log_writer_once`]).
 pub fn read_text(_app: &AppHandle) -> Result<TextRead, ClipboardCallError> {
-    let open = Open::new()?;
-    Ok(TextRead {
-        text: clipsnap::read_text(&open),
-        change_count: sequence_number(),
-        from_empty_selection: linecopy::from_empty_selection(&open),
-    })
+    let (read, owner) = {
+        let open = Open::new()?;
+        let owner = owner_now(&open);
+        let read = TextRead {
+            text: clipsnap::read_text(&open),
+            change_count: sequence_number(),
+            from_empty_selection: linecopy::from_empty_selection(&open),
+        };
+        (read, owner)
+    };
+    log_writer_once(owner, read.change_count);
+    Ok(read)
+}
+
+/// Who owned the clipboard when it was read.
+#[derive(Debug, Clone, Copy)]
+enum Owner {
+    /// No owner window: written with `OpenClipboard(NULL)`, or its owner
+    /// window is gone. nogoji's own writes read so too (its owner window
+    /// is destroyed when the clipboard is closed).
+    Null,
+    /// The query failed, with Windows' error number.
+    Error(i32),
+    /// The owner window's process (0: the window went away in between).
+    Process(u32),
+}
+
+/// Only the two quick queries, while the clipboard is open (`_open`
+/// proves it), so nobody else is kept waiting.
+fn owner_now(_open: &Open) -> Owner {
+    // SAFETY: a plain query; the clipboard is open, so the owner cannot
+    // change while it is read.
+    match unsafe { GetClipboardOwner() } {
+        Ok(owner) if !owner.is_invalid() => Owner::Process(apps::window_pid(owner)),
+        Ok(_) => Owner::Null,
+        Err(error) if error.code().is_ok() => Owner::Null,
+        Err(error) => Owner::Error(os_error(&error)),
+    }
+}
+
+/// The sequence number whose writer was last logged, so reading the same
+/// state twice gives one line. A count that moved in between (a clipboard
+/// tool writing after the target, say) is a new state and gets its own
+/// line, not tied to the same Ctrl+C.
+static WRITER_LOGGED_FOR: AtomicIsize = AtomicIsize::new(0);
+
+/// Logs who wrote the clipboard: `owner=null`, `owner=error code=N`,
+/// `owner=gone`, or nogoji, the target's process or another process with
+/// the program's and the target's file names. A measurement for now:
+/// nothing is refused on it. A copy seen only after the wait timed out
+/// (`copy: LATE`) is not read here and gets no line.
+fn log_writer_once(owner: Owner, change_count: ChangeCount) {
+    if WRITER_LOGGED_FOR.swap(change_count, Ordering::Relaxed) == change_count {
+        return;
+    }
+    let writer = match owner {
+        Owner::Null => "owner=null".to_owned(),
+        Owner::Error(code) => format!("owner=error code={code}"),
+        Owner::Process(0) => "owner=gone".to_owned(),
+        Owner::Process(pid) => apps::clipboard_writer(pid),
+    };
+    log::line(&format!("copy writer {writer} change_count={change_count}"));
 }
 
 /// Writes `text` with the formats that keep it out of the clipboard

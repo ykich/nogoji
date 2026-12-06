@@ -235,8 +235,67 @@ pub(super) fn class_name(hwnd: HWND) -> Option<String> {
     Some(String::from_utf16_lossy(buffer.get(..len)?))
 }
 
+/// Whose process wrote the clipboard, as the log names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Writer {
+    /// nogoji itself.
+    Nogoji,
+    /// The process drawing the target's content (for a UWP app its own
+    /// process, not the frame host all UWP apps share).
+    SameProcess,
+    /// Any other process (a helper, a clipboard tool, another program).
+    OtherProcess,
+}
+
+impl Writer {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Nogoji => "nogoji",
+            Self::SameProcess => "same-process",
+            Self::OtherProcess => "other-process",
+        }
+    }
+}
+
+fn writer_kind(owner_pid: u32, own_pid: u32, target_pids: &[u32]) -> Writer {
+    if owner_pid == own_pid {
+        Writer::Nogoji
+    } else if target_pids.contains(&owner_pid) {
+        Writer::SameProcess
+    } else {
+        Writer::OtherProcess
+    }
+}
+
+/// For the log after nogoji's copy, with the clipboard closed again: whose
+/// process `owner_pid` (the clipboard owner window's) is, that program's
+/// file name, and the target's (file names only, never a path or text).
+/// The target is [`last_target_window`]: the hotkey's target, unless the
+/// user switched programs before the copy; `target=<unknown>` when its
+/// content process cannot be found (a window that is gone, a suspended
+/// UWP app).
+pub(super) fn clipboard_writer(owner_pid: u32) -> String {
+    let target = last_target_window();
+    let content = content_process(target, window_pid(target)).filter(|pid| *pid != 0);
+    let kind = writer_kind(owner_pid, std::process::id(), content.as_slice());
+    format!(
+        "owner={} program={} target={}",
+        kind.label(),
+        loggable_name(owner_pid),
+        content.map_or_else(|| UNKNOWN_PROGRAM.to_owned(), loggable_name)
+    )
+}
+
+/// The process's file name as the log shows it.
+fn loggable_name(pid: u32) -> String {
+    program_name(pid).map_or_else(
+        || UNKNOWN_PROGRAM.to_owned(),
+        |name| loggable_program(&name),
+    )
+}
+
 /// The process that owns `hwnd` (0 for no window).
-fn window_pid(hwnd: HWND) -> u32 {
+pub(super) fn window_pid(hwnd: HWND) -> u32 {
     let mut pid = 0u32;
     // SAFETY: `pid` is a valid out-pointer; a stale handle leaves it 0.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
@@ -323,6 +382,19 @@ pub(super) fn target_for_test(pid: u32, content_pid: u32, program: Option<&str>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clipboard_writer_is_named_by_whose_process_it_is() {
+        let (own, target, content) = (10, 20, 21);
+        let targets = [target, content];
+        assert_eq!(writer_kind(own, own, &targets), Writer::Nogoji);
+        assert_eq!(writer_kind(target, own, &targets), Writer::SameProcess);
+        assert_eq!(writer_kind(content, own, &targets), Writer::SameProcess);
+        assert_eq!(writer_kind(30, own, &targets), Writer::OtherProcess);
+        // No target known: anyone else is another process.
+        assert_eq!(writer_kind(target, own, &[]), Writer::OtherProcess);
+        assert_eq!(Writer::SameProcess.label(), "same-process");
+    }
 
     fn target(hwnd: isize, pid: u32, program: &str) -> Target {
         Target {
