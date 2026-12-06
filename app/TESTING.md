@@ -154,6 +154,9 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 | `window: placed on display N` | ウィンドウをマウスのある画面（N 番目）に置いた |
 | `strength ... applied: stage-1 threshold N` | 作業スレッドが、次の文章の前に新しい強さをモデルに当てた（読み込み直しはしない） |
 | `feedback not saved: ...` | 記録を保存できなかった（ウィンドウにも「記録を保存できませんでした。」と出る。貼り付けはする） |
+| `field_at_copy=readable role=... ms=` / `field_at_copy=unreadable ms=` | コピーの前に、入力欄（AX の要素）を読めたか。role は要素の種類だけ |
+| `field_check=same\|different\|unreadable\|copy-unreadable copy_role= now_role= waited_ms=` | 貼る直前に、コピーのときと同じ入力欄か確かめた結果。`different` と `unreadable` は貼り付けを中止した（`PasteAborted(FieldChanged)` / `PasteAborted(FieldUnknown)`）。`copy-unreadable` はコピーのときに読めなかったので、確かめずに貼った |
+| `clipboard: dropped unreadable format EnterpriseDataProtectionId` | Windows だけ。読み取れなかったこの 1 つの形式を外して、残りを退避・復元した（エラーではない） |
 | `refocus ms=` | ウィンドウを閉じてから、元のアプリが最前面に戻るまでの時間 |
 | `paste ...` | 貼り付け |
 | `restore ... attempts= types_without_data= failed_types=` | クリップボードの復元 |
@@ -287,6 +290,9 @@ src-tauri/target/debug/bundle/macos/nogoji.app/Contents/MacOS/nogoji
 |---|---|---|---|
 | N1 | ケース A で結果が出たら、ウィンドウを開いたまま別のアプリで何かをコピー（例: Finder でファイルを選んで Cmd+C）→ nogoji のウィンドウをクリック → Enter | ウィンドウに「ウィンドウを開いている間にクリップボードが変わったため、貼り付けを中止しました。」が約 2.5 秒出て、自動で閉じる。文章は変わらない。ログは `outcome=PasteAborted(ClipboardChanged)` | |
 | N2 | N1 の知らせが出ている間に、元のアプリで文字を打つ | 打った文字は元のアプリに入る（知らせがキー入力を奪わない） | |
+| N3 | メールの本文で文を選んでショートカット → 結果が出たら件名の欄をクリック → nogoji のウィンドウで Enter | 貼り付けない。「入力欄が切り替わっていたため、貼り付けを中止しました。修正後の文章はクリップボードにあります。」が約 4 秒出る。件名で Cmd+V すると修正後の文章が入る。ログは `field_check=different` と `outcome=PasteAborted(FieldChanged)` | |
+| N4 | テキストエディット・メモ・Safari・Chrome・Slack・VS Code で、ふつうに直して貼る | どれも貼れる。ログの `field_check=` は `same`（または `copy-unreadable`）で、`different` も `unreadable` も出ない | |
+| N5 | Windows だけ。メモ帳でコピーした直後に、メモ帳で文を選んでショートカット | ふつうに直して貼れる。そのあと Ctrl+V で、前にコピーした文が戻る。ログに `dropped unreadable format EnterpriseDataProtectionId` が出ることがある | |
 
 ### 4.8 処理中の終了
 
