@@ -235,6 +235,176 @@ fn the_default_folders_are_all_named_on_this_pc() {
     );
 }
 
+/// Where Windows names each default folder in the tests below.
+fn named(id: &GUID) -> Option<PathBuf> {
+    let path = if *id == FOLDERID_UserProgramFiles {
+        r"C:\Users\someone\AppData\Local\Programs"
+    } else if *id == FOLDERID_ProgramFiles {
+        r"C:\Program Files"
+    } else if *id == FOLDERID_ProgramFilesX86 {
+        r"C:\Program Files (x86)"
+    } else if *id == FOLDERID_LocalAppData {
+        r"C:\Users\someone\AppData\Local"
+    } else {
+        return None;
+    };
+    Some(PathBuf::from(path))
+}
+
+/// Every default folder but the one with `id` is named.
+fn named_but(id: GUID) -> impl Fn(&GUID) -> Option<PathBuf> {
+    move |asked: &GUID| (*asked != id).then(|| named(asked)).flatten()
+}
+
+/// Resolves each path to its own verbatim form, but `failing` to `kind`.
+fn resolve_but(
+    failing: &'static str,
+    kind: std::io::ErrorKind,
+) -> impl Fn(&Path) -> std::io::Result<PathBuf> {
+    move |path: &Path| {
+        if path == Path::new(failing) {
+            Err(std::io::Error::from(kind))
+        } else {
+            Ok(PathBuf::from(format!(r"\\?\{}", path.display())))
+        }
+    }
+}
+
+/// Resolves each path to its own verbatim form, but `moved` to another
+/// folder.
+fn resolve_elsewhere(moved: &'static str) -> impl Fn(&Path) -> std::io::Result<PathBuf> {
+    move |path: &Path| {
+        if path == Path::new(moved) {
+            Ok(PathBuf::from(r"\\?\D:\Elsewhere"))
+        } else {
+            resolve_but(NOTHING_FAILS, std::io::ErrorKind::NotFound)(path)
+        }
+    }
+}
+
+const NOTHING_FAILS: &str = r"Z:\none";
+
+/// The known folders in the order they are listed, and the path each
+/// default folder has before it is resolved.
+const IDS: [GUID; 4] = [
+    FOLDERID_UserProgramFiles,
+    FOLDERID_ProgramFiles,
+    FOLDERID_ProgramFilesX86,
+    FOLDERID_LocalAppData,
+];
+const NAMED: [&str; 4] = [
+    r"C:\Users\someone\AppData\Local\Programs",
+    r"C:\Program Files",
+    r"C:\Program Files (x86)",
+    r"C:\Users\someone\AppData\Local\nogoji",
+];
+
+/// Each folder's path and depth, to compare.
+fn listed(folders: &[InstallFolder]) -> Vec<(PathBuf, usize)> {
+    folders
+        .iter()
+        .map(|folder| (folder.path.clone(), folder.depth))
+        .collect()
+}
+
+/// Every default folder by its canonical path and depth, but the one at
+/// `left_out` (`None`: all).
+fn found_but(left_out: Option<usize>) -> Vec<(PathBuf, usize)> {
+    let depths = [
+        PROGRAM_FOLDER_DEPTH,
+        PROGRAM_FOLDER_DEPTH,
+        PROGRAM_FOLDER_DEPTH,
+        NSIS_PER_USER_DEPTH,
+    ];
+    NAMED
+        .iter()
+        .zip(depths)
+        .enumerate()
+        .filter(|(index, _)| Some(*index) != left_out)
+        .map(|(_, (path, depth))| (PathBuf::from(format!(r"\\?\{path}")), depth))
+        .collect()
+}
+
+#[test]
+fn each_default_folder_found_is_kept_by_its_canonical_path() {
+    let resolve = resolve_but(NOTHING_FAILS, std::io::ErrorKind::NotFound);
+    let known = known_install_folders_in(named, &resolve).expect("all named");
+    assert_eq!(listed(&known), found_but(None));
+    assert_eq!(
+        listed(&install_folders_in(named, &resolve)),
+        found_but(None)
+    );
+}
+
+#[test]
+fn a_folder_windows_cannot_name_makes_the_list_unknown() {
+    let resolve = resolve_but(NOTHING_FAILS, std::io::ErrorKind::NotFound);
+    for (index, id) in IDS.into_iter().enumerate() {
+        assert!(known_install_folders_in(named_but(id), &resolve).is_none());
+        // Turning the item on reads the others, as before.
+        assert_eq!(
+            listed(&install_folders_in(named_but(id), &resolve)),
+            found_but(Some(index))
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_cannot_be_resolved_makes_the_list_unknown() {
+    for kind in [
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::Other,
+    ] {
+        for (index, path) in NAMED.into_iter().enumerate() {
+            let resolve = resolve_but(path, kind);
+            assert!(known_install_folders_in(named, &resolve).is_none());
+            assert_eq!(
+                listed(&install_folders_in(named, &resolve)),
+                found_but(Some(index))
+            );
+        }
+    }
+}
+
+#[test]
+fn a_missing_folder_is_left_out() {
+    for (index, path) in NAMED.into_iter().enumerate() {
+        let resolve = resolve_but(path, std::io::ErrorKind::NotFound);
+        let known = known_install_folders_in(named, &resolve).expect("all named");
+        assert_eq!(listed(&known), found_but(Some(index)));
+        assert_eq!(
+            listed(&install_folders_in(named, &resolve)),
+            found_but(Some(index))
+        );
+    }
+}
+
+#[test]
+fn a_folder_reached_through_another_name_is_left_out() {
+    for (index, path) in NAMED.into_iter().enumerate() {
+        let resolve = resolve_elsewhere(path);
+        let known = known_install_folders_in(named, &resolve).expect("all named");
+        assert_eq!(listed(&known), found_but(Some(index)));
+        assert_eq!(
+            listed(&install_folders_in(named, &resolve)),
+            found_but(Some(index))
+        );
+    }
+}
+
+/// A folder left out as not there does not hide one that failed.
+#[test]
+fn a_failure_is_unknown_beside_a_folder_left_out() {
+    let resolve = |path: &Path| {
+        if path == Path::new(NAMED[3]) {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        } else {
+            resolve_elsewhere(NAMED[1])(path)
+        }
+    };
+    assert!(known_install_folders_in(named, resolve).is_none());
+}
+
 /// The real folder check, on a folder that is not a default one: an exe
 /// next to a file others may change.
 #[test]

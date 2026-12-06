@@ -116,7 +116,10 @@ pub enum LocationProblem {
     /// restarts.
     UserUnknown,
     /// Some permission of the install folder could not be read: refused,
-    /// but nothing was found unsafe, so an item already on is kept.
+    /// but nothing was found unsafe. An item already there is kept in a
+    /// default folder; outside one, the startup refresh removes it when
+    /// it points here and the default folders are all known (see
+    /// [`unsafe_location`]).
     PermissionsUnreadable,
     /// The install folder, a folder above it or a file in it is kept in
     /// sync by a cloud service (OneDrive and the like), which writes what
@@ -194,13 +197,14 @@ pub fn location_check(exe: &Path, _home: &Path) -> Result<(), LocationProblem> {
 ///   turned on now, and a sync client nogoji cannot detect may be behind
 ///   it. In a default folder that is `None`: the item is kept, as the
 ///   reason may pass. So is it when the default folders could not all be
-///   named ([`known_install_folders`]): removing is not undone, so a
+///   named and resolved ([`known_install_folders`]): removing is not
+///   undone, so a
 ///   passing failure there must not read as "not a default folder".
 /// - `None` for a folder found safe, wherever it is.
 pub fn unsafe_location(exe: &Path) -> Option<LocationProblem> {
     let folders = known_install_folders();
     if folders.is_none() {
-        log::line("sign-in item: the default folders could not all be named");
+        log::line("sign-in item: the default folders could not all be named and resolved");
     }
     unsafe_location_in(exe, folders.as_deref(), install_kept)
 }
@@ -296,51 +300,91 @@ impl InstallFolder {
     }
 }
 
-/// The program folders and the per-user installer's folder. A folder
-/// Windows cannot name, that does not exist, or that is reached through
-/// another name (its canonical path differs) is left out.
-fn install_folders() -> Vec<InstallFolder> {
+/// What became of one default folder.
+#[derive(Debug)]
+enum DefaultFolder {
+    /// It exists under its own name: its canonical path.
+    Found(InstallFolder),
+    /// It does not exist (`%LOCALAPPDATA%\nogoji` with no per-user
+    /// install, say), or is reached through another name (its canonical
+    /// path differs): never a default folder.
+    NotThere,
+    /// Windows could not name it, or its path could not be resolved.
+    Unknown,
+}
+
+/// The program folders and the per-user installer's folder, each as a
+/// [`DefaultFolder`]: the one list both [`install_folders`] and
+/// [`known_install_folders`] read. Windows names a folder through
+/// `lookup` and `canonicalize` resolves it, so the tests need neither.
+fn default_folders_in(
+    lookup: impl Fn(&GUID) -> Option<PathBuf>,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Vec<DefaultFolder> {
     let programs = PROGRAM_FOLDERS
         .iter()
-        .filter_map(known_folder)
-        .map(|path| (path, PROGRAM_FOLDER_DEPTH));
-    let per_user = known_folder(&FOLDERID_LocalAppData)
-        .map(|local| (local.join(NSIS_PER_USER_FOLDER), NSIS_PER_USER_DEPTH));
+        .map(|id| (lookup(id), PROGRAM_FOLDER_DEPTH));
+    let per_user = lookup(&FOLDERID_LocalAppData).map(|local| local.join(NSIS_PER_USER_FOLDER));
     programs
-        .chain(per_user)
-        .filter_map(|(path, depth)| {
-            let canonical = path.canonicalize().ok()?;
-            same_path(&path, &canonical).then_some(InstallFolder {
-                path: canonical,
-                depth,
-            })
+        .chain(std::iter::once((per_user, NSIS_PER_USER_DEPTH)))
+        .map(|(path, depth)| {
+            let Some(path) = path else {
+                return DefaultFolder::Unknown;
+            };
+            match canonicalize(&path) {
+                Ok(canonical) if same_path(&path, &canonical) => {
+                    DefaultFolder::Found(InstallFolder {
+                        path: canonical,
+                        depth,
+                    })
+                }
+                Ok(_) => DefaultFolder::NotThere,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    DefaultFolder::NotThere
+                }
+                Err(_) => DefaultFolder::Unknown,
+            }
         })
         .collect()
 }
 
-/// [`install_folders`], but `None` unless each one was found or is known
-/// to be missing: Windows named every folder, and each either resolved or
-/// does not exist (`%LOCALAPPDATA%\nogoji` with no per-user install, say).
-/// For removing an item, where a folder dropped by a passing failure
-/// would be read as "not a default folder".
+/// The default folders found. One Windows cannot name or resolve is left
+/// out too: turning the item on is refused for an exe there, which a
+/// later try may pass.
+fn install_folders() -> Vec<InstallFolder> {
+    install_folders_in(known_folder, |path: &Path| path.canonicalize())
+}
+
+fn install_folders_in(
+    lookup: impl Fn(&GUID) -> Option<PathBuf>,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Vec<InstallFolder> {
+    default_folders_in(lookup, canonicalize)
+        .into_iter()
+        .filter_map(|folder| match folder {
+            DefaultFolder::Found(found) => Some(found),
+            DefaultFolder::NotThere | DefaultFolder::Unknown => None,
+        })
+        .collect()
+}
+
+/// The default folders found, but `None` if any is
+/// [`DefaultFolder::Unknown`]. For removing an item, where a folder
+/// dropped by a passing failure would be read as "not a default folder".
 fn known_install_folders() -> Option<Vec<InstallFolder>> {
-    let mut named = Vec::new();
-    for id in &PROGRAM_FOLDERS {
-        named.push((known_folder(id)?, PROGRAM_FOLDER_DEPTH));
-    }
-    let local = known_folder(&FOLDERID_LocalAppData)?;
-    named.push((local.join(NSIS_PER_USER_FOLDER), NSIS_PER_USER_DEPTH));
+    known_install_folders_in(known_folder, |path: &Path| path.canonicalize())
+}
+
+fn known_install_folders_in(
+    lookup: impl Fn(&GUID) -> Option<PathBuf>,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Option<Vec<InstallFolder>> {
     let mut folders = Vec::new();
-    for (path, depth) in named {
-        match path.canonicalize() {
-            Ok(canonical) if same_path(&path, &canonical) => folders.push(InstallFolder {
-                path: canonical,
-                depth,
-            }),
-            // Reached through another name: never a default folder.
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+    for folder in default_folders_in(lookup, canonicalize) {
+        match folder {
+            DefaultFolder::Found(found) => folders.push(found),
+            DefaultFolder::NotThere => {}
+            DefaultFolder::Unknown => return None,
         }
     }
     Some(folders)

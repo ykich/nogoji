@@ -31,10 +31,13 @@ pub(super) enum Kept {
     /// A path is kept in sync by a cloud service: refused, and unsafe.
     Synced,
     /// More than [`MAX_ENTRIES`] entries: refused; waiting does not help.
+    /// An item already there is treated as for [`Kept::Unknown`].
     TooMany,
     /// Some path could not be read (a passing error, a folder above the
-    /// user may not read): refused, but nothing was found unsafe, so an
-    /// item already there is kept.
+    /// user may not read): refused, but nothing was found unsafe. An item
+    /// already there is kept in a default folder; outside one, the startup
+    /// refresh removes it when it points here and the default folders are
+    /// all known (`autostart::unsafe_location`).
     Unknown,
     /// Only the user, SYSTEM, Administrators and TrustedInstaller can
     /// change any of it.
