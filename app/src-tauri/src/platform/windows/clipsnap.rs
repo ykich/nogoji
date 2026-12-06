@@ -43,7 +43,17 @@ pub(super) enum Content {
     TooBig,
     /// Not read: [`SNAPSHOT_TIME_BUDGET`] was used up.
     OutOfTime,
+    /// [`DROPPABLE_WHEN_UNREADABLE`] that could not be read: left out on
+    /// purpose, not lost, and not restored.
+    Dropped,
 }
+
+/// The one format whose failed read does not make the snapshot
+/// incomplete. Notepad (Windows 11) adds it to ordinary copies, also on a
+/// PC without a Windows Information Protection policy, and it cannot be
+/// read back; without this, the hotkey would stop in Notepad after every
+/// copy made there. Matched by its exact registered name.
+const DROPPABLE_WHEN_UNREADABLE: &str = "EnterpriseDataProtectionId";
 
 pub(super) struct Entry {
     pub(super) format: u32,
@@ -77,7 +87,8 @@ impl ClipboardSnapshot {
     /// Formats whose data the snapshot lost (`<too big>`, `<out of time>`,
     /// `<read failed>`), by their log names: a restore would not bring them
     /// back. Formats left out on purpose (handle formats, OLE bookkeeping,
-    /// formats with no data: `<no data>`) are not lost; nor are the opt-out
+    /// formats with no data: `<no data>`; [`DROPPABLE_WHEN_UNREADABLE`]
+    /// when it cannot be read: `<dropped>`) are not lost; nor are the opt-out
     /// formats, which are always kept. A format list cut short by an error
     /// adds [`CUT_SHORT_MARK`]: the formats after it were never seen.
     pub fn lost_formats(&self) -> Vec<String> {
@@ -101,8 +112,18 @@ impl ClipboardSnapshot {
 /// True when the format had data the snapshot could not keep.
 fn is_lost(content: &Content) -> bool {
     match content {
-        Content::Bytes(_) | Content::NoData => false,
+        Content::Bytes(_) | Content::NoData | Content::Dropped => false,
         Content::ReadFailed | Content::TooBig | Content::OutOfTime => true,
+    }
+}
+
+/// `content` as kept: a failed read of [`DROPPABLE_WHEN_UNREADABLE`] is
+/// dropped; anything else, that format too when it was read or was past a
+/// limit, stays as it is.
+fn kept_or_dropped(registered: &str, content: Content) -> Content {
+    match content {
+        Content::ReadFailed if registered == DROPPABLE_WHEN_UNREADABLE => Content::Dropped,
+        other => other,
     }
 }
 
@@ -114,6 +135,7 @@ fn describe_entry(entry: &Entry) -> String {
         Content::ReadFailed => format!("{label}:<read failed>"),
         Content::TooBig => format!("{label}:<too big>"),
         Content::OutOfTime => format!("{label}:<out of time>"),
+        Content::Dropped => format!("{label}:<dropped>"),
     }
 }
 
@@ -141,6 +163,11 @@ pub(super) fn take_snapshot(_open: &Open) -> ClipboardSnapshot {
         let content = snapshot_content(format, &registered, out_of_time, || {
             read_limited(format, room)
         });
+        if matches!(content, Content::Dropped) {
+            log::line(&format!(
+                "clipboard: dropped unreadable format {DROPPABLE_WHEN_UNREADABLE}"
+            ));
+        }
         if let Content::Bytes(data) = &content {
             kept_bytes += data.len();
         }
@@ -161,7 +188,8 @@ pub(super) fn take_snapshot(_open: &Open) -> ClipboardSnapshot {
 /// What to keep of one format. An opt-out format is not read and always
 /// goes back as "no" (DWORD 0), so the restored content stays out of the
 /// clipboard history and cloud sync whatever its data was, and the time
-/// budget never drops it.
+/// budget never drops it. A failed read of [`DROPPABLE_WHEN_UNREADABLE`]
+/// is dropped ([`kept_or_dropped`]).
 fn snapshot_content(
     format: u32,
     registered: &str,
@@ -178,7 +206,7 @@ fn snapshot_content(
     } else if out_of_time {
         Content::OutOfTime
     } else {
-        read()
+        kept_or_dropped(registered, read())
     }
 }
 
@@ -328,6 +356,56 @@ mod tests {
     }
 
     #[test]
+    fn only_the_protection_id_is_dropped_and_only_when_unreadable() {
+        let id = DROPPABLE_WHEN_UNREADABLE;
+        assert!(matches!(
+            kept_or_dropped(id, Content::ReadFailed),
+            Content::Dropped
+        ));
+        // Read, or past a limit: kept as it is.
+        assert!(matches!(
+            kept_or_dropped(id, Content::Bytes(vec![1])),
+            Content::Bytes(_)
+        ));
+        assert!(matches!(
+            kept_or_dropped(id, Content::TooBig),
+            Content::TooBig
+        ));
+        assert!(matches!(
+            kept_or_dropped(id, Content::OutOfTime),
+            Content::OutOfTime
+        ));
+        // Any other unreadable format is still lost, a near name too.
+        for name in [
+            "HTML Format",
+            "enterprisedataprotectionid",
+            "EnterpriseDataProtectionIdX",
+            "",
+        ] {
+            assert!(
+                matches!(
+                    kept_or_dropped(name, Content::ReadFailed),
+                    Content::ReadFailed
+                ),
+                "{name}"
+            );
+        }
+        let snapshot = ClipboardSnapshot {
+            entries: vec![
+                entry_for_test(0xC201, id, Content::Dropped),
+                entry_for_test(0xC0FF, "HTML Format", Content::ReadFailed),
+            ],
+            change_count: 7,
+            ended_early: false,
+        };
+        assert_eq!(snapshot.lost_formats(), ["\"HTML Format\""]);
+        assert_eq!(
+            snapshot.describe(),
+            "items=1 [\"EnterpriseDataProtectionId\":<dropped>, \"HTML Format\":<read failed>]"
+        );
+    }
+
+    #[test]
     fn an_opt_out_format_is_kept_as_no_even_out_of_time() {
         for out_of_time in [false, true] {
             let content =
@@ -358,6 +436,25 @@ mod tests {
         assert!(matches!(
             snapshot_content(13, "", false, || Content::Bytes(vec![1])),
             Content::Bytes(_)
+        ));
+    }
+
+    /// The snapshot's own path drops the protection id when its read
+    /// fails, and only then.
+    #[test]
+    fn the_snapshot_drops_an_unreadable_protection_id() {
+        let id = DROPPABLE_WHEN_UNREADABLE;
+        assert!(matches!(
+            snapshot_content(0xC201, id, false, || Content::ReadFailed),
+            Content::Dropped
+        ));
+        assert!(matches!(
+            snapshot_content(0xC201, id, true, unread),
+            Content::OutOfTime
+        ));
+        assert!(matches!(
+            snapshot_content(0xC0FF, "HTML Format", false, || Content::ReadFailed),
+            Content::ReadFailed
         ));
     }
 

@@ -147,7 +147,8 @@ struct RestorePlan<'a> {
     /// Formats whose bytes are written back, in the snapshot's order.
     writes: Vec<(&'a Entry, &'a [u8])>,
     /// Formats nobody could read (OLE, handle formats such as CF_BITMAP or
-    /// CF_ENHMETAFILE): left out, counted, not a failure.
+    /// CF_ENHMETAFILE), and a format the snapshot dropped on purpose: left
+    /// out, counted, not a failure.
     types_without_data: usize,
     /// Formats whose data the snapshot lost: reported as failed.
     unread: Vec<String>,
@@ -162,7 +163,7 @@ fn restore_plan(entries: &[Entry]) -> RestorePlan<'_> {
     for entry in unmarked(entries) {
         match &entry.content {
             Content::Bytes(bytes) => plan.writes.push((entry, bytes)),
-            Content::NoData => plan.types_without_data += 1,
+            Content::NoData | Content::Dropped => plan.types_without_data += 1,
             Content::ReadFailed | Content::TooBig | Content::OutOfTime => {
                 plan.unread.push(entry.label.clone());
             }
@@ -260,6 +261,32 @@ mod tests {
         assert!(plan.unread.is_empty());
         let lost = [entry_for_test(8, "", Content::TooBig)];
         assert_eq!(restore_plan(&lost).unread, ["CF_DIB"]);
+    }
+
+    /// A Notepad copy as logged on Windows 11 (2026-12): its
+    /// `EnterpriseDataProtectionId` cannot be read and is dropped; the
+    /// snapshot is complete and everything else goes back.
+    #[test]
+    fn notepads_unreadable_protection_id_is_dropped_and_the_rest_restored() {
+        let snapshot = ClipboardSnapshot {
+            entries: vec![
+                entry_for_test(0xC200, "DataObject", Content::NoData),
+                entry_for_test(1, "", Content::Bytes(vec![0x61, 0])),
+                entry_for_test(13, "", Content::Bytes(vec![0x61, 0, 0, 0])),
+                entry_for_test(0xC201, "EnterpriseDataProtectionId", Content::Dropped),
+                entry_for_test(0xC202, "Ole Private Data", Content::NoData),
+                entry_for_test(16, "", Content::Bytes(vec![0x11, 0x04, 0, 0])),
+                entry_for_test(7, "", Content::Bytes(vec![0x61, 0])),
+            ],
+            change_count: 7,
+            ended_early: false,
+        };
+        assert!(snapshot.lost_formats().is_empty());
+        let plan = restore_plan(&snapshot.entries);
+        let written: Vec<u32> = plan.writes.iter().map(|(entry, _)| entry.format).collect();
+        assert_eq!(written, [1, 13, 16, 7]);
+        assert_eq!(plan.types_without_data, 3);
+        assert!(plan.unread.is_empty());
     }
 
     #[test]
