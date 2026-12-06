@@ -27,11 +27,6 @@
 //! so nothing outside it is reached; the user still sees the result
 //! before it is pasted.
 
-// The Windows `linecopy` still carries its own copy of this parsing, so a
-// non-test Windows build uses nothing here yet. Switching it to this module
-// removes this line.
-#![cfg_attr(windows, allow(dead_code))]
-
 use serde::Deserialize;
 
 /// How a marker says "this copy is a whole line, not a selection".
