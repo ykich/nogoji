@@ -9,7 +9,7 @@ use zip::{CompressionMethod, ZipWriter};
 use std::sync::{Arc, Mutex};
 
 use super::fake::FakeTransport;
-use super::support::{one, plenty, run_with, zip_asset, FakeClock, TempDir};
+use super::support::{one, plenty, private_dir, run_with, zip_asset, FakeClock, TempDir};
 use crate::download::assets::Asset;
 use crate::download::error::DownloadError;
 use crate::download::job::{finish_zip, run, JobEnv};
@@ -84,7 +84,7 @@ fn only_the_named_entry_is_extracted_and_the_zip_is_removed() {
 /// and only it may be left in the folder.
 fn fails_and_keeps_old(name: &str, zip: &[u8], asset: Asset) -> DownloadError {
     let s = setup(name);
-    std::fs::create_dir(&s.models).expect("mkdir");
+    private_dir(&s.models);
     std::fs::write(&s.dest, b"old").expect("seed");
     let transport = FakeTransport::new().serve(asset.url, zip);
     let error = run_with(&one(asset, &s.dest), &transport)
@@ -143,7 +143,7 @@ fn a_zip_that_does_not_hash_to_the_expected_value_is_not_opened() {
 #[test]
 fn a_leftover_zip_is_removed_when_a_job_starts() {
     let s = setup("zip-leftover");
-    std::fs::create_dir(&s.models).expect("mkdir");
+    private_dir(&s.models);
     std::fs::write(&s.dest, DICT).expect("in place");
     std::fs::write(s.models.join("dict.zip"), b"old zip").expect("zip");
     std::fs::write(s.models.join("dict.zip.part"), b"old part").expect("part");

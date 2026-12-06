@@ -112,6 +112,13 @@ pub enum UnsafeReason {
     /// The destination's folder is not the user's own, or others may write
     /// to it.
     Folder,
+    /// Someone else could rename or replace the destination's folder or a
+    /// folder above it, or (Windows) it is in a cloud sync root (Q133).
+    FolderChain,
+    /// The destination's folder, or one above it, is on a volume that
+    /// ignores ownership (macOS: Finder's "Ignore ownership on this
+    /// volume"), so anyone may replace what is on it (Q133).
+    NoOwners,
 }
 
 /// The file operation that failed.

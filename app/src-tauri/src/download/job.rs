@@ -27,6 +27,7 @@ use super::transport::Transport;
 use crate::fsutil;
 use crate::log;
 use crate::platform::os::fs as os_fs;
+use crate::platform::ChainCheck;
 
 const THREAD_NAME: &str = "nogoji-download";
 
@@ -263,6 +264,11 @@ fn prepare(plan: &Plan, env: &JobEnv<'_>) -> Result<(), DownloadError> {
         fetch::check_destination(&item.dest)?;
     }
     let folders = folders(plan.needed())?;
+    // Before anything is created or narrowed: a folder not made yet is
+    // judged by the nearest one that exists.
+    for folder in &folders {
+        check_chain(folder)?;
+    }
     for folder in &folders {
         // Creates it 0700, or tightens nogoji's existing folder to 0700; a
         // symlinked folder is left as it is.
@@ -297,6 +303,30 @@ fn check_folder(folder: &Path) -> Result<(), DownloadError> {
         return Err(unsafe_folder);
     }
     Ok(())
+}
+
+/// Nobody else may rename or replace the folder or one above it (Q133):
+/// they could otherwise move it away after the checks and put another one,
+/// holding a fake model, in its place. A folder that cannot be looked at
+/// stops the job like a failed look at the folder itself (the error is
+/// logged first, as the load does). The refused folder's path goes to the
+/// log only, which names `models_dir` already.
+fn check_chain(folder: &Path) -> Result<(), DownloadError> {
+    let found = os_fs::folder_chain(folder).map_err(|error| {
+        log::line(&format!("download: models folder check failed: {error}"));
+        DownloadError::of_look(IoOp::Stat)(error)
+    })?;
+    let (what, path, reason) = match found {
+        ChainCheck::Kept => return Ok(()),
+        ChainCheck::Open(path) => ("others can replace", path, UnsafeReason::FolderChain),
+        ChainCheck::NoOwners(path) => ("ownership ignored", path, UnsafeReason::NoOwners),
+        ChainCheck::Synced(path) => ("in a sync root", path, UnsafeReason::FolderChain),
+    };
+    log::line(&format!(
+        "download: models folder refused; {what} {}",
+        path.display()
+    ));
+    Err(DownloadError::UnsafeDestination { reason })
 }
 
 fn fetch_all(plan: &Plan, env: &JobEnv<'_>) -> Result<(), DownloadError> {

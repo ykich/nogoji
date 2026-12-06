@@ -14,6 +14,18 @@ use crate::download::job::{run, JobEnv};
 use crate::download::plan::{plan, Plan, Target};
 use crate::download::progress::JobControl;
 
+/// Creates `path` as a private folder, whatever the umask (002 would leave
+/// it 775 and the folder-chain check would refuse the job).
+pub fn private_dir(path: &Path) {
+    std::fs::create_dir(path).expect("mkdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .expect("make private");
+    }
+}
+
 /// A fresh folder under the system temp dir, removed on drop.
 pub struct TempDir(pub PathBuf);
 
@@ -27,6 +39,14 @@ impl TempDir {
             std::fs::remove_dir_all(&path).expect("clean old test dir");
         }
         std::fs::create_dir_all(&path).expect("create test dir");
+        // Private whatever the umask (002 would leave it 775), or the
+        // folder-chain check refuses every job here.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+                .expect("make test dir private");
+        }
         Self(path)
     }
 

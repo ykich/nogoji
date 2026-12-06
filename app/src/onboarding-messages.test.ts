@@ -95,6 +95,20 @@ test("an unsafe destination names the reason and shows the models folder", () =>
   assert.ok(messageFor({ kind: "unsafe-destination", reason: "symlink" }, DIR).startsWith("保存先がシンボリックリンク"));
 });
 
+test("a folder above the models folder that others can replace asks for another models_dir", () => {
+  assert.equal(
+    messageFor({ kind: "unsafe-destination", reason: "folder-chain" }, DIR),
+    `モデルのフォルダか、その上のフォルダを、ほかのユーザーが置き換えられるため、保存しませんでした。別のフォルダを models_dir に指定してください。いまのフォルダ: ${DIR}`,
+  );
+});
+
+test("a drive that ignores ownership is named, with the Finder setting as the way out", () => {
+  assert.equal(
+    messageFor({ kind: "unsafe-destination", reason: "no-owners" }, DIR),
+    `models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。いまのフォルダ: ${DIR}`,
+  );
+});
+
 test("a drive that cannot tell files apart is named by its format, with NTFS as the way out", () => {
   const message = messageFor({ kind: "unsupported-file-system" }, DIR);
   assert.ok(message.includes("FAT32 や exFAT"), message);

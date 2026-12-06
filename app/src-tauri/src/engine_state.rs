@@ -175,12 +175,23 @@ pub struct RequiredFile<'a> {
     pub exists: bool,
 }
 
+/// What the last sentence of the load-failure message asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NextStep {
+    /// Put the files in place, or point config.toml at them.
+    PlaceFiles,
+    /// The reason already says what to change (Q133: the models must move,
+    /// or a drive setting must change); only restart after it.
+    AsTheReasonSays,
+}
+
 /// The Japanese message for a failed load: the reason, then every expected
-/// path (missing ones marked), then where to put the files.
+/// path (missing ones marked), then `next`.
 pub fn load_failure_message(
     reason: &str,
     files: &[RequiredFile<'_>],
     config_file: &Path,
+    next: NextStep,
 ) -> String {
     let listed: Vec<String> = files
         .iter()
@@ -193,13 +204,21 @@ pub fn load_failure_message(
             format!("・{}: {}{mark}", file.what, file.path.display())
         })
         .collect();
+    let config_file = config_file.display();
+    let next = match next {
+        NextStep::PlaceFiles => format!(
+            "ファイルを置くか、{config_file} の zenz_model / q_model / sudachi_dict を修正してから、nogoji を起動し直してください。"
+        ),
+        NextStep::AsTheReasonSays => {
+            format!("直したら、nogoji を起動し直してください（設定ファイル: {config_file}）。")
+        }
+    };
     format!(
         "モデルを読み込めなかったため、文章を修正できません。\n\n\
          {reason}\n\n\
          必要なファイル:\n{}\n\n\
-         ファイルを置くか、{} の zenz_model / q_model / sudachi_dict を修正してから、nogoji を起動し直してください。",
+         {next}",
         listed.join("\n"),
-        config_file.display()
     )
 }
 
@@ -384,12 +403,31 @@ mod tests {
                 },
             ],
             Path::new("/d/config.toml"),
+            NextStep::PlaceFiles,
         );
         assert!(message.contains("ファイルが見つからない"));
         assert!(message.contains("zenz のモデル: /m/zenz.gguf"));
         assert!(message.contains("Sudachi の辞書: /m/system.dic（ありません）"));
         assert!(!message.contains("/m/zenz.gguf（ありません）"));
-        assert!(message.contains("/d/config.toml"));
+        assert!(message.ends_with(
+            "ファイルを置くか、/d/config.toml の zenz_model / q_model / sudachi_dict を修正してから、nogoji を起動し直してください。"
+        ));
+    }
+
+    /// Q133: when the reason says what to change, the last sentence does
+    /// not ask for something else.
+    #[test]
+    fn a_refused_folder_ends_with_restarting_only() {
+        let message = load_failure_message(
+            "別の場所にモデルを置いてください。",
+            &[],
+            Path::new("/d/config.toml"),
+            NextStep::AsTheReasonSays,
+        );
+        assert!(message.ends_with(
+            "直したら、nogoji を起動し直してください（設定ファイル: /d/config.toml）。"
+        ));
+        assert!(!message.contains("ファイルを置くか"));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! The OS modules themselves are private, so `platform::macos::…` cannot be
 //! written outside `platform`.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[cfg(target_os = "macos")]
@@ -89,6 +90,36 @@ pub enum PrivateFile {
     /// A new file filled once (words.txt with its header): write only; must
     /// not exist yet, and a symlink is refused (macOS: O_NOFOLLOW).
     NewNoFollow,
+}
+
+/// What `os::fs::folder_chain` found on the way to a models folder (the
+/// folder itself, or the nearest one that exists, and every folder above
+/// it, and any link met on the way), or `os::fs::file_chain` on the way to
+/// a model file and at the file (Q133). Someone who can rename or replace
+/// one of them can put another folder or file, with a fake model of the
+/// same size, where nogoji looks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChainCheck {
+    /// Only the user (and the system: macOS root) can rename or replace
+    /// any of them.
+    Kept,
+    /// Someone else could rename or replace this one (or write to it).
+    // The Windows stub returns only `Kept` until it is written.
+    #[cfg_attr(windows, allow(dead_code))]
+    Open(PathBuf),
+    /// This one is on a volume that ignores ownership (macOS: mounted with
+    /// `MNT_IGNORE_OWNERSHIP`), so its owner says nothing.
+    // Windows has no such mount option; FAT and exFAT are refused there
+    // by the file identity check.
+    #[cfg_attr(windows, allow(dead_code))]
+    NoOwners(PathBuf),
+    /// This one is in a folder a cloud sync engine writes to (Windows:
+    /// OneDrive and the like); what a sharing partner changes lands there.
+    // macOS has no sync roots to ask about.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    // The Windows stub returns only `Kept` until it is written.
+    #[cfg_attr(windows, allow(dead_code))]
+    Synced(PathBuf),
 }
 
 /// What a read-only open must guarantee beyond the access mode (see
@@ -222,4 +253,6 @@ const _: () = {
     plain_data::<WriteFailed>();
     plain_data::<Restored>();
     plain_data::<RestoreReport>();
+    // Answered on the download thread and the model worker's thread.
+    plain_data::<ChainCheck>();
 };

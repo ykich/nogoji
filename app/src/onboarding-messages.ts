@@ -17,7 +17,7 @@ export type NetworkCause =
   | "read"
   | "other";
 /** Mirrors `download::error::UnsafeReason`. */
-export type UnsafeReason = "symlink" | "not-file" | "replaced" | "folder";
+export type UnsafeReason = "symlink" | "not-file" | "replaced" | "folder" | "folder-chain" | "no-owners";
 
 /** Mirrors `download::error::DownloadError`. */
 export type DownloadError =
@@ -50,6 +50,12 @@ export function gb(bytes: number, rounding: "round" | "ceil" | "floor" = "round"
 
 const RETRY = "「もう一度」を押してください。";
 const CHECK_CONNECTION = `インターネットへの接続を確かめてから、${RETRY}`;
+/** Q133: shown with the folder, not followed by "check the folder". */
+const FOLDER_CHAIN =
+  "モデルのフォルダか、その上のフォルダを、ほかのユーザーが置き換えられるため、保存しませんでした。別のフォルダを models_dir に指定してください。";
+/** Q133: the drive ignores ownership; shown with the folder. */
+const NO_OWNERS =
+  "models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。";
 const NOT_AS_EXPECTED = `届いたファイルが、予定のものと違いました。そのファイルは使っていません。${RETRY}`;
 
 function networkMessage(cause: NetworkCause): string {
@@ -114,6 +120,12 @@ export function messageFor(error: unknown, modelsDir: string): string {
     case "not-enough-disk":
       return `ディスクの空きが足りません。約 ${gb(known.needed, "ceil")} GB 必要ですが、空きは約 ${gb(known.available, "floor")} GB です。空きを作ってから、${RETRY}`;
     case "unsafe-destination":
+      if (known.reason === "folder-chain") {
+        return `${FOLDER_CHAIN}いまのフォルダ: ${modelsDir}`;
+      }
+      if (known.reason === "no-owners") {
+        return `${NO_OWNERS}いまのフォルダ: ${modelsDir}`;
+      }
       return `${unsafeReason(known.reason)}モデルのフォルダを確かめてください: ${modelsDir}`;
     case "disk-full":
       return `保存の途中でディスクがいっぱいになりました。空きを作ってから、${RETRY}`;

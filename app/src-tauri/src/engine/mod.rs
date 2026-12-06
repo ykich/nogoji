@@ -28,9 +28,12 @@ use crate::tray;
 use crate::user_words::{self, UserWordsFile};
 
 mod load;
+mod model_folders;
 #[cfg(test)]
 mod model_probe;
 mod serve;
+#[cfg(test)]
+mod test_dir;
 
 use load::{load_backend, runs_on_cpu_only};
 use serve::{serve, Served};

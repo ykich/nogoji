@@ -33,6 +33,18 @@ fn errors_serialize_with_a_kind_tag() {
             json!({"kind": "unsafe-destination", "reason": "replaced"}),
         ),
         (
+            DownloadError::UnsafeDestination {
+                reason: UnsafeReason::FolderChain,
+            },
+            json!({"kind": "unsafe-destination", "reason": "folder-chain"}),
+        ),
+        (
+            DownloadError::UnsafeDestination {
+                reason: UnsafeReason::NoOwners,
+            },
+            json!({"kind": "unsafe-destination", "reason": "no-owners"}),
+        ),
+        (
             DownloadError::Io {
                 op: IoOp::FreeSpace,
             },

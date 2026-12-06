@@ -1,6 +1,7 @@
 //! File-system calls whose meaning depends on the OS: owner-only files and
 //! folders, opens that refuse a symlink or never block, which file a name
-//! points at, whether a folder is the user's own, free space, and making a
+//! points at, whether a folder is the user's own, whether anyone else could
+//! replace a folder on the way to it ([`chain`]), free space, and making a
 //! rename durable. The decisions (what to refuse, what to log) stay in the
 //! callers; this module only answers.
 //!
@@ -16,6 +17,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::Path;
 
 use crate::platform::{LinkMode, OpenFlags, PrivateFile};
+
+mod chain;
+
+pub use self::chain::{file_chain, folder_chain};
 
 /// Mode of a folder only its owner may use.
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
@@ -114,6 +119,12 @@ pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
 /// (`f_bavail * f_bsize` from statfs, whose counts are 64-bit on macOS).
 /// `path` must exist.
 pub fn free_space(path: &Path) -> std::io::Result<u64> {
+    let stats = volume_of(path)?;
+    Ok(stats.f_bavail.saturating_mul(u64::from(stats.f_bsize)))
+}
+
+/// One `statfs` of the volume `path` (a link followed) is on.
+fn volume_of(path: &Path) -> std::io::Result<libc::statfs> {
     let c_path = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
     let mut stats = MaybeUninit::<libc::statfs>::zeroed();
@@ -125,8 +136,7 @@ pub fn free_space(path: &Path) -> std::io::Result<u64> {
     }
     // SAFETY: statfs returned 0, so it filled the struct (and it started
     // zeroed, so every field is initialized either way).
-    let stats = unsafe { stats.assume_init() };
-    Ok(stats.f_bavail.saturating_mul(u64::from(stats.f_bsize)))
+    Ok(unsafe { stats.assume_init() })
 }
 
 /// Makes renames inside `folder` durable. macOS: open the folder and fsync

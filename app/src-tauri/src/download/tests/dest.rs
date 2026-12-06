@@ -336,10 +336,11 @@ fn a_models_folder_others_can_write_to_is_refused_before_any_download() {
         let models = linked_models(&dir, mode);
         let asset = plain_asset(AssetId::Zenz, b"zenz");
         let transport = FakeTransport::new().serve(asset.url, b"zenz");
+        // Q133: the chain check, which runs first, refuses it.
         assert_eq!(
             run_with(&one(asset, &models.join("zenz")), &transport).0,
             Err(DownloadError::UnsafeDestination {
-                reason: UnsafeReason::Folder
+                reason: UnsafeReason::FolderChain
             })
         );
         assert!(transport.requests().is_empty());
@@ -358,6 +359,120 @@ fn a_private_models_folder_behind_a_link_is_accepted() {
         .0
         .expect("downloaded");
     assert_eq!(std::fs::read(models.join("zenz")).expect("read"), b"zenz");
+}
+
+#[cfg(unix)]
+fn chmod(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+/// Q133: a folder above the models folder that others can write to stops
+/// the job before anything is fetched or created, and so does a link to a
+/// private models folder inside it.
+#[cfg(unix)]
+#[test]
+fn a_folder_above_that_others_can_write_to_is_refused_before_any_download() {
+    let dir = TempDir::new("dest-chain-open");
+    let above = dir.join("shared");
+    std::fs::create_dir(&above).expect("mkdir");
+    chmod(&above, 0o777);
+    let models = above.join("models");
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    assert_eq!(
+        run_with(&one(asset, &models.join("zenz")), &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::FolderChain
+        })
+    );
+    assert!(transport.requests().is_empty());
+    assert!(!models.exists(), "checked before the folder is created");
+
+    std::fs::create_dir(&models).expect("mkdir");
+    chmod(&models, 0o700);
+    let elsewhere = dir.join("linked");
+    symlink(&models, &elsewhere).expect("link");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    assert_eq!(
+        run_with(&one(asset, &elsewhere.join("zenz")), &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::FolderChain
+        })
+    );
+    assert!(transport.requests().is_empty());
+    assert!(!models.join("zenz").exists());
+}
+
+/// Checked before anything is narrowed: a models folder others may write
+/// to is refused as it is, not tightened to 0700 first.
+#[cfg(unix)]
+#[test]
+fn a_models_folder_is_checked_before_it_is_tightened() {
+    let dir = TempDir::new("dest-chain-order");
+    let models = dir.join("models");
+    std::fs::create_dir(&models).expect("mkdir");
+    chmod(&models, 0o775);
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    assert_eq!(
+        run_with(&one(asset, &models.join("zenz")), &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::FolderChain
+        })
+    );
+    assert_eq!(mode(&models), 0o775);
+}
+
+/// A sticky folder above (like `/Users/Shared`) does not stop the job for
+/// the user's own models folder in it: only an entry's owner may rename it
+/// there. A models folder not made yet in it is refused: anyone could
+/// make it first.
+#[cfg(unix)]
+#[test]
+fn a_sticky_folder_above_is_accepted_for_an_existing_own_folder() {
+    let dir = TempDir::new("dest-chain-sticky");
+    let above = dir.join("shared");
+    std::fs::create_dir(&above).expect("mkdir");
+    chmod(&above, 0o1777);
+    let models = above.join("models");
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    assert_eq!(
+        run_with(&one(asset, &models.join("zenz")), &transport).0,
+        Err(DownloadError::UnsafeDestination {
+            reason: UnsafeReason::FolderChain
+        })
+    );
+    assert!(!models.exists());
+
+    std::fs::create_dir(&models).expect("mkdir");
+    chmod(&models, 0o700);
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    run_with(&one(asset, &models.join("zenz")), &transport)
+        .0
+        .expect("downloaded");
+    assert_eq!(std::fs::read(models.join("zenz")).expect("read"), b"zenz");
+}
+
+/// A folder the walk cannot resolve stops the job as a failed look, before
+/// anything is created: here a relative path (config paths are absolute;
+/// the destination check alone would let it through).
+#[cfg(unix)]
+#[test]
+fn a_folder_the_check_cannot_walk_stops_the_job() {
+    let name = format!("nogoji-dest-chain-relative-{}", std::process::id());
+    let dest = Path::new(&name).join("zenz");
+    let asset = plain_asset(AssetId::Zenz, b"zenz");
+    let transport = FakeTransport::new().serve(asset.url, b"zenz");
+    let result = run_with(&one(asset, &dest), &transport).0;
+    let created = Path::new(&name).exists();
+    if created {
+        // Best effort; only made if the check let it through.
+        let _ignored = std::fs::remove_dir_all(&name);
+    }
+    assert_eq!(result, Err(DownloadError::Io { op: IoOp::Stat }));
+    assert!(!created, "nothing is created");
+    assert!(transport.requests().is_empty());
 }
 
 /// The same checks on Windows, with junctions for links and DACLs for
