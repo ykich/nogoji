@@ -6,8 +6,11 @@
 
 use std::path::Path;
 
-use windows::core::HSTRING;
-use windows::Win32::Foundation::ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT;
+use windows::core::{HRESULT, HSTRING};
+use windows::Win32::Foundation::{
+    ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT, ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING,
+    ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+};
 use windows::Win32::Storage::CloudFilters::{
     CfGetSyncRootInfoByPath, CF_SYNC_ROOT_BASIC_INFO, CF_SYNC_ROOT_INFO_BASIC,
 };
@@ -19,6 +22,7 @@ use windows::Win32::Storage::FileSystem::{
 use super::identity::info_by_handle;
 use super::security::{Security, UserSid};
 use super::{open_options, TAKEOVER_RIGHTS, WRITE_RIGHTS};
+use crate::log;
 
 /// The cloud files tags, `IO_REPARSE_TAG_CLOUD` (0x9000_001A) and
 /// `IO_REPARSE_TAG_CLOUD_1` to `_F` (0x9000_101A to 0x9000_F01A): bits
@@ -108,8 +112,10 @@ const SYNC_ROOT_INFO_SIZE: u32 = std::mem::size_of::<CF_SYNC_ROOT_BASIC_INFO>() 
 /// files' attributes and tags show this process: from nogoji.exe a
 /// OneDrive file kept on the PC showed neither the cloud tag nor the
 /// reparse attribute (Windows 11, 2026-12-06), only this query found it.
-/// `Ok(false)` only for `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT`; any other
-/// failure is an error, so a query that cannot answer does not pass.
+/// How a failed query reads is [`sync_root_answer`]'s; a failure it cannot
+/// read is an error, so a query that cannot answer does not pass. Each
+/// failure but the plain "not under a sync root" is logged by its code
+/// (never the path).
 pub(crate) fn in_sync_root(path: &Path) -> std::io::Result<bool> {
     let mut info = CF_SYNC_ROOT_BASIC_INFO::default();
     // SAFETY: the buffer is a CF_SYNC_ROOT_BASIC_INFO, writable for the
@@ -123,12 +129,40 @@ pub(crate) fn in_sync_root(path: &Path) -> std::io::Result<bool> {
             None,
         )
     };
-    match found {
-        Ok(()) => Ok(true),
-        Err(error) if error.code() == ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT.to_hresult() => {
-            Ok(false)
-        }
-        Err(error) => Err(error.into()),
+    let Err(error) = found else {
+        return Ok(true);
+    };
+    let code = error.code();
+    if code != ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT.to_hresult() {
+        log::line(&format!(
+            "sign-in item: sync root query answered {:#010x}",
+            code.0
+        ));
+    }
+    sync_root_answer(code).ok_or_else(|| error.into())
+}
+
+/// What a failed sync root query says, by its code; `None` when it says
+/// nothing (the folder is then not known to be safe).
+/// - `ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT`: not in a sync root.
+/// - `ERROR_INVALID_FUNCTION`, `ERROR_NOT_SUPPORTED`: the Cloud Files
+///   filter (cldflt) is not on that volume (a FAT drive, an LTSC or
+///   Server install without it), so no Cloud Files sync engine can write
+///   there: not in a sync root.
+/// - `ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING`: a sync root whose client is
+///   not running yet (OneDrive at sign-in): in one.
+fn sync_root_answer(code: HRESULT) -> Option<bool> {
+    let not_in_one = [
+        ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT,
+        ERROR_INVALID_FUNCTION,
+        ERROR_NOT_SUPPORTED,
+    ];
+    if not_in_one.iter().any(|error| error.to_hresult() == code) {
+        Some(false)
+    } else if code == ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING.to_hresult() {
+        Some(true)
+    } else {
+        None
     }
 }
 
@@ -261,6 +295,29 @@ mod tests {
             );
         }
         assert_eq!(in_sync_root(Path::new(r"\\?\C:\Windows")).ok(), Some(false));
+    }
+
+    #[test]
+    fn each_failed_sync_root_query_reads_by_its_code() {
+        let answer =
+            |error: windows::Win32::Foundation::WIN32_ERROR| sync_root_answer(error.to_hresult());
+        assert_eq!(answer(ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT), Some(false));
+        // No Cloud Files filter on the volume: nothing can sync there.
+        assert_eq!(answer(ERROR_INVALID_FUNCTION), Some(false));
+        assert_eq!(answer(ERROR_NOT_SUPPORTED), Some(false));
+        // A sync root whose client has not started yet.
+        assert_eq!(answer(ERROR_CLOUD_FILE_PROVIDER_NOT_RUNNING), Some(true));
+        // Anything else says nothing, on purpose ERROR_NOT_A_CLOUD_SYNC_ROOT
+        // too: not seen for a plain folder here (C:\Windows and Temp gave
+        // NOT_UNDER_SYNC_ROOT). If a PC logs it for one, it joins the
+        // "not in one" codes.
+        for unknown in [
+            windows::Win32::Foundation::ERROR_ACCESS_DENIED,
+            windows::Win32::Foundation::ERROR_FILE_NOT_FOUND,
+            windows::Win32::Foundation::ERROR_NOT_A_CLOUD_SYNC_ROOT,
+        ] {
+            assert_eq!(answer(unknown), None, "{unknown:?}");
+        }
     }
 
     /// Not a check of nogoji's code but of this PC: the OneDrive folder
