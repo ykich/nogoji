@@ -159,14 +159,23 @@ struct Focused {
     pid: Option<u32>,
 }
 
+/// UI Automation with the 500 ms timeouts. The caller holds a
+/// `ComApartment` for as long as it uses the object.
+pub(super) fn automation() -> Result<IUIAutomation, FocusUnknown> {
+    // SAFETY: creating a COM object on this thread's apartment, which the
+    // caller holds; released on drop, before it.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|_| FocusUnknown)?;
+    set_timeouts(&automation);
+    Ok(automation)
+}
+
 fn ask_focused() -> Result<Focused, FocusUnknown> {
+    let automation = automation()?;
     // SAFETY: COM calls on this thread's apartment (see `ComApartment`, which
     // the caller holds); every interface is released on drop, before it.
     unsafe {
-        let automation: IUIAutomation =
-            CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
-                .map_err(|_| FocusUnknown)?;
-        set_timeouts(&automation);
         let element = automation.GetFocusedElement().map_err(|_| FocusUnknown)?;
         // Read first and on its own: without it nothing is decided.
         let is_password = element
@@ -236,7 +245,7 @@ fn is_known_text_area(program: Option<&str>, control_type: UIA_CONTROLTYPE_ID) -
     program.is_some_and(|program| KNOWN_TEXT_AREAS.contains(&(program, control_type)))
 }
 
-fn control_type_name(control_type: UIA_CONTROLTYPE_ID) -> String {
+pub(super) fn control_type_name(control_type: UIA_CONTROLTYPE_ID) -> String {
     CONTROL_TYPE_NAMES
         .iter()
         .find(|(id, _)| *id == control_type)

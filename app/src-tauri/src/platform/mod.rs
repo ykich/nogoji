@@ -131,11 +131,7 @@ pub enum Shortcut {
 /// in focus at the copy (see `os::same_field`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldMatch {
-    // Windows reads no field yet (a stub until the UI Automation
-    // RuntimeId replaces it), so only macOS builds these two.
-    #[cfg_attr(windows, allow(dead_code))]
     Same,
-    #[cfg_attr(windows, allow(dead_code))]
     Different,
     /// The focused element could not be read (none, no permission, a
     /// timeout, or an app without an accessibility tree).

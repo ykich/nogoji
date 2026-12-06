@@ -17,8 +17,8 @@
 //!   `clipsnap`, `clipformat`, and `linecopy` for an editor's line copy),
 //!   the focused element (`focus`, UI Automation, with a caret check for
 //!   editors that draw their own text; `winfocus`). `field`, the input
-//!   field kept from the copy to the paste, is still a stub that reads
-//!   none, so every paste goes ahead as before that check.
+//!   field kept from the copy to the paste: the focused element's process
+//!   and UI Automation RuntimeId.
 //! - `place_window` (`window`): next to the caret when the program in
 //!   front shows one, else centred on the display under the mouse.
 //! - `shell`: Explorer through the Shell, in-process (refused when nogoji
