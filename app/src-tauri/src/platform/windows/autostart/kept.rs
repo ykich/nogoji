@@ -12,9 +12,9 @@ use super::EXE_NAME;
 use crate::log;
 
 /// The most entries checked right in the install folder. nogoji.exe and
-/// every DLL are checked first, whatever their number; the other entries
-/// fill up to this. A folder with more is [`Kept::TooMany`], unless one
-/// checked was unsafe.
+/// what Windows reads when it starts it are checked first, whatever their
+/// number (see [`in_check_order`]); the other entries fill up to this. A
+/// folder with more is [`Kept::TooMany`], unless one checked was unsafe.
 const MAX_ENTRIES: usize = 1000;
 
 /// How many entries are listed, at most, for each one checked: past
@@ -86,15 +86,13 @@ fn install_kept_with(
 }
 
 /// The entries to check, and whether some were left out: nogoji.exe and
-/// every DLL (what Windows loads when the item starts) all, first; then
-/// the others, in the order listed, until `max_entries` are taken in all.
-/// An entry that could not be listed counts as another one. The loaded
-/// ones have no cap of their own (a folder others cannot write to holds
-/// only what its installer put there), but at most
-/// [`LISTED_PER_CHECKED`] times `max_entries` entries are listed, and a
-/// longer folder is too many. Other files Windows may read at
-/// start (a `.manifest`, a `.local`) are among the others: in a folder
-/// with more entries, the result is [`Kept::TooMany`] and nothing passes.
+/// what Windows reads when the item starts it ([`is_loaded`]: DLLs, a
+/// `.manifest`, a `.local`) all, first; then the others, in the order
+/// listed, until `max_entries` are taken in all. An entry that could not
+/// be listed counts as another one. The loaded ones have no cap of their
+/// own (a folder others cannot write to holds only what its installer put
+/// there), but at most [`LISTED_PER_CHECKED`] times `max_entries` entries
+/// are listed, and a longer folder is too many.
 fn in_check_order(
     entries: impl IntoIterator<Item = io::Result<PathBuf>>,
     max_entries: usize,
@@ -125,13 +123,22 @@ fn in_check_order(
     (first, too_many)
 }
 
-/// nogoji.exe or a DLL, by name (letter case ignored, as Windows does).
+/// The extensions of what Windows reads when it starts nogoji.exe: DLLs,
+/// a side-by-side manifest, and a `.local` file or folder (DLL
+/// redirection).
+const LOADED_EXTENSIONS: [&str; 3] = ["dll", "manifest", "local"];
+
+/// nogoji.exe or a file Windows reads when it starts it, by name (letter
+/// case ignored, as Windows does).
 fn is_loaded(path: &Path) -> bool {
     let named = |wanted: &str, part: Option<&std::ffi::OsStr>| {
         part.and_then(std::ffi::OsStr::to_str)
             .is_some_and(|part| part.eq_ignore_ascii_case(wanted))
     };
-    named(EXE_NAME, path.file_name()) || named("dll", path.extension())
+    named(EXE_NAME, path.file_name())
+        || LOADED_EXTENSIONS
+            .iter()
+            .any(|extension| named(extension, path.extension()))
 }
 
 /// The worst of `findings`, with `too_many` entries left unread.
@@ -230,7 +237,9 @@ mod tests {
             "c.txt",
             "WebView2Loader.DLL",
             "NOGOJI.EXE",
+            "nogoji.exe.manifest",
             "d.txt",
+            "nogoji.exe.LOCAL",
             "vulkan-1.dll",
         ]
         .map(|name| Ok(PathBuf::from(name)));
@@ -241,18 +250,24 @@ mod tests {
                 .collect();
             (names, too_many)
         };
-        let loaded = ["WebView2Loader.DLL", "NOGOJI.EXE", "vulkan-1.dll"];
+        let loaded = [
+            "WebView2Loader.DLL",
+            "NOGOJI.EXE",
+            "nogoji.exe.manifest",
+            "nogoji.exe.LOCAL",
+            "vulkan-1.dll",
+        ];
         // Room for one more: the first other entry listed.
-        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 4));
+        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 6));
         assert_eq!(checked, [&loaded[..], &["a.txt"]].concat());
         assert!(too_many);
         // No room left: the loaded ones still, and nothing else.
-        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 2));
+        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 3));
         assert_eq!(checked, loaded);
         assert!(too_many);
         // Room for all.
-        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 7));
-        assert_eq!(checked.len(), 7);
+        let (checked, too_many) = names(in_check_order(listed.iter().map(copy), 9));
+        assert_eq!(checked.len(), 9);
         assert!(!too_many);
     }
 
