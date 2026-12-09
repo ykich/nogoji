@@ -240,6 +240,8 @@ fn kinds_follow_the_attributes_and_the_tag() {
 struct Tree {
     looks: HashMap<PathBuf, Look>,
     links: HashMap<PathBuf, PathBuf>,
+    /// Roots not on a fixed disk.
+    removable: Vec<PathBuf>,
 }
 
 const KEPT_FOLDER: Look = Look {
@@ -297,6 +299,11 @@ impl Tree {
         self
     }
 
+    fn removable(mut self, root: &str) -> Self {
+        self.removable.push(PathBuf::from(root));
+        self
+    }
+
     fn open(mut self, path: &str) -> Self {
         let look = self.looks.get_mut(Path::new(path)).expect("in the tree");
         look.others_replace = true;
@@ -322,6 +329,10 @@ impl Names for Tree {
 
     fn in_sync_root(&self, _path: &Path) -> io::Result<bool> {
         Ok(false)
+    }
+
+    fn on_fixed_drive(&self, root: &Path) -> io::Result<bool> {
+        Ok(drive_root_name(root).is_some() && !self.removable.iter().any(|r| r == root))
     }
 }
 
@@ -504,4 +515,109 @@ fn a_cloud_name_or_an_unknown_reparse_point_on_the_way_decides() {
         file(Path::new(r"C:\m\zenz.gguf"), &tree).ok(),
         Some(ChainCheck::Open(PathBuf::from(r"C:\m\zenz.gguf")))
     );
+}
+
+#[test]
+fn only_a_fixed_disk_s_root_can_be_asked_for_its_type() {
+    let table = [
+        (r"C:\", Some(r"C:\")),
+        (r"\\?\D:\", Some(r"D:\")),
+        (
+            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\",
+            Some(r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\"),
+        ),
+        (r"\\server\share\", None),
+        (r"\\?\UNC\server\share\", None),
+        (r"\\.\C:\", None),
+        (r"\\?\GLOBALROOT\", None),
+        (r"\\?\Volume{", None),
+    ];
+    for (root, name) in table {
+        assert_eq!(drive_root_name(Path::new(root)).as_deref(), name, "{root}");
+    }
+}
+
+#[test]
+fn a_removable_or_network_drive_on_the_way_has_no_owners() {
+    // The path's own drive.
+    let tree = Tree::default()
+        .folder(r"E:\")
+        .folder(r"E:\models")
+        .removable(r"E:\");
+    assert_eq!(
+        folder(Path::new(r"E:\models"), &tree).ok(),
+        Some(ChainCheck::NoOwners(PathBuf::from(r"E:\")))
+    );
+    // A link's target drive.
+    let tree = Tree::default()
+        .folder(r"C:\")
+        .folder(r"E:\")
+        .folder(r"E:\models")
+        .link(r"C:\models", r"E:\models")
+        .removable(r"E:\");
+    assert_eq!(
+        file(Path::new(r"C:\models\zenz.gguf"), &tree).ok(),
+        Some(ChainCheck::NoOwners(PathBuf::from(r"E:\")))
+    );
+    // A share, by path or as a link's target.
+    let tree = Tree::default()
+        .folder(r"C:\")
+        .folder(r"\\server\share\")
+        .link(r"C:\models", r"\\server\share\models");
+    for path in [r"\\server\share\models", r"C:\models"] {
+        assert!(
+            matches!(folder(Path::new(path), &tree), Ok(ChainCheck::NoOwners(_))),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn this_pc_s_system_drive_is_fixed_and_a_missing_one_is_not_found() {
+    let system = std::env::var("SystemDrive").expect("SystemDrive");
+    let root = PathBuf::from(format!(r"{system}\"));
+    assert_eq!(no_sync().on_fixed_drive(&root).ok(), Some(true), "{system}");
+    let verbatim = PathBuf::from(format!(r"\\?\{system}\"));
+    assert_eq!(no_sync().on_fixed_drive(&verbatim).ok(), Some(true));
+    assert_eq!(
+        drive_answer(1).map_err(|error| error.kind()),
+        Err(io::ErrorKind::NotFound)
+    );
+    // Removable, remote, CD-ROM, RAM disk, unknown.
+    for kind in [2, 4, 5, 6, 0] {
+        assert_eq!(drive_answer(kind).ok(), Some(false), "{kind}");
+    }
+    assert_eq!(drive_answer(3).ok(), Some(true));
+}
+
+#[test]
+fn a_mount_point_to_a_removable_volume_or_a_later_link_to_one_has_no_owners() {
+    let usb = r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\";
+    let tree = Tree::default()
+        .folder(r"C:\")
+        .folder(usb)
+        .folder(&format!("{usb}models"))
+        .link(r"C:\mnt", usb)
+        .removable(usb);
+    assert_eq!(
+        folder(Path::new(r"C:\mnt\models"), &tree).ok(),
+        Some(ChainCheck::NoOwners(PathBuf::from(usb)))
+    );
+    // C: to a fixed D:, then on to a removable E:.
+    let tree = Tree::default()
+        .folder(r"C:\")
+        .folder(r"D:\")
+        .folder(r"E:\")
+        .folder(r"E:\models")
+        .link(r"C:\models", r"D:\hop")
+        .link(r"D:\hop", r"E:\models")
+        .removable(r"E:\");
+    assert_eq!(
+        folder(Path::new(r"C:\models"), &tree).ok(),
+        Some(ChainCheck::NoOwners(PathBuf::from(r"E:\")))
+    );
+    assert!(drive_root_name(Path::new(
+        r"\\?\volume{0b1c2d3e-0000-0000-0000-100000000000}\"
+    ))
+    .is_some());
 }

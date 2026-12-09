@@ -21,7 +21,12 @@ pub(super) const REASON_REPLACEABLE: &str = "モデルのファイルか、そ�
 pub(super) const REASON_SYNCED: &str = "models_dir が OneDrive などの同期フォルダの中にあるため、使えません。同期されないフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。";
 /// The reason line when the drive ignores ownership (the download says the
 /// same, in `onboarding-messages.ts`).
+#[cfg(not(windows))]
 pub(super) const REASON_NO_OWNERS: &str = "models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。";
+/// Windows: the drive is removable or on the network (the download says
+/// the same, in `onboarding-messages.ts`).
+#[cfg(windows)]
+pub(super) const REASON_NO_OWNERS: &str = "models_dir が外付けのドライブかネットワークの場所にあり、ほかの人もモデルを置き換えられるため、モデルを読み込みませんでした。内蔵のディスクのフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。";
 
 /// One model file's [`ChainCheck`] (the app passes `os::fs::file_chain`).
 pub(super) type Chain<'a> = dyn Fn(&Path) -> io::Result<ChainCheck> + 'a;
@@ -44,7 +49,11 @@ fn check_one(file: &Path, chain: &Chain<'_>) -> Result<(), String> {
     let (what, path, reason) = match chain(file) {
         Ok(ChainCheck::Kept) => return Ok(()),
         Ok(ChainCheck::Open(path)) => ("others can replace", path, REASON_REPLACEABLE),
-        Ok(ChainCheck::NoOwners(path)) => ("ownership ignored", path, REASON_NO_OWNERS),
+        Ok(ChainCheck::NoOwners(path)) => (
+            "ownership ignored or not a fixed disk",
+            path,
+            REASON_NO_OWNERS,
+        ),
         Ok(ChainCheck::Synced(path)) => ("in a sync root", path, REASON_SYNCED),
         Err(error) => {
             log::line(&format!("engine: model file check failed: {error}"));

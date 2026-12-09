@@ -319,7 +319,11 @@ fn check_chain(folder: &Path) -> Result<(), DownloadError> {
     let (what, path, reason) = match found {
         ChainCheck::Kept => return Ok(()),
         ChainCheck::Open(path) => ("others can replace", path, UnsafeReason::FolderChain),
-        ChainCheck::NoOwners(path) => ("ownership ignored", path, UnsafeReason::NoOwners),
+        ChainCheck::NoOwners(path) => (
+            "ownership ignored or not a fixed disk",
+            path,
+            UnsafeReason::NoOwners,
+        ),
         ChainCheck::Synced(path) => ("in a sync root", path, UnsafeReason::Synced),
     };
     log::line(&format!(

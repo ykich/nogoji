@@ -234,7 +234,7 @@ export function pageView(status: Status, progress: Progress, os: Os): PageView {
         ...base,
         phase: "stopped",
         lines: [...(download.state === "cancelled" ? [CANCELLED_LINE] : []), RETRY_NOTE, ...remainingLine(status)],
-        error: download.state === "failed" ? messageFor(download.error, status.models_dir) : null,
+        error: download.state === "failed" ? messageFor(download.error, status.models_dir, os) : null,
         buttons: { ...NO_BUTTONS, retry: true, later: true },
       };
     default:

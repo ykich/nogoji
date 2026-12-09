@@ -151,7 +151,7 @@ async function loadStatus(round: number): Promise<boolean> {
     return true;
   }
   if (!result.ok) {
-    pollError = messageFor(result.error, modelsDir());
+    pollError = messageFor(result.error, modelsDir(), OS);
     renderErrors();
     return false;
   }
@@ -180,7 +180,7 @@ interface Seen {
 /** A failed round: counts toward the backoff and shows why. */
 function failed(error: unknown): null {
   failures += 1;
-  pollError = messageFor(error, modelsDir());
+  pollError = messageFor(error, modelsDir(), OS);
   renderErrors();
   return null;
 }
@@ -260,7 +260,7 @@ async function press(button: HTMLButtonElement, command: string): Promise<void> 
   const result = await settle(() => invoke<unknown>(command));
   button.disabled = false;
   if (!result.ok) {
-    actionError = messageFor(result.error, modelsDir());
+    actionError = messageFor(result.error, modelsDir(), OS);
   }
   restartPolling();
 }
@@ -272,7 +272,7 @@ async function closeWindow(): Promise<void> {
   if (!result.ok) {
     // Still on screen: say why, and keep it up to date.
     visible = true;
-    actionError = messageFor(result.error, modelsDir());
+    actionError = messageFor(result.error, modelsDir(), OS);
     restartPolling();
   }
 }
@@ -281,7 +281,7 @@ async function openAccessibility(): Promise<void> {
   showText(el.accessibilityError, null);
   const result = await settle(() => invoke<void>(COMMAND.onboardingOpenAccessibility));
   if (!result.ok) {
-    showText(el.accessibilityError, messageFor(result.error, modelsDir()));
+    showText(el.accessibilityError, messageFor(result.error, modelsDir(), OS));
   }
 }
 

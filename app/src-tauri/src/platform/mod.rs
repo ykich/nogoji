@@ -107,9 +107,8 @@ pub enum ChainCheck {
     Open(PathBuf),
     /// This one is on a volume that ignores ownership (macOS: mounted with
     /// `MNT_IGNORE_OWNERSHIP`), so its owner says nothing.
-    // Windows has no such mount option; FAT and exFAT are refused there
-    // by the file identity check.
-    #[cfg_attr(windows, allow(dead_code))]
+    // Windows: a removable, optical or network drive, or a share (an
+    // NTFS stick made elsewhere can carry any owner).
     NoOwners(PathBuf),
     /// This one is in a folder a cloud sync engine writes to (Windows:
     /// OneDrive and the like); what a sharing partner changes lands there.

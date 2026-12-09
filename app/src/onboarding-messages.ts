@@ -3,6 +3,7 @@
 // numbers they quote. Pure: runs under node --test.
 
 import { errorMessage } from "./outcome.ts";
+import type { Os } from "./os.ts";
 
 /** Mirrors `download::error::NetworkCause`. */
 export type NetworkCause =
@@ -56,9 +57,13 @@ const FOLDER_CHAIN =
 /** Q133: the folder is in a cloud sync root (Windows); shown with the folder. */
 const SYNCED =
   "models_dir が OneDrive などの同期フォルダの中にあるため、使えません。同期されないフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。";
-/** Q133: the drive ignores ownership; shown with the folder. */
-const NO_OWNERS =
-  "models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。";
+/** Q133: the drive ignores ownership (macOS) or is removable or on the
+ * network (Windows); shown with the folder. */
+const NO_OWNERS: Readonly<Record<Os, string>> = {
+  mac: "models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。",
+  windows:
+    "models_dir が外付けのドライブかネットワークの場所にあり、ほかの人もモデルを置き換えられるため、使えません。内蔵のディスクのフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。",
+};
 const NOT_AS_EXPECTED = `届いたファイルが、予定のものと違いました。そのファイルは使っていません。${RETRY}`;
 
 function networkMessage(cause: NetworkCause): string {
@@ -101,7 +106,7 @@ function isKinded(error: unknown): error is { kind: string } {
  * `StateError`, or anything else thrown). `modelsDir` is shown where the
  * user must check the folder.
  */
-export function messageFor(error: unknown, modelsDir: string): string {
+export function messageFor(error: unknown, modelsDir: string, os: Os): string {
   if (!isKinded(error)) {
     return errorMessage(error);
   }
@@ -130,7 +135,7 @@ export function messageFor(error: unknown, modelsDir: string): string {
         return `${SYNCED}いまのフォルダ: ${modelsDir}`;
       }
       if (known.reason === "no-owners") {
-        return `${NO_OWNERS}いまのフォルダ: ${modelsDir}`;
+        return `${NO_OWNERS[os]}いまのフォルダ: ${modelsDir}`;
       }
       return `${unsafeReason(known.reason)}モデルのフォルダを確かめてください: ${modelsDir}`;
     case "disk-full":

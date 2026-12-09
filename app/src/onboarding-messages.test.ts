@@ -36,52 +36,52 @@ const EVERY_ERROR: DownloadError[] = [
 
 test("an odd answer from the server says so plainly", () => {
   assert.equal(
-    messageFor({ kind: "network", cause: "not-https" }, DIR),
+    messageFor({ kind: "network", cause: "not-https" }, DIR, "mac"),
     "ダウンロード元の応答がおかしいので、止めました。インターネットへの接続を確かめてから、「もう一度」を押してください。",
   );
 });
 
 test("a failed write names no internal step, only the folder", () => {
   assert.equal(
-    messageFor({ kind: "io", op: "write" }, DIR),
+    messageFor({ kind: "io", op: "write" }, DIR, "mac"),
     `ファイルを保存できませんでした。モデルのフォルダを確かめてください: ${DIR}\n「もう一度」を押してください。`,
   );
 });
 
 test("every download error has a Japanese message, never the raw kind", () => {
   for (const error of EVERY_ERROR) {
-    const message = messageFor(error, DIR);
+    const message = messageFor(error, DIR, "mac");
     assert.ok(/[ぁ-ん]/.test(message), error.kind);
     assert.ok(!message.includes(`（${error.kind}）`), error.kind);
   }
-  assert.equal(messageFor({ kind: "not-running" }, DIR), "ダウンロードは動いていません。");
-  assert.equal(messageFor({ kind: "already-running" }, DIR), "ダウンロードはもう始まっています。");
+  assert.equal(messageFor({ kind: "not-running" }, DIR, "mac"), "ダウンロードは動いていません。");
+  assert.equal(messageFor({ kind: "already-running" }, DIR, "mac"), "ダウンロードはもう始まっています。");
 });
 
 test("not enough disk gives the needed and the free GB", () => {
   assert.equal(
-    messageFor({ kind: "not-enough-disk", needed: 2_119_813_843, available: 1_049_000_000 }, DIR),
+    messageFor({ kind: "not-enough-disk", needed: 2_119_813_843, available: 1_049_000_000 }, DIR, "mac"),
     "ディスクの空きが足りません。約 2.2 GB 必要ですが、空きは約 1.0 GB です。空きを作ってから、「もう一度」を押してください。",
   );
 });
 
 test("network problems say to check the connection and retry", () => {
   for (const cause of ["timeout", "dns", "connect", "tls", "read", "other", "not-https"] as const) {
-    const message = messageFor({ kind: "network", cause }, DIR);
+    const message = messageFor({ kind: "network", cause }, DIR, "mac");
     assert.ok(message.endsWith("インターネットへの接続を確かめてから、「もう一度」を押してください。"), cause);
   }
   assert.equal(
-    messageFor({ kind: "network", cause: "timeout" }, DIR),
+    messageFor({ kind: "network", cause: "timeout" }, DIR, "mac"),
     "ダウンロードが途中で止まりました。インターネットへの接続を確かめてから、「もう一度」を押してください。",
   );
-  assert.ok(/^プロキシを通して接続できませんでした。.*「もう一度」/.test(messageFor({ kind: "network", cause: "proxy" }, DIR)));
+  assert.ok(/^プロキシを通して接続できませんでした。.*「もう一度」/.test(messageFor({ kind: "network", cause: "proxy" }, DIR, "mac")));
 });
 
 test("a file that is not the expected one was not used", () => {
   for (const kind of ["hash-mismatch", "size-mismatch", "too-large", "zip-invalid"] as const) {
     const error = { kind, expected: 2, actual: 1, max: 2 } as DownloadError;
     assert.equal(
-      messageFor(error, DIR),
+      messageFor(error, DIR, "mac"),
       "届いたファイルが、予定のものと違いました。そのファイルは使っていません。「もう一度」を押してください。",
     );
   }
@@ -89,35 +89,48 @@ test("a file that is not the expected one was not used", () => {
 
 test("an unsafe destination names the reason and shows the models folder", () => {
   for (const reason of ["symlink", "not-file", "replaced", "folder"] as const) {
-    const message = messageFor({ kind: "unsafe-destination", reason }, DIR);
+    const message = messageFor({ kind: "unsafe-destination", reason }, DIR, "mac");
     assert.ok(message.endsWith(`モデルのフォルダを確かめてください: ${DIR}`), reason);
   }
-  assert.ok(messageFor({ kind: "unsafe-destination", reason: "symlink" }, DIR).startsWith("保存先がシンボリックリンク"));
+  assert.ok(messageFor({ kind: "unsafe-destination", reason: "symlink" }, DIR, "mac").startsWith("保存先がシンボリックリンク"));
 });
 
 test("a folder above the models folder that others can replace asks for another models_dir", () => {
   assert.equal(
-    messageFor({ kind: "unsafe-destination", reason: "folder-chain" }, DIR),
+    messageFor({ kind: "unsafe-destination", reason: "folder-chain" }, DIR, "mac"),
     `モデルのフォルダか、その上のフォルダを、ほかのユーザーが置き換えられるため、保存しませんでした。別のフォルダを models_dir に指定してください。いまのフォルダ: ${DIR}`,
   );
 });
 
 test("a models folder in a sync root asks for a folder that is not synced", () => {
   assert.equal(
-    messageFor({ kind: "unsafe-destination", reason: "synced" }, DIR),
+    messageFor({ kind: "unsafe-destination", reason: "synced" }, DIR, "mac"),
     `models_dir が OneDrive などの同期フォルダの中にあるため、使えません。同期されないフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。いまのフォルダ: ${DIR}`,
   );
 });
 
 test("a drive that ignores ownership is named, with the Finder setting as the way out", () => {
   assert.equal(
-    messageFor({ kind: "unsafe-destination", reason: "no-owners" }, DIR),
+    messageFor({ kind: "unsafe-destination", reason: "no-owners" }, DIR, "mac"),
     `models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。いまのフォルダ: ${DIR}`,
   );
 });
 
+test("on Windows a removable or network drive is named, with an internal disk as the way out", () => {
+  const dir = "C:\\Users\\u\\AppData\\Local\\nogoji\\models";
+  assert.equal(
+    messageFor({ kind: "unsafe-destination", reason: "no-owners" }, dir, "windows"),
+    `models_dir が外付けのドライブかネットワークの場所にあり、ほかの人もモデルを置き換えられるため、使えません。内蔵のディスクのフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。いまのフォルダ: ${dir}`,
+  );
+  // The other texts do not depend on the OS.
+  assert.equal(
+    messageFor({ kind: "unsafe-destination", reason: "synced" }, dir, "windows"),
+    messageFor({ kind: "unsafe-destination", reason: "synced" }, dir, "mac"),
+  );
+});
+
 test("a drive that cannot tell files apart is named by its format, with NTFS as the way out", () => {
-  const message = messageFor({ kind: "unsupported-file-system" }, DIR);
+  const message = messageFor({ kind: "unsupported-file-system" }, DIR, "mac");
   assert.ok(message.includes("FAT32 や exFAT"), message);
   assert.ok(message.includes("ファイルの入れ替わりに気づけません。"), message);
   assert.ok(message.includes("NTFS のドライブ"), message);
@@ -127,6 +140,6 @@ test("a drive that cannot tell files apart is named by its format, with NTFS as 
 });
 
 test("anything else thrown is shown as it is", () => {
-  assert.equal(messageFor("window gone", DIR), "window gone");
-  assert.equal(messageFor(new Error("boom"), DIR), "boom");
+  assert.equal(messageFor("window gone", DIR, "mac"), "window gone");
+  assert.equal(messageFor(new Error("boom"), DIR, "mac"), "boom");
 });

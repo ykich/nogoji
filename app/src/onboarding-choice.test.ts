@@ -141,7 +141,7 @@ test("a failure shows its message and 「もう一度」, keeping the finished f
     "mac",
   );
   assert.equal(view.phase, "stopped");
-  assert.equal(view.error, messageFor({ kind: "network", cause: "timeout" }, DIR));
+  assert.equal(view.error, messageFor({ kind: "network", cause: "timeout" }, DIR, "mac"));
   assert.deepEqual(view.lines, [RETRY_NOTE, "残りは約 1.5 GB です。"]);
   assert.equal(view.buttons.retry, true);
   assert.equal(view.buttons.later, true);

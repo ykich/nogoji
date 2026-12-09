@@ -29,6 +29,16 @@
 //!   the Cloud Files API are found this way (OneDrive, and Dropbox or
 //!   Google Drive where they use it); one that writes plain files by
 //!   itself (Syncthing, say) is not.
+//! - Every drive's root passed (the path's, and each link target's) must
+//!   be on a fixed disk of this PC (`GetDriveTypeW`): a removable or
+//!   optical drive, a network drive, a share, or a drive whose type cannot
+//!   be read is `NoOwners`. An NTFS stick made on another PC can carry any
+//!   owner and DACL, and a share's ACLs are the server's (the user decided
+//!   to refuse external drives on macOS too).
+//!   Not caught: a USB disk that Windows reports as fixed (many external
+//!   SSDs and hard disks do), a `subst` letter, and a VHD stored on a
+//!   removable or network drive and attached; those are judged by owner
+//!   and DACL like any fixed disk.
 //! - The path is first read the way every Win32 open reads it (see
 //!   [`check`]): `..` is folded by the text, not after following a link.
 //! - A cloud file or folder by its attributes or tag is `Synced`; any other
@@ -41,11 +51,13 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
+use windows::core::HSTRING;
 use windows::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    GetDriveTypeW, DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_READ_ATTRIBUTES, READ_CONTROL,
 };
 
 use super::identity::info_by_handle;
@@ -58,6 +70,13 @@ use crate::platform::ChainCheck;
 const MAX_LINKS: usize = 63;
 /// `ERROR_CANT_RESOLVE_FILENAME`: too many links.
 const CANT_RESOLVE_FILENAME: i32 = 1921;
+/// `GetDriveTypeW`: a disk of this PC that cannot be removed (in
+/// `Win32_System_WindowsProgramming`, a feature not otherwise needed).
+const DRIVE_FIXED: u32 = 3;
+/// `GetDriveTypeW`: no volume at that root.
+const DRIVE_NO_ROOT_DIR: u32 = 1;
+/// A volume GUID name's start: `\\?\Volume{...}\`.
+const VOLUME: &str = "Volume{";
 
 /// What one name is, as one open without following it saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +109,12 @@ pub(super) trait Names {
     fn look(&self, path: &Path) -> io::Result<Look>;
     fn read_link(&self, path: &Path) -> io::Result<PathBuf>;
     fn in_sync_root(&self, path: &Path) -> io::Result<bool>;
+    /// `root` (a drive's root) is on a fixed disk of this PC; `false` for
+    /// a removable, optical or network drive, a RAM disk, a share, and any
+    /// answer that cannot be read; `Err(NotFound)` for a drive that is not
+    /// there (a wrong letter, a disk taken out), so that it is not called
+    /// removable.
+    fn on_fixed_drive(&self, root: &Path) -> io::Result<bool>;
 }
 
 /// The disk, with `sync` as the sync root query (`in_sync_root` in the
@@ -127,6 +152,16 @@ impl<S: Fn(&Path) -> io::Result<bool>> Names for Disk<S> {
 
     fn in_sync_root(&self, path: &Path) -> io::Result<bool> {
         (self.sync)(path)
+    }
+
+    fn on_fixed_drive(&self, root: &Path) -> io::Result<bool> {
+        let Some(name) = drive_root_name(root) else {
+            return Ok(false);
+        };
+        // SAFETY: the name is a NUL-terminated wide string that lives for
+        // the call.
+        let kind = unsafe { GetDriveTypeW(&HSTRING::from(name.as_str())) };
+        drive_answer(kind)
     }
 }
 
@@ -235,6 +270,40 @@ fn root_of(path: &Path) -> PathBuf {
         .collect()
 }
 
+/// What a `GetDriveTypeW` answer says (see [`Names::on_fixed_drive`]).
+fn drive_answer(kind: u32) -> io::Result<bool> {
+    if kind == DRIVE_NO_ROOT_DIR {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no drive at the models path's root",
+        ));
+    }
+    Ok(kind == DRIVE_FIXED)
+}
+
+/// The name `GetDriveTypeW` takes for a drive's root: `C:\` (also for
+/// `\\?\C:\`) or `\\?\Volume{...}\` (a mount point's target). `None` for
+/// a share (`\\server\share\`, `\\?\UNC\...`), a device path (`\\.\...`)
+/// and any other verbatim name: refused as not on a fixed disk.
+fn drive_root_name(root: &Path) -> Option<String> {
+    let Some(Component::Prefix(prefix)) = root.components().next() else {
+        return None;
+    };
+    match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            Some(format!("{}:\\", char::from(letter)))
+        }
+        Prefix::Verbatim(name) => {
+            let name = name.to_str()?;
+            let volume = name.len() > VOLUME.len()
+                && name.is_char_boundary(VOLUME.len())
+                && name[..VOLUME.len()].eq_ignore_ascii_case(VOLUME);
+            volume.then(|| format!(r"\\?\{name}\"))
+        }
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_) => None,
+    }
+}
+
 /// A link's target as the walk can follow it: absolute (with a drive), or
 /// relative to the link's folder. One rooted without a drive (`\real`, or
 /// an NT name such as `\Device\...` that `read_link` hands back as it is)
@@ -263,6 +332,9 @@ pub(super) fn walk(path: &Path, end: End, names: &impl Names) -> io::Result<Chai
         ));
     }
     let root = root_of(path);
+    if !names.on_fixed_drive(&root)? {
+        return Ok(ChainCheck::NoOwners(root));
+    }
     let root_look = names.look(&root)?;
     if let Some(found) = passed_folder(&root, root_look, names)? {
         return Ok(found);
@@ -313,6 +385,9 @@ pub(super) fn walk(path: &Path, end: End, names: &impl Names) -> io::Result<Chai
                 let target = link_target(names.read_link(&next)?)?;
                 if target.is_absolute() {
                     let root = root_of(&target);
+                    if !names.on_fixed_drive(&root)? {
+                        return Ok(ChainCheck::NoOwners(root));
+                    }
                     here = names.look(&root)?;
                     if let Some(found) = passed_folder(&root, here, names)? {
                         return Ok(found);
