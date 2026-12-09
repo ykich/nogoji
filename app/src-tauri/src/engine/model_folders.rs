@@ -15,6 +15,10 @@ use crate::platform::ChainCheck;
 /// The reason line when a file or folder could be replaced. The
 /// load-failure message then only asks to restart (`NextStep`).
 pub(super) const REASON_REPLACEABLE: &str = "モデルのファイルか、そのフォルダか、その上のフォルダを、ほかのユーザーが置き換えられるため、モデルを読み込みませんでした。ほかのユーザーの書き込みの権利を外す（例: chmod go-w）か、別の場所にモデルを置いてください（models_dir や各モデルのパス）。";
+/// The reason line when a file or folder is in a cloud sync root
+/// (Windows: OneDrive and the like; the download says the same, in
+/// `onboarding-messages.ts`).
+pub(super) const REASON_SYNCED: &str = "models_dir が OneDrive などの同期フォルダの中にあるため、使えません。同期されないフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。";
 /// The reason line when the drive ignores ownership (the download says the
 /// same, in `onboarding-messages.ts`).
 pub(super) const REASON_NO_OWNERS: &str = "models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。";
@@ -41,7 +45,7 @@ fn check_one(file: &Path, chain: &Chain<'_>) -> Result<(), String> {
         Ok(ChainCheck::Kept) => return Ok(()),
         Ok(ChainCheck::Open(path)) => ("others can replace", path, REASON_REPLACEABLE),
         Ok(ChainCheck::NoOwners(path)) => ("ownership ignored", path, REASON_NO_OWNERS),
-        Ok(ChainCheck::Synced(path)) => ("in a sync root", path, REASON_REPLACEABLE),
+        Ok(ChainCheck::Synced(path)) => ("in a sync root", path, REASON_SYNCED),
         Err(error) => {
             log::line(&format!("engine: model file check failed: {error}"));
             return Err(format!(
@@ -112,10 +116,7 @@ mod tests {
             refused(ChainCheck::Open),
             Err(REASON_REPLACEABLE.to_owned())
         );
-        assert_eq!(
-            refused(ChainCheck::Synced),
-            Err(REASON_REPLACEABLE.to_owned())
-        );
+        assert_eq!(refused(ChainCheck::Synced), Err(REASON_SYNCED.to_owned()));
         assert_eq!(
             refused(ChainCheck::NoOwners),
             Err(REASON_NO_OWNERS.to_owned())

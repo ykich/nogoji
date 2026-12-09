@@ -40,6 +40,12 @@ fn errors_serialize_with_a_kind_tag() {
         ),
         (
             DownloadError::UnsafeDestination {
+                reason: UnsafeReason::Synced,
+            },
+            json!({"kind": "unsafe-destination", "reason": "synced"}),
+        ),
+        (
+            DownloadError::UnsafeDestination {
                 reason: UnsafeReason::NoOwners,
             },
             json!({"kind": "unsafe-destination", "reason": "no-owners"}),

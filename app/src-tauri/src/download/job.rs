@@ -320,7 +320,7 @@ fn check_chain(folder: &Path) -> Result<(), DownloadError> {
         ChainCheck::Kept => return Ok(()),
         ChainCheck::Open(path) => ("others can replace", path, UnsafeReason::FolderChain),
         ChainCheck::NoOwners(path) => ("ownership ignored", path, UnsafeReason::NoOwners),
-        ChainCheck::Synced(path) => ("in a sync root", path, UnsafeReason::FolderChain),
+        ChainCheck::Synced(path) => ("in a sync root", path, UnsafeReason::Synced),
     };
     log::line(&format!(
         "download: models folder refused; {what} {}",

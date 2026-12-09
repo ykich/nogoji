@@ -113,8 +113,11 @@ pub enum UnsafeReason {
     /// to it.
     Folder,
     /// Someone else could rename or replace the destination's folder or a
-    /// folder above it, or (Windows) it is in a cloud sync root (Q133).
+    /// folder above it (Q133).
     FolderChain,
+    /// The destination's folder is in a cloud sync root (Windows: OneDrive
+    /// and the like), whose sync engine writes what others change (Q133).
+    Synced,
     /// The destination's folder, or one above it, is on a volume that
     /// ignores ownership (macOS: Finder's "Ignore ownership on this
     /// volume"), so anyone may replace what is on it (Q133).

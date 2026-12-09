@@ -102,6 +102,13 @@ test("a folder above the models folder that others can replace asks for another 
   );
 });
 
+test("a models folder in a sync root asks for a folder that is not synced", () => {
+  assert.equal(
+    messageFor({ kind: "unsafe-destination", reason: "synced" }, DIR),
+    `models_dir が OneDrive などの同期フォルダの中にあるため、使えません。同期されないフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。いまのフォルダ: ${DIR}`,
+  );
+});
+
 test("a drive that ignores ownership is named, with the Finder setting as the way out", () => {
   assert.equal(
     messageFor({ kind: "unsafe-destination", reason: "no-owners" }, DIR),

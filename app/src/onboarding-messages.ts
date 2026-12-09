@@ -17,7 +17,7 @@ export type NetworkCause =
   | "read"
   | "other";
 /** Mirrors `download::error::UnsafeReason`. */
-export type UnsafeReason = "symlink" | "not-file" | "replaced" | "folder" | "folder-chain" | "no-owners";
+export type UnsafeReason = "symlink" | "not-file" | "replaced" | "folder" | "folder-chain" | "synced" | "no-owners";
 
 /** Mirrors `download::error::DownloadError`. */
 export type DownloadError =
@@ -53,6 +53,9 @@ const CHECK_CONNECTION = `インターネットへの接続を確かめてから
 /** Q133: shown with the folder, not followed by "check the folder". */
 const FOLDER_CHAIN =
   "モデルのフォルダか、その上のフォルダを、ほかのユーザーが置き換えられるため、保存しませんでした。別のフォルダを models_dir に指定してください。";
+/** Q133: the folder is in a cloud sync root (Windows); shown with the folder. */
+const SYNCED =
+  "models_dir が OneDrive などの同期フォルダの中にあるため、使えません。同期されないフォルダ（既定は %LOCALAPPDATA%\\nogoji\\models）を指定してください。";
 /** Q133: the drive ignores ownership; shown with the folder. */
 const NO_OWNERS =
   "models_dir のドライブは「所有権を無視」の設定になっていて、ほかのユーザーもモデルを置き換えられるため、使えません。Finder の「情報を見る」でこの設定を外すか、内蔵のディスクのフォルダを指定してください。";
@@ -122,6 +125,9 @@ export function messageFor(error: unknown, modelsDir: string): string {
     case "unsafe-destination":
       if (known.reason === "folder-chain") {
         return `${FOLDER_CHAIN}いまのフォルダ: ${modelsDir}`;
+      }
+      if (known.reason === "synced") {
+        return `${SYNCED}いまのフォルダ: ${modelsDir}`;
       }
       if (known.reason === "no-owners") {
         return `${NO_OWNERS}いまのフォルダ: ${modelsDir}`;
