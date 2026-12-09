@@ -7,7 +7,7 @@ import { initKanaStyle, showKanaStyle } from "./kana-style-setting";
 import { LOGIN_TEXTS } from "./login-item-choice";
 import { initLoginItem, loadLoginItem } from "./login-item-setting";
 import { NO_GPU_LINE } from "./onboarding-choice";
-import { KEY_LABELS, osFrom } from "./os";
+import { KEY_LABELS, clipboardHistoryLines, osFrom } from "./os";
 import { initSelectAll, showSelectAll } from "./select-all-setting";
 import { initStrength, showStrength } from "./strength-setting";
 import { initUserWords, loadUserWords } from "./user-words-setting";
@@ -139,6 +139,10 @@ async function start(): Promise<void> {
   requireElement<HTMLElement>("select-all-key").textContent = KEY_LABELS[OS].selectAll;
   requireElement<HTMLElement>("login-item-label").textContent = LOGIN_TEXTS[OS].label;
   requireElement<HTMLElement>("login-item-what").textContent = LOGIN_TEXTS[OS].note;
+  // Q135: Windows only; the copy of the selection stays in Win+V.
+  const historyNote = requireElement<HTMLElement>("clipboard-history-note");
+  historyNote.textContent = clipboardHistoryLines(OS).join("");
+  historyNote.hidden = historyNote.textContent === "";
   window.addEventListener("keydown", onKeyDown);
   initStrength();
   initSelectAll();

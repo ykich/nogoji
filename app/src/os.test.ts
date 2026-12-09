@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { KEY_LABELS, needsInputPermission, osFrom } from "./os.ts";
+import { KEY_LABELS, clipboardHistoryLines, needsInputPermission, osFrom } from "./os.ts";
 
 /** WebView2 on Windows 11 (Edge 131). */
 const WEBVIEW2 =
@@ -34,4 +34,19 @@ test("key labels: ⌘ on macOS, Ctrl on Windows", () => {
 test("only macOS asks for the permission to send keys", () => {
   assert.equal(needsInputPermission("mac"), true);
   assert.equal(needsInputPermission("windows"), false);
+});
+
+test("only Windows tells about the clipboard history", () => {
+  assert.deepEqual(clipboardHistoryLines("mac"), []);
+  assert.deepEqual(clipboardHistoryLines("windows"), [
+    "nogoji は選んだ文章を Ctrl+C でコピーします。",
+    "そのため文章は、クリップボードの履歴（Win+V）がオンなら、そこに残ります。",
+    "クラウドのクリップボードがオンなら、ほかのデバイスにも送られます。",
+  ]);
+});
+
+test("the clipboard-history lines are a fresh copy each time", () => {
+  const lines = clipboardHistoryLines("windows");
+  lines.pop();
+  assert.equal(clipboardHistoryLines("windows").length, 3);
 });

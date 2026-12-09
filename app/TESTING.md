@@ -673,6 +673,7 @@ pnpm tauri dev
 | FR16 | nogoji を終了し、`export NOGOJI_DATA_DIR=$(mktemp -d)` → `NOGOJI_NO_DIALOGS=1 pnpm tauri dev`。起動したら、テキストエディットで文章を選んでショートカットを押す。最後にメニューの「モデルをダウンロード…」を選ぶ | 起動してもウィンドウは出ない。ログに `dialog suppressed (NOGOJI_NO_DIALOGS): first-run window`。ショートカットでもウィンドウは出ず、ログに `dialog suppressed (NOGOJI_NO_DIALOGS): first-run window (hotkey)`。修正の流れも始まらず、アクセシビリティのダイアログも出ない。何もダウンロードしない（`download: start` の行がなく、`ls "$NOGOJI_DATA_DIR/models"` は空）。メニューから選んだときだけ、ウィンドウが出る（人が選んだため） | |
 | FR18 | nogoji を終了し、`printf 'hotkey = "Shift+X"\n' > "$NOGOJI_DATA_DIR/config.toml"` で `config.toml` を壊してから `pnpm tauri dev`。設定ファイルのダイアログを閉じたら、メニューの「モデルをダウンロード…」を選ぶ | 設定ファイルのダイアログだけが出て、「nogoji の準備」ウィンドウは出ない。ログに `onboarding: first-run window not opened (config problem)`。メニューから選ぶとウィンドウが出る。試したら `rm "$NOGOJI_DATA_DIR/config.toml"` で戻す | |
 | FR19 | nogoji を終了し、`mkdir -p "$NOGOJI_DATA_DIR/models" && printf x > "$NOGOJI_DATA_DIR/models/system.dic"` で大きさの違う辞書を置いてから起動する | 同意の部分に「大きさが予定と違うファイルがあります。」「すでにある SudachiDict の辞書は、置き換えます。」が出る。ほかのファイルについての行は出ない（ないファイルは置き換えではない） | |
+| FR20 | Windows だけ。「nogoji の準備」ウィンドウを出す（FR1 と同じ）。次に「設定…」を開く。同じことを Mac でも見る | Windows: ウィンドウの下に「クリップボードの履歴」の部分があり、「nogoji は選んだ文章を Ctrl+C でコピーします。」「そのため文章は、クリップボードの履歴（Win+V）がオンなら、そこに残ります。」「クラウドのクリップボードがオンなら、ほかのデバイスにも送られます。」の 3 行が出る（「ダウンロードする」を押す前から出ている）。設定の「ショートカット」の下に、同じ 3 文が 1 つの段落（灰色の小さな文字）で出る。Mac: どちらにも出ない | |
 | FR17 | 試し終えたら nogoji を終了し、使った data フォルダを消す | `rm -rf "$NOGOJI_DATA_DIR"` のあと `unset NOGOJI_DATA_DIR`。`echo $NOGOJI_DATA_DIR` で何も出ないことを確かめる | |
 
 ## 5. うまくいかないときに試すこと

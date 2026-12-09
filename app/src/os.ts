@@ -38,3 +38,22 @@ export const KEY_LABELS: Readonly<Record<Os, KeyLabels>> = {
 export function needsInputPermission(os: Os): boolean {
   return os === "mac";
 }
+
+/**
+ * Q135: on Windows, nogoji copies the selection with Ctrl+C, so Windows
+ * records it in the clipboard history (Win+V), and in the cloud clipboard
+ * when that is on. nogoji's own writes are kept out of both; the copy is
+ * not. nogoji does not delete history entries; it only says so. On macOS
+ * the copy can reach Universal Clipboard (and Spotlight's opt-in history);
+ * the README says so, and the windows show nothing (the user's choice).
+ */
+const CLIPBOARD_HISTORY_LINES: readonly string[] = [
+  "nogoji は選んだ文章を Ctrl+C でコピーします。",
+  "そのため文章は、クリップボードの履歴（Win+V）がオンなら、そこに残ります。",
+  "クラウドのクリップボードがオンなら、ほかのデバイスにも送られます。",
+];
+
+/** One sentence per line; empty where the OS keeps no clipboard history. */
+export function clipboardHistoryLines(os: Os): string[] {
+  return os === "windows" ? [...CLIPBOARD_HISTORY_LINES] : [];
+}

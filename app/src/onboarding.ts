@@ -28,7 +28,7 @@ import {
   type Progress,
   type Status,
 } from "./onboarding-choice";
-import { needsInputPermission, osFrom } from "./os";
+import { clipboardHistoryLines, needsInputPermission, osFrom } from "./os";
 import { messageFor } from "./onboarding-messages";
 import { settle } from "./outcome";
 
@@ -60,6 +60,8 @@ const el = {
   openAccessibility: requireElement<HTMLButtonElement>("open-accessibility"),
   accessibilityState: requireElement<HTMLElement>("accessibility-state"),
   accessibilityError: requireElement<HTMLElement>("accessibility-error"),
+  clipboardHistory: requireElement<HTMLElement>("clipboard-history"),
+  clipboardHistoryLines: requireElement<HTMLUListElement>("clipboard-history-lines"),
 };
 
 let status: Status | null = null;
@@ -307,6 +309,10 @@ fillLines(el.intro, INTRO);
 showText(el.sourcesLead, SOURCES_LEAD);
 fillLines(el.notes, [NETWORK_NOTE, NOTHING_UNTIL_PRESSED]);
 fillLines(el.accessibilityLines, ACCESSIBILITY_LINES);
+// Q135: Windows only, in every phase; macOS keeps no clipboard history.
+const historyLines = clipboardHistoryLines(OS);
+fillLines(el.clipboardHistoryLines, historyLines);
+el.clipboardHistory.hidden = historyLines.length === 0;
 
 el.download.addEventListener("click", () => void press(el.download, COMMAND.onboardingStart));
 el.retry.addEventListener("click", () => void press(el.retry, COMMAND.onboardingStart));

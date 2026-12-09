@@ -12,6 +12,10 @@ const WEBVIEW2 =
 
 const OUTPUT = "明日は休みです。";
 
+/** Q135: the copy of the selection stays in Win+V (Windows only). */
+const CLIPBOARD_HISTORY =
+  "nogoji は選んだ文章を Ctrl+C でコピーします。そのため文章は、クリップボードの履歴（Win+V）がオンなら、そこに残ります。クラウドのクリップボードがオンなら、ほかのデバイスにも送られます。";
+
 const PROOFREAD_REPLIES = {
   proofread_view: { kind: "unchanged", notes: [], output: OUTPUT },
   proofread_record_edits: { enabled: false, checked: false },
@@ -52,11 +56,13 @@ test.describe("macOS", () => {
     // Loaded (the label comes from settings_get), and still no GPU note.
     await expect(page.locator("#hotkey-current")).toHaveText("Ctrl+Alt+X");
     await expect(page.locator("#gpu-note")).toBeHidden();
+    await expect(page.locator("#clipboard-history-note")).toBeHidden();
 
     const backend = await openWithFake("/onboarding.html", onboardingState());
     await expect(page.locator("#later-note")).toHaveText(
       "あとでダウンロードするときは、メニューバーのアイコンから「モデルをダウンロード…」を選びます。",
     );
+    await expect(page.locator("#clipboard-history")).toBeHidden();
     // The accessibility part is still there on macOS once a download starts.
     await page.getByRole("button", { name: "ダウンロードする", exact: true }).click();
     await expect(page.locator("#accessibility")).toBeVisible();
@@ -85,7 +91,7 @@ test.describe("Windows", () => {
     await expect.poll(() => backend.count("proofread_record")).toBe(1);
   });
 
-  test("the settings window names Ctrl, Alt and Win", async ({ page, openWithFake }) => {
+  test("the settings window names Ctrl, Alt and Win, and tells about Win+V", async ({ page, openWithFake }) => {
     await openWithFake("/settings.html", onboardingState({ replies: SETTINGS_REPLIES }));
     await expect(page.locator("#hotkey-current")).toHaveText("Ctrl+Alt+X");
     await expect(page.locator("#select-all-key")).toHaveText("Ctrl+A");
@@ -94,6 +100,7 @@ test.describe("Windows", () => {
     await expect(page.locator("#login-item-what")).toHaveText(
       "Windows にサインインすると、nogoji がタスクバーの右下（通知領域）に出ます。",
     );
+    await expect(page.locator("#clipboard-history-note")).toHaveText(CLIPBOARD_HISTORY);
 
     await page.locator("#hotkey-record").click();
     await expect(page.locator("#hotkey-guide")).toContainText("Ctrl / Alt / Win のどれかと");
@@ -107,7 +114,7 @@ test.describe("Windows", () => {
     );
   });
 
-  test("the first-run window never shows or asks for the accessibility permission", async ({
+  test("the first-run window tells about Win+V and never asks for the accessibility permission", async ({
     page,
     openWithFake,
   }) => {
@@ -115,6 +122,10 @@ test.describe("Windows", () => {
     await expect(page.locator("#later-note")).toHaveText(
       "あとでダウンロードするときは、タスクバーの右下（通知領域）の nogoji のアイコンから「モデルをダウンロード…」を選びます。",
     );
+    // Before the download too: the copy happens whenever the shortcut runs.
+    await expect(page.locator("#clipboard-history")).toBeVisible();
+    await expect(page.locator("#clipboard-history-lines")).toHaveText(CLIPBOARD_HISTORY);
+    await expect(page.locator("#clipboard-history-lines li")).toHaveCount(3);
     await page.getByRole("button", { name: "ダウンロードする", exact: true }).click();
     await expect(page.locator("#bar-block")).toBeVisible();
     await page.waitForTimeout(1_500);
