@@ -15,6 +15,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::platform::{LinkMode, OpenFlags, PrivateFile};
 
@@ -69,6 +70,13 @@ impl FileIdentity {
                 nanos: metadata.ctime_nsec(),
             },
         }
+    }
+
+    /// When the status last changed (the ctime); `None` before 1970.
+    pub fn changed_at(&self) -> Option<SystemTime> {
+        let seconds = u64::try_from(self.changed.seconds).ok()?;
+        let nanos = u32::try_from(self.changed.nanos).ok()?;
+        UNIX_EPOCH.checked_add(Duration::new(seconds, nanos))
     }
 
     /// A made-up identity for tests of the decisions built on it.

@@ -1,5 +1,5 @@
 use std::fs::FileTimes;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
 
@@ -36,6 +36,11 @@ fn write_at(path: &Path, text: &str, seconds: u64) {
     let time = UNIX_EPOCH + Duration::from_secs(seconds);
     file.set_times(FileTimes::new().set_modified(time))
         .expect("set mtime");
+}
+
+/// A clock reading at `seconds` after 1970, like the times `write_at` sets.
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
 fn replaced(refresh: Refresh) -> (Vec<(String, String)>, usize, bool) {
@@ -205,6 +210,22 @@ fn too_large_and_non_files_are_refused_without_reading() {
     );
 }
 
+#[test]
+fn a_stamp_is_racy_only_within_the_window_after_its_last_change() {
+    let changed = stamp(10, 100);
+    assert!(is_racy(&changed, at(100)));
+    assert!(is_racy(&changed, at(101)));
+    assert!(!is_racy(&changed, at(102)));
+    // A change after the read (a clock set back) is racy too.
+    assert!(is_racy(&changed, at(50)));
+    let unknown = Stamp {
+        modified: None,
+        identity: FileIdentity::for_test(1, 1, (-1, 0)),
+        ..changed
+    };
+    assert!(!is_racy(&unknown, at(100)), "no time to go by");
+}
+
 // --- the file -------------------------------------------------------------
 
 #[test]
@@ -234,9 +255,12 @@ fn a_copy_that_keeps_size_and_time_is_still_noticed() {
     let path = root.join(FILE_NAME);
     write_at(&path, "Zenn\nHono\n", 1_000);
     let mut file = UserWordsFile::new(path.clone());
-    let _ = replaced(file.refresh());
+    // Read in the same second as the writes: the stamp is racy, so a
+    // rewrite that also keeps the change time (Windows, within one clock
+    // tick) is found by its bytes.
+    let _ = replaced(file.refresh_at(at(1_000)));
     write_at(&path, "Kibo\nHono\n", 1_000);
-    let (entries, _, _) = replaced(file.refresh());
+    let (entries, _, _) = replaced(file.refresh_at(at(1_000)));
     assert_eq!(entries[0], ("kibo".to_owned(), "Kibo".to_owned()));
     // Replaced by another file (rename over it) with the same size and time.
     let other = root.join("other.txt");
@@ -244,6 +268,110 @@ fn a_copy_that_keeps_size_and_time_is_still_noticed() {
     std::fs::rename(&other, &path).expect("rename");
     let (entries, _, _) = replaced(file.refresh());
     assert_eq!(entries[0], ("zenn".to_owned(), "Zenn".to_owned()));
+    cleanup(&root);
+}
+
+/// What a same-size rewrite within one clock tick looks like to the worker:
+/// the stamp is unchanged, the bytes are not. Made deterministic by holding
+/// other bytes as the ones read.
+#[test]
+fn a_racy_stamp_is_checked_by_its_bytes() {
+    let root = temp_dir("racy");
+    let path = root.join(FILE_NAME);
+    write_at(&path, "Zenn\nHono\n", 1_000);
+    let mut file = UserWordsFile::new(path.clone());
+    let _ = replaced(file.refresh_at(at(1_000)));
+    assert!(file.racy.is_some(), "changed within the window");
+    // Same bytes: read again, nothing replaced.
+    assert!(matches!(file.refresh_at(at(1_000)), Refresh::Unchanged));
+    assert!(file.racy.is_some(), "still within the window");
+    // Other bytes behind the same stamp: replaced.
+    file.racy = Some(b"Kibo\nHono\n".to_vec());
+    let (entries, _, first) = replaced(file.refresh_at(at(1_000)));
+    assert_eq!(entries[0], ("zenn".to_owned(), "Zenn".to_owned()));
+    assert!(!first);
+    cleanup(&root);
+}
+
+/// A failed re-read of a racy stamp keeps the words, the stamp and the
+/// bytes, and the next refresh tries again.
+#[test]
+fn a_failed_recheck_keeps_everything_and_is_tried_again() {
+    let root = temp_dir("recheck-fails");
+    let path = root.join(FILE_NAME);
+    write_at(&path, "Zenn\n", 1_000);
+    let mut file = UserWordsFile::new(path.clone());
+    let _ = replaced(file.refresh_at(at(1_000)));
+    let loaded = file.state();
+    let held = file.racy.clone();
+    let refresh = file.refresh_using(
+        at(1_000),
+        |_| Err(FailureKind::Read),
+        |_| panic!("nothing to apply"),
+    );
+    assert!(
+        matches!(refresh, Refresh::RecheckFailed(FailureKind::Read)),
+        "{refresh:?}"
+    );
+    assert_eq!(
+        log_line(&refresh).as_deref(),
+        Some("user_words recheck failed kind=read; retry next")
+    );
+    assert_eq!(file.state(), loaded);
+    assert_eq!(file.racy, held);
+    // The next refresh reads again; other bytes are now found.
+    file.racy = Some(b"Hono\n".to_vec());
+    let (entries, _, _) = replaced(file.refresh_at(at(1_000)));
+    assert_eq!(entries[0], ("zenn".to_owned(), "Zenn".to_owned()));
+    cleanup(&root);
+}
+
+/// A failed first read is still an ordinary failure.
+#[test]
+fn a_failed_read_of_a_new_stamp_is_a_failure() {
+    let root = temp_dir("read-fails");
+    let path = root.join(FILE_NAME);
+    write_at(&path, "Zenn\n", 1_000);
+    let mut file = UserWordsFile::new(path.clone());
+    let refresh = file.refresh_using(at(1_000), |_| Err(FailureKind::Read), |_| {});
+    assert!(
+        matches!(refresh, Refresh::Failed(FailureKind::Read)),
+        "{refresh:?}"
+    );
+    assert!(matches!(
+        file.state(),
+        State::Failed(FailureKind::Read, Some(_))
+    ));
+    assert!(file.racy.is_none());
+    cleanup(&root);
+}
+
+#[test]
+fn a_stamp_past_the_window_is_trusted_without_reading() {
+    let root = temp_dir("settled");
+    let path = root.join(FILE_NAME);
+    write_at(&path, "Zenn\n", 1_000);
+    let mut file = UserWordsFile::new(path.clone());
+    let later = SystemTime::now() + RACY_WINDOW * 30;
+    let _ = replaced(file.refresh_at(later));
+    assert!(file.racy.is_none(), "the stamp alone decides");
+    assert!(matches!(file.refresh_at(later), Refresh::Unchanged));
+    assert!(file.racy.is_none());
+    cleanup(&root);
+}
+
+/// A racy stamp is read again only until the window has passed.
+#[test]
+fn a_racy_stamp_settles_once_the_window_has_passed() {
+    let root = temp_dir("settles");
+    let path = root.join(FILE_NAME);
+    write_at(&path, "Zenn\n", 1_000);
+    let mut file = UserWordsFile::new(path.clone());
+    let _ = replaced(file.refresh_at(at(1_000)));
+    assert!(file.racy.is_some());
+    let later = SystemTime::now() + RACY_WINDOW * 30;
+    assert!(matches!(file.refresh_at(later), Refresh::Unchanged));
+    assert!(file.racy.is_none(), "read once more, then trusted");
     cleanup(&root);
 }
 
@@ -411,7 +539,7 @@ fn a_fifo_is_refused_without_blocking() {
     // SAFETY: mkfifo only reads the NUL-terminated path.
     let made = unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) };
     assert_eq!(made, 0, "mkfifo");
-    assert_eq!(read(&path).map(|_| ()), Err(FailureKind::NotFile));
+    assert_eq!(read_bytes(&path).map(|_| ()), Err(FailureKind::NotFile));
     let mut file = UserWordsFile::new(path);
     assert!(matches!(
         file.refresh(),
@@ -510,7 +638,7 @@ mod windows {
         let root = temp_dir("win-folder");
         let path = root.join(FILE_NAME);
         std::fs::create_dir(&path).expect("mkdir");
-        assert_eq!(read(&path).map(|_| ()), Err(FailureKind::NotFile));
+        assert_eq!(read_bytes(&path).map(|_| ()), Err(FailureKind::NotFile));
         let mut file = UserWordsFile::new(path);
         assert!(matches!(
             file.refresh(),

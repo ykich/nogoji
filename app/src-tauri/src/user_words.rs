@@ -7,6 +7,15 @@
 //!   time, status-change time, device and inode). So a copy that keeps the
 //!   size and time (`cp -p`), a file renamed over it, and a `chmod` alone are
 //!   all noticed.
+//! - Like git's "racy" check: a stamp whose last change (modification or
+//!   status-change time) is less than [`RACY_WINDOW`] before the read is not
+//!   trusted, since a same-size rewrite within the same clock tick keeps it
+//!   (Windows: the times move in system clock ticks). While it is, each
+//!   refresh reads the file again and replaces the words only if the bytes
+//!   differ; after that the stamp alone decides again. A failed re-read
+//!   keeps the words and the racy stamp and is tried again next time. Like
+//!   git, a change is still missed if the file's clock (a file server's)
+//!   lags behind this computer's by more than the window.
 //! - A missing file means no words. A file that cannot be used (not a regular
 //!   file, too large, unreadable, or a panic while reading or applying it)
 //!   keeps the previous words; the failure is logged once and not retried
@@ -24,7 +33,7 @@ use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use nogoji_model::romaji_full::user_words::{
     parse_user_words_bytes, UserWords, MAX_ENTRIES, MAX_ENTRY_CHARS, MAX_FILE_BYTES,
@@ -47,6 +56,10 @@ const READ_FLAGS: OpenFlags = OpenFlags {
     no_block: true,
     no_ctty: true,
 };
+
+/// How recent a file's last change may be, when it is read, before its
+/// stamp is not trusted (see the module).
+pub const RACY_WINDOW: Duration = Duration::from_secs(2);
 
 /// The size limit as a file length.
 fn max_file_len() -> u64 {
@@ -72,6 +85,26 @@ impl Stamp {
             identity,
         }
     }
+
+    /// The later of the modification and status-change times, if known.
+    pub fn last_change(&self) -> Option<SystemTime> {
+        [self.modified, self.identity.changed_at()]
+            .into_iter()
+            .flatten()
+            .max()
+    }
+}
+
+/// True when the version with `stamp`, read at `read_at`, last changed
+/// within [`RACY_WINDOW`] of the read (or later): another same-size change
+/// in the same clock tick would keep the stamp. Without any time to go by,
+/// the stamp is trusted.
+pub fn is_racy(stamp: &Stamp, read_at: SystemTime) -> bool {
+    stamp.last_change().is_some_and(|changed| {
+        changed
+            .checked_add(RACY_WINDOW)
+            .is_none_or(|trusted_from| trusted_from > read_at)
+    })
 }
 
 /// Why the file could not be used (the `kind=` of the log line).
@@ -188,9 +221,15 @@ pub fn look_failure(error: &std::io::Error) -> FailureKind {
     }
 }
 
+/// The words in `bytes` (more than the reader takes counts as too large).
+fn parse(bytes: &[u8]) -> Result<UserWords, FailureKind> {
+    parse_user_words_bytes(bytes).map_err(|_| FailureKind::TooLarge)
+}
+
 /// Reads the file (following symlinks) if it is a regular file within the
-/// size limit. The stamp is the opened file's, so it matches what was read.
-pub fn read(path: &Path) -> Result<(UserWords, Stamp), FailureKind> {
+/// size limit: the opened file's stamp, so it matches what was read, and
+/// the bytes, not parsed yet ([`parse`]).
+pub fn read_bytes(path: &Path) -> Result<(Stamp, Vec<u8>), FailureKind> {
     // See READ_FLAGS; a FIFO is refused below.
     let file = os_fs::apply_open_flags(OpenOptions::new().read(true), READ_FLAGS)
         .open(path)
@@ -211,8 +250,7 @@ pub fn read(path: &Path) -> Result<(UserWords, Stamp), FailureKind> {
     file.take(max_file_len().saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| FailureKind::Read)?;
-    let words = parse_user_words_bytes(&bytes).map_err(|_| FailureKind::TooLarge)?;
-    Ok((words, stamp))
+    Ok((stamp, bytes))
 }
 
 /// The result of a refresh, for the worker to apply and log.
@@ -226,6 +264,9 @@ pub enum Refresh {
     },
     /// The previous words stay.
     Failed(FailureKind),
+    /// Re-reading a racy stamp failed; the words and the racy stamp stay,
+    /// and the next refresh tries again.
+    RecheckFailed(FailureKind),
 }
 
 /// The file and where the current words came from (it holds no words).
@@ -233,6 +274,9 @@ pub enum Refresh {
 pub struct UserWordsFile {
     path: PathBuf,
     state: State,
+    /// The bytes behind a loaded stamp that is still racy ([`is_racy`]);
+    /// `None` once the stamp alone can be trusted.
+    racy: Option<Vec<u8>>,
 }
 
 impl UserWordsFile {
@@ -240,6 +284,7 @@ impl UserWordsFile {
         Self {
             path,
             state: State::Unread,
+            racy: None,
         }
     }
 
@@ -254,15 +299,44 @@ impl UserWordsFile {
         self.refresh_with(|_| {})
     }
 
+    /// [`Self::refresh`] as if the clock read `now`.
+    #[cfg(test)]
+    pub fn refresh_at(&mut self, now: SystemTime) -> Refresh {
+        self.refresh_at_with(now, |_| {})
+    }
+
     /// Looks at the file; if it changed, reads it and hands the new words to
     /// `apply` (which builds the tables and gives them to the model). Reading
     /// and `apply` run under `catch_unwind`; the state is updated last, so a
     /// panic leaves the model's words and records `Failed(Panic, stamp)`:
     /// logged once, retried only when the file changes.
     pub fn refresh_with(&mut self, apply: impl FnOnce(&UserWords)) -> Refresh {
+        self.refresh_at_with(SystemTime::now(), apply)
+    }
+
+    /// [`Self::refresh_with`] with the clock reading `now`.
+    fn refresh_at_with(&mut self, now: SystemTime, apply: impl FnOnce(&UserWords)) -> Refresh {
+        self.refresh_using(now, read_bytes, apply)
+    }
+
+    /// [`Self::refresh_at_with`] reading the file through `reader` (a test
+    /// can make the read fail while the look still sees the same stamp).
+    fn refresh_using(
+        &mut self,
+        now: SystemTime,
+        reader: impl FnOnce(&Path) -> Result<(Stamp, Vec<u8>), FailureKind>,
+        apply: impl FnOnce(&UserWords),
+    ) -> Refresh {
         let first = self.state == State::Unread;
+        let racy = self.racy.take();
         match decide(self.state, look(&self.path)) {
-            Decision::Keep => Refresh::Unchanged,
+            Decision::Keep => match (self.state, racy) {
+                // The same stamp, but it may hide a change: the bytes decide.
+                (State::Loaded(seen), Some(previous)) => {
+                    self.load(seen, first, Some(previous), now, reader, apply)
+                }
+                _ => Refresh::Unchanged,
+            },
             Decision::Fail(kind, stamp) => {
                 self.state = State::Failed(kind, stamp);
                 Refresh::Failed(kind)
@@ -274,21 +348,58 @@ impl UserWordsFile {
                     Ok(words)
                 })
             }
-            Decision::Read(seen) => {
-                let path = self.path.clone();
-                let mut stamp = seen;
-                let outcome = self.finish(first, Some(seen), State::Loaded(seen), || {
-                    let (words, read_stamp) = read(&path)?;
-                    stamp = read_stamp;
-                    apply(&words);
-                    Ok(words)
-                });
-                if self.state == State::Loaded(seen) {
-                    // The opened file's stamp, so it matches what was read.
-                    self.state = State::Loaded(stamp);
-                }
-                outcome
-            }
+            Decision::Read(seen) => self.load(seen, first, None, now, reader, apply),
+        }
+    }
+
+    /// Reads the file seen with `seen` and hands its words to `apply`,
+    /// unless its bytes equal `previous` (then `Unchanged`: nothing parsed
+    /// or applied). Keeps the bytes while the new stamp is racy at `now`.
+    /// With `previous` (a recheck), a failed read keeps everything as it
+    /// was, to be tried again.
+    fn load(
+        &mut self,
+        seen: Stamp,
+        first: bool,
+        previous: Option<Vec<u8>>,
+        now: SystemTime,
+        reader: impl FnOnce(&Path) -> Result<(Stamp, Vec<u8>), FailureKind>,
+        apply: impl FnOnce(&UserWords),
+    ) -> Refresh {
+        let path = self.path.clone();
+        let mut fresh = None;
+        let mut same = false;
+        let mut read_failed = None;
+        let outcome = self.finish(first, Some(seen), State::Loaded(seen), || {
+            let (stamp, bytes) = reader(&path).inspect_err(|kind| read_failed = Some(*kind))?;
+            same = previous.as_deref() == Some(bytes.as_slice());
+            let words = if same {
+                UserWords::default()
+            } else {
+                let words = parse(&bytes)?;
+                apply(&words);
+                words
+            };
+            fresh = Some((stamp, bytes));
+            Ok(words)
+        });
+        if let (Some(kind), Some(previous)) = (read_failed, previous) {
+            self.state = State::Loaded(seen);
+            self.racy = Some(previous);
+            return Refresh::RecheckFailed(kind);
+        }
+        let Some((stamp, bytes)) = fresh.filter(|_| self.state == State::Loaded(seen)) else {
+            return outcome;
+        };
+        // The opened file's stamp, so it matches what was read.
+        self.state = State::Loaded(stamp);
+        if is_racy(&stamp, now) {
+            self.racy = Some(bytes);
+        }
+        if same {
+            Refresh::Unchanged
+        } else {
+            outcome
         }
     }
 
@@ -326,6 +437,10 @@ pub fn log_line(refresh: &Refresh) -> Option<String> {
             words.skipped_count()
         )),
         Refresh::Failed(kind) => Some(failure_line(*kind)),
+        Refresh::RecheckFailed(kind) => Some(format!(
+            "user_words recheck failed kind={}; retry next",
+            kind.as_str()
+        )),
     }
 }
 

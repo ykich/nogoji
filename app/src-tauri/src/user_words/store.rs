@@ -6,6 +6,10 @@
 //!   rename). The window's copy is never written.
 //! - If the file changed between that read and the rename (a hand edit), the
 //!   temp file is dropped and nothing is written ([`EditError::Changed`]).
+//!   Just before the rename the file is read again and both its [`Stamp`]
+//!   and its bytes must match: a stamp alone can miss a same-size edit made
+//!   within one tick of the clock its times come from (Windows: NTFS change
+//!   and write times).
 //! - A symlink is read (like the reader) but never rewritten; anything else
 //!   that is not a regular file is neither read nor written.
 //! - A missing file is created from the reader's header on add.
@@ -25,7 +29,7 @@ use super::edit::{self, EditError, WordList};
 use super::{look_failure, max_file_len, FailureKind, Stamp};
 use crate::fsutil::{self, WriteError};
 use crate::platform::os::fs as os_fs;
-use crate::platform::{LinkMode, OpenFlags};
+use crate::platform::OpenFlags;
 
 /// One add or remove at a time (read, change and write as one step).
 static EDIT_LOCK: Mutex<()> = Mutex::new(());
@@ -141,32 +145,35 @@ fn rewrite(
     }
     let current = read_current(path, false)?;
     let bytes = change(current.as_ref().map(|(bytes, _)| bytes.as_slice()))?;
-    let expected = current.map(|(_, stamp)| stamp);
     if let Some(folder) = path.parent() {
         fsutil::create_private_dir(folder).map_err(|_| EditError::Write)?;
     }
-    fsutil::write_private_atomically_if(path, &bytes, || unchanged(path, expected)).map_err(
+    // A re-read that fails is reported as that failure, not as a hand edit.
+    let mut reread_failed = None;
+    let still_current = || match unchanged(path, current.as_ref()) {
+        Ok(same) => same,
+        Err(error) => {
+            reread_failed = Some(error);
+            false
+        }
+    };
+    fsutil::write_private_atomically_if(path, &bytes, still_current).map_err(
         |error| match error {
             WriteError::Symlink(_) => EditError::Symlink,
             WriteError::NotRegularFile(_) => EditError::NotFile,
-            WriteError::Changed(_) => EditError::Changed,
+            WriteError::Changed(_) => reread_failed.unwrap_or(EditError::Changed),
             WriteError::Io { .. } => EditError::Write,
         },
     )?;
     Ok(WordList::of(&edit::parse(&bytes)?, None))
 }
 
-/// True if the path still holds the version that was read (`None`: still
-/// nothing there).
-fn unchanged(path: &Path, expected: Option<Stamp>) -> bool {
-    // One look at the path itself (macOS: one lstat, as `symlink_metadata`).
-    match os_fs::path_identity(path, LinkMode::NoFollow) {
-        Ok((metadata, identity)) if metadata.is_file() => {
-            expected == Some(Stamp::of(&metadata, identity))
-        }
-        Ok(_) => false,
-        Err(error) => error.kind() == ErrorKind::NotFound && expected.is_none(),
-    }
+/// Whether the path itself (a symlink not followed) still holds the version
+/// that was read: the same stamp and the same bytes (`None`: still nothing
+/// there). `Err` when it cannot be read as before (a symlink, not a file,
+/// too large, unreadable): the rename is skipped and that kind reported.
+fn unchanged(path: &Path, expected: Option<&(Vec<u8>, Stamp)>) -> Result<bool, EditError> {
+    Ok(read_current(path, false)?.as_ref() == expected)
 }
 
 /// The log line of an add or remove (`op` is `add` or `remove`).

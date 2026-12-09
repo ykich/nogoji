@@ -100,17 +100,55 @@ fn a_hand_edit_after_listing_is_kept_by_the_next_add() {
     assert_eq!(read(&path), "Zenn\n# note\nHono\nKibako\n");
 }
 
+fn unchanged_ok(path: &Path, expected: Option<&(Vec<u8>, Stamp)>) -> bool {
+    unchanged(path, expected).expect("readable")
+}
+
+/// A re-read that fails is that failure, not a hand edit.
+#[cfg(unix)]
+#[test]
+fn a_failed_re_read_is_not_taken_for_a_hand_edit() {
+    let dir = TempDir::new("reread-fails");
+    let path = dir.words();
+    std::fs::write(&path, "Zenn\n").expect("seed");
+    let read = read_current(&path, false).expect("read").expect("there");
+    std::fs::remove_file(&path).expect("remove");
+    std::fs::create_dir(&path).expect("folder in its place");
+    assert_eq!(unchanged(&path, Some(&read)), Err(EditError::NotFile));
+    std::fs::remove_dir(&path).expect("remove folder");
+    symlink(dir.0.join("elsewhere.txt"), &path).expect("link");
+    assert_eq!(unchanged(&path, Some(&read)), Err(EditError::Symlink));
+}
+
 #[test]
 fn a_change_after_reading_is_noticed_before_the_rename() {
     let dir = TempDir::new("unchanged");
     let path = dir.words();
-    assert!(unchanged(&path, None));
+    assert!(unchanged_ok(&path, None));
     std::fs::write(&path, "Zenn\n").expect("seed");
-    assert!(!unchanged(&path, None));
-    let (_, stamp) = read_current(&path, false).expect("read").expect("there");
-    assert!(unchanged(&path, Some(stamp)));
+    assert!(!unchanged_ok(&path, None));
+    let read = read_current(&path, false).expect("read").expect("there");
+    assert!(unchanged_ok(&path, Some(&read)));
+    // Same size: on Windows the stamp may not move within one clock tick,
+    // so the bytes decide.
     std::fs::write(&path, "Hono\n").expect("hand edit");
-    assert!(!unchanged(&path, Some(stamp)));
+    let now = read_current(&path, false).expect("read").expect("there");
+    assert!(
+        !unchanged_ok(&path, Some(&read)),
+        "read {read:?}, now {now:?}"
+    );
+}
+
+/// A same-size edit that kept the stamp (Windows: within one tick of the
+/// clock the change time comes from) is still noticed by its bytes.
+#[test]
+fn a_same_size_edit_that_keeps_the_stamp_is_noticed() {
+    let dir = TempDir::new("same-stamp");
+    let path = dir.words();
+    std::fs::write(&path, "Hono\n").expect("seed");
+    let (bytes, stamp) = read_current(&path, false).expect("read").expect("there");
+    assert!(unchanged_ok(&path, Some(&(bytes, stamp))));
+    assert!(!unchanged_ok(&path, Some(&(b"Zenn\n".to_vec(), stamp))));
 }
 
 #[cfg(unix)]

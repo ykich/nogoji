@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 use std::fs::File;
 use std::mem::size_of;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
@@ -30,10 +31,12 @@ const NO_FILE_ID_ERRORS: [u32; 3] = [
     ERROR_INVALID_FUNCTION.0,
 ];
 
+/// 100 ns units from 1601-01-01 (where `ChangeTime` counts from) to
+/// 1970-01-01.
+const FILETIME_TICKS_AT_UNIX_EPOCH: i64 = 116_444_736_000_000_000;
+
 /// 100 ns units per second and nanoseconds per 100 ns unit.
-#[cfg(test)]
 const TICKS_PER_SECOND: i64 = 10_000_000;
-#[cfg(test)]
 const NANOS_PER_TICK: i64 = 100;
 
 /// Which file on which volume: the volume serial number and the file id.
@@ -69,14 +72,29 @@ impl FileIdentity {
                 file_id: u128::from(inode),
             },
             changed: ChangeStamp {
-                // Rounded up, so any sub-second part stays a change;
-                // saturating, so no test value can overflow.
+                // From 1601 like a real `ChangeTime`; rounded up, so any
+                // sub-second part stays a change; saturating, so no test
+                // value can overflow.
                 change_time: changed
                     .0
                     .saturating_mul(TICKS_PER_SECOND)
-                    .saturating_add(changed.1.saturating_add(NANOS_PER_TICK - 1) / NANOS_PER_TICK),
+                    .saturating_add(changed.1.saturating_add(NANOS_PER_TICK - 1) / NANOS_PER_TICK)
+                    .saturating_add(FILETIME_TICKS_AT_UNIX_EPOCH),
             },
         }
+    }
+
+    /// When the file last changed (`ChangeTime`); `None` before 1970.
+    pub fn changed_at(&self) -> Option<SystemTime> {
+        let since_1970 = self
+            .changed
+            .change_time
+            .checked_sub(FILETIME_TICKS_AT_UNIX_EPOCH)?;
+        let ticks = u64::try_from(since_1970).ok()?;
+        let per_second = TICKS_PER_SECOND.unsigned_abs();
+        let nanos = (ticks % per_second) * NANOS_PER_TICK.unsigned_abs();
+        let nanos = u32::try_from(nanos).ok()?;
+        UNIX_EPOCH.checked_add(Duration::new(ticks / per_second, nanos))
     }
 
     /// Reads the identity from an open handle. Fails with
@@ -165,4 +183,41 @@ fn file_system_name(file: &File) -> std::io::Result<String> {
         .position(|&unit| unit == 0)
         .unwrap_or(name.len());
     Ok(String::from_utf16_lossy(&name[..len]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changed_at_ticks(change_time: i64) -> Option<SystemTime> {
+        FileIdentity {
+            key: FileKey {
+                volume: 1,
+                file_id: 1,
+            },
+            changed: ChangeStamp { change_time },
+        }
+        .changed_at()
+    }
+
+    #[test]
+    fn change_times_count_from_1601() {
+        assert_eq!(
+            changed_at_ticks(FILETIME_TICKS_AT_UNIX_EPOCH),
+            Some(UNIX_EPOCH)
+        );
+        assert_eq!(
+            changed_at_ticks(FILETIME_TICKS_AT_UNIX_EPOCH + 10_000_000),
+            Some(UNIX_EPOCH + Duration::from_secs(1))
+        );
+        assert_eq!(
+            changed_at_ticks(FILETIME_TICKS_AT_UNIX_EPOCH + 15),
+            Some(UNIX_EPOCH + Duration::from_nanos(1_500))
+        );
+        assert_eq!(changed_at_ticks(0), None);
+        assert_eq!(
+            FileIdentity::for_test(1, 1, (1, 0)).changed_at(),
+            Some(UNIX_EPOCH + Duration::from_secs(1))
+        );
+    }
 }

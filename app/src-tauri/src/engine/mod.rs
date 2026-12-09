@@ -338,8 +338,8 @@ fn start_user_words(backend: Option<&mut Backend>, path: &Path) -> UserWordsFile
     words
 }
 
-/// Before each job: re-reads `words.txt` only if its size or modification
-/// time changed. A failure keeps the previous words. Counts only in the log.
+/// Before each job: re-reads `words.txt` only if its stamp changed, or
+/// while a recent stamp is not trusted yet (see `user_words`). A failure keeps the previous words. Counts only in the log.
 /// Reading the file and building the model's tables run guarded inside
 /// `refresh_with`: a panic there (none is known) keeps the previous words,
 /// is logged once as `kind=panic` and is retried only when the file changes.
