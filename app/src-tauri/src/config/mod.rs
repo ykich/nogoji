@@ -12,7 +12,10 @@ use serde::Deserialize;
 
 use crate::fsutil::{self, WriteError};
 use crate::hotkey::{Hotkey, HotkeyError};
+use crate::log;
 use crate::paths::AppPaths;
+use crate::platform::os::fs as os_fs;
+use crate::platform::ChainCheck;
 use crate::strength::{self, Strength};
 
 mod template;
@@ -452,9 +455,41 @@ fn create_models_dir(paths: &AppPaths, models_dir: &Path) -> Result<(), ConfigEr
             create_own_dir(parent)?;
         }
         create_own_dir(models_dir)
+    } else if is_missing(models_dir) {
+        create_chosen_models_dir(models_dir)
     } else {
         create_dir(models_dir)
     }
+}
+
+/// Nothing at `path` itself (a symlink, even a dangling one, counts).
+fn is_missing(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// A missing `models_dir` the user chose is made only where the download
+/// and the load would accept it (Q133: `folder_chain`, which judges a
+/// missing folder by the nearest one that exists). Elsewhere (a folder
+/// others can replace, a drive that ignores owners, a sync root such as
+/// OneDrive) nothing is made there; the download or the load then reports
+/// the refusal. Not a startup problem: only the kind is logged.
+fn create_chosen_models_dir(models_dir: &Path) -> Result<(), ConfigError> {
+    let kind = match os_fs::folder_chain(models_dir) {
+        Ok(ChainCheck::Kept) => return create_dir(models_dir),
+        Ok(ChainCheck::Open(_)) => "others-can-replace",
+        Ok(ChainCheck::NoOwners(_)) => "no-owners",
+        Ok(ChainCheck::Synced(_)) => "synced",
+        Err(error) => {
+            // The kind only: the log names no path here.
+            log::line(&format!(
+                "config: models_dir not created; kind=check-failed error={}",
+                error.kind()
+            ));
+            return Ok(());
+        }
+    };
+    log::line(&format!("config: models_dir not created; kind={kind}"));
+    Ok(())
 }
 
 /// nogoji's own data folder: always `0700`.

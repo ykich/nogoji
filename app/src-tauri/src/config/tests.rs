@@ -401,6 +401,53 @@ fn created_files_and_folders_are_owner_only() {
     cleanup(&paths);
 }
 
+/// `temp_paths(name)` with its root made private (whatever the umask), a
+/// folder `parent` in it with `mode`, and a config.toml whose `models_dir`
+/// is `parent/models` (not there yet).
+#[cfg(unix)]
+fn chosen_models_dir(name: &str, mode: u32) -> (AppPaths, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let paths = temp_paths(name);
+    let root = paths.data_dir.parent().expect("test root").to_path_buf();
+    let parent = root.join("parent");
+    std::fs::create_dir_all(&parent).expect("dirs");
+    std::fs::create_dir_all(&paths.data_dir).expect("data dir");
+    for (dir, mode) in [(&root, 0o700), (&paths.data_dir, 0o700), (&parent, mode)] {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    }
+    let models_dir = parent.join("models");
+    let text = format!("models_dir = \"{}\"\n", models_dir.display());
+    std::fs::write(&paths.config_file, text).expect("write");
+    (paths, models_dir)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_models_dir_is_not_made_where_others_could_replace_it() {
+    let (paths, models_dir) = chosen_models_dir("chosen-open", 0o777);
+    let loaded = load_or_create(&paths).expect("load");
+    assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+    assert_eq!(loaded.config.models_dir, models_dir);
+    assert!(!models_dir.exists());
+    cleanup(&paths);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_models_dir_in_a_kept_folder_is_made_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let (paths, models_dir) = chosen_models_dir("chosen-kept", 0o700);
+    let loaded = load_or_create(&paths).expect("load");
+    assert!(loaded.problem.is_none(), "{:?}", loaded.problem);
+    assert_eq!(loaded.config.models_dir, models_dir);
+    let mode = std::fs::metadata(&models_dir)
+        .expect("made")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    cleanup(&paths);
+}
+
 /// The paths of `temp_paths(name)`, with the default models folder under
 /// a root of its own, as on Windows (`%LOCALAPPDATA%\nogoji\models`).
 fn models_apart(name: &str) -> AppPaths {
