@@ -134,10 +134,7 @@ pub(crate) fn in_sync_root(path: &Path) -> std::io::Result<bool> {
     };
     let code = error.code();
     if code != ERROR_CLOUD_FILE_NOT_UNDER_SYNC_ROOT.to_hresult() {
-        log::line(&format!(
-            "sign-in item: sync root query answered {:#010x}",
-            code.0
-        ));
+        log::line(&format!("sync root query answered {:#010x}", code.0));
     }
     sync_root_answer(code).ok_or_else(|| error.into())
 }

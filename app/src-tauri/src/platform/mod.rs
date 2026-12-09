@@ -104,8 +104,6 @@ pub enum ChainCheck {
     /// any of them.
     Kept,
     /// Someone else could rename or replace this one (or write to it).
-    // The Windows stub returns only `Kept` until it is written.
-    #[cfg_attr(windows, allow(dead_code))]
     Open(PathBuf),
     /// This one is on a volume that ignores ownership (macOS: mounted with
     /// `MNT_IGNORE_OWNERSHIP`), so its owner says nothing.
@@ -117,8 +115,6 @@ pub enum ChainCheck {
     /// OneDrive and the like); what a sharing partner changes lands there.
     // macOS has no sync roots to ask about.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
-    // The Windows stub returns only `Kept` until it is written.
-    #[cfg_attr(windows, allow(dead_code))]
     Synced(PathBuf),
 }
 

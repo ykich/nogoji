@@ -29,6 +29,7 @@
 //! - `SeBackupPrivilege` is never enabled: `FILE_FLAG_BACKUP_SEMANTICS` is
 //!   only there so that a folder can be opened at all.
 
+mod chain;
 mod identity;
 mod install;
 mod rename;
@@ -58,6 +59,7 @@ use windows::Win32::Storage::FileSystem::{
     SECURITY_SQOS_PRESENT, WRITE_DAC, WRITE_OWNER,
 };
 
+pub use self::chain::{file_chain, folder_chain};
 use self::identity::info_by_handle;
 pub use self::identity::FileIdentity;
 pub(super) use self::install::{
@@ -67,7 +69,7 @@ pub use self::rename::rename_open;
 use self::security::{
     handle, io_error, wide_path, Inherit, PrivateDescriptor, Security, UserSid, Win32Io,
 };
-use crate::platform::{ChainCheck, LinkMode, OpenFlags, PrivateFile};
+use crate::platform::{LinkMode, OpenFlags, PrivateFile};
 
 /// `MAXIMUM_ALLOWED` (in `Win32_System_SystemServices`, a feature not
 /// otherwise needed): an ACE may hold it and it means "whatever is allowed".
@@ -153,45 +155,6 @@ pub fn folder_is_private(folder: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     Ok(security.others(user, WRITE_RIGHTS)?.is_empty())
-}
-
-/// [`ChainCheck`] for the models folder `folder` and every folder above it
-/// (Q133; see the macOS module `fs/chain.rs` for the contract): `Open`
-/// names the first one someone else could rename or replace, `Synced` one
-/// in a cloud sync root (OneDrive), `Err` when one cannot be read (the
-/// caller refuses). A folder that does not exist yet (the first download)
-/// is judged by the nearest one that does, which gets no exemption for
-/// what can only be added to it.
-// Stub from the Mac (not compiled there): it passes every folder, as
-// before Q133. The Windows session writes it from the install rule's
-// helpers in `fs/install.rs`, re-exported above: `in_sync_root(folder)`
-// (true -> `Synced(folder)`), `only_trusted_can_change(folder)` for the
-// folder itself and `folders_above_are_kept(folder)` for each folder above
-// (`PathCheck::Open` -> `Open(that path)`, `PathCheck::Synced` ->
-// `Synced(that path)`, any `Err` -> `Err`), as `autostart/kept.rs` does.
-// `folders_above_are_kept` returns no paths: zip its results with
-// `folder.ancestors().skip(1)` to name the folder in `Open`. Open
-// decision: both helpers open with `FILE_FLAG_OPEN_REPARSE_POINT` and
-// answer `Open` for any junction or symlink, while macOS follows a link
-// and checks the folders around its target; used as they are, they would
-// refuse the junction models folders that `download/tests/dest.rs`
-// (`a_private_models_folder_behind_a_junction_is_accepted`,
-// `a_models_folder_behind_a_junction_keeps_its_acl`) accept today.
-// Then remove `cfg_attr(windows, allow(dead_code))` from
-// `ChainCheck::Open` and `ChainCheck::Synced` in `platform/mod.rs`.
-pub fn folder_chain(_folder: &Path) -> std::io::Result<ChainCheck> {
-    Ok(ChainCheck::Kept)
-}
-
-/// [`folder_chain`] for the folder of the model file `file` (and of each
-/// link target on the way), then the file itself: `Open` when someone
-/// else owns it or may write to it. A missing file passes if its folder
-/// does (the load names it).
-// Stub from the Mac (not compiled there), like `folder_chain`: the file
-// itself is `only_trusted_can_change(file)`, which also answers `Open` for
-// a file that is a link.
-pub fn file_chain(_file: &Path) -> std::io::Result<ChainCheck> {
-    Ok(ChainCheck::Kept)
 }
 
 /// True when `process` (open with `PROCESS_QUERY_LIMITED_INFORMATION`)

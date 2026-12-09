@@ -486,7 +486,7 @@ mod windows {
     };
 
     #[test]
-    fn the_models_folder_is_created_or_made_owner_only() {
+    fn the_models_folder_is_created_owner_only_and_an_open_one_is_refused_as_it_is() {
         let dir = TempDir::new("win-dest-acl");
         let asset = plain_asset(AssetId::Zenz, b"zenz");
         let transport = FakeTransport::new().serve(asset.url, b"zenz");
@@ -500,14 +500,20 @@ mod windows {
         );
         assert!(owner_only(&dir.join("new").join("zenz")));
 
+        // Checked before anything is narrowed (Q133): a folder others may
+        // write to is refused as it is, not made owner-only first.
         let existing = dir.join("existing");
         std::fs::create_dir(&existing).expect("mkdir");
         open_to_others(&existing);
         let transport = FakeTransport::new().serve(asset.url, b"zenz");
-        run_with(&one(asset, &existing.join("zenz")), &transport)
-            .0
-            .expect("downloaded");
-        assert!(owner_only(&existing), "{:?}", others(&existing));
+        assert_eq!(
+            run_with(&one(asset, &existing.join("zenz")), &transport).0,
+            Err(DownloadError::UnsafeDestination {
+                reason: UnsafeReason::FolderChain
+            })
+        );
+        assert!(transport.requests().is_empty());
+        assert!(!owner_only(&existing), "left as it was");
     }
 
     #[test]
@@ -579,14 +585,9 @@ mod windows {
         unlock(&locked);
         assert_eq!(plan.needed_ids(), [AssetId::Zenz]);
         // Windows skips traverse checks, so the destination inside looks
-        // missing (macOS: stat fails there). The step that then cannot open
-        // the folder, to make it owner-only, is the I/O error.
-        assert_eq!(
-            result,
-            Err(DownloadError::Io {
-                op: IoOp::CreateDir
-            })
-        );
+        // missing (macOS: stat fails there). The folder check (Q133) then
+        // cannot open the folder: a failed look.
+        assert_eq!(result, Err(DownloadError::Io { op: IoOp::Stat }));
     }
 
     /// `remove_file` cannot remove a folder link on Windows, so a planted
@@ -685,7 +686,7 @@ mod windows {
         assert_eq!(
             run_with(&one(asset, &models.join("zenz")), &transport).0,
             Err(DownloadError::UnsafeDestination {
-                reason: UnsafeReason::Folder
+                reason: UnsafeReason::FolderChain
             })
         );
         assert!(transport.requests().is_empty());
