@@ -12,6 +12,8 @@ use super::KEY_GPU_ENABLED;
 
 const BOM: char = '\u{feff}';
 const MULTI_LINE_QUOTES: [&str; 2] = ["\"\"\"", "'''"];
+/// Whitespace in TOML: only space and tab (a full-width space is not).
+const TOML_WHITESPACE: [char; 2] = [' ', '\t'];
 
 /// Whether an invalid config.toml still turns the GPU off: a top-level
 /// boolean `gpu_enabled = false`. When the key's own value is the mistake
@@ -23,30 +25,35 @@ pub(super) fn gpu_off_in_invalid_file(text: &str) -> bool {
     }
 }
 
-/// For a file that is not TOML: a line `gpu_enabled = false` (spaces and a
-/// trailing comment allowed) before the first table header. Lines inside a
-/// multi-line string are skipped, told by counting `"""` and `'''` per line
-/// (a rough count: a miscount only skips lines or reads one as a key).
+/// For a file that is not TOML: a line `gpu_enabled = false` (spaces, tabs
+/// and a trailing comment allowed) before the first table header. Comment
+/// lines are skipped, and so are lines inside a multi-line string, told by
+/// following the quotes of each line ([`open_at_line_end`]): quotes in a
+/// comment or in a one-line string do not open one.
+///
+/// Known limits (the file is broken, so this is a guess; a wrong guess only
+/// keeps the default, the GPU on, or runs on the CPU):
+/// - a line inside a multi-line array that starts with `[` is taken as a
+///   table header, so the search ends there;
+/// - a quoted key (`"gpu_enabled" = false`) is not recognised;
+/// - an unterminated one-line string ends at the end of its line.
 fn gpu_off_in_lines(text: &str) -> bool {
     let text = text.strip_prefix(BOM).unwrap_or(text);
     let mut open_quote: Option<&str> = None;
     for line in text.lines() {
-        if let Some(quote) = open_quote {
-            if line.matches(quote).count() % 2 == 1 {
-                open_quote = None;
+        if open_quote.is_none() {
+            let line = line.trim_matches(TOML_WHITESPACE);
+            if line.starts_with('#') {
+                continue;
             }
-            continue;
+            if line.starts_with('[') {
+                return false;
+            }
+            if is_gpu_off_line(line) {
+                return true;
+            }
         }
-        let line = line.trim();
-        if line.starts_with('[') {
-            return false;
-        }
-        if is_gpu_off_line(line) {
-            return true;
-        }
-        open_quote = MULTI_LINE_QUOTES
-            .into_iter()
-            .find(|quote| line.matches(quote).count() % 2 == 1);
+        open_quote = open_at_line_end(line, open_quote);
     }
     false
 }
@@ -55,12 +62,77 @@ fn gpu_off_in_lines(text: &str) -> bool {
 fn is_gpu_off_line(line: &str) -> bool {
     let value = line
         .strip_prefix(KEY_GPU_ENABLED)
-        .map(str::trim_start)
+        .map(|rest| rest.trim_start_matches(TOML_WHITESPACE))
         .and_then(|rest| rest.strip_prefix('='))
-        .map(str::trim_start)
+        .map(|rest| rest.trim_start_matches(TOML_WHITESPACE))
         .and_then(|rest| rest.strip_prefix("false"))
-        .map(str::trim_start);
+        .map(|rest| rest.trim_start_matches(TOML_WHITESPACE));
     matches!(value, Some(rest) if rest.is_empty() || rest.starts_with('#'))
+}
+
+/// The multi-line string delimiter still open at the end of `line`, given
+/// the one open at its start. Outside strings, a `#` ends the line (a
+/// comment); one-line strings are skipped to their closing quote.
+fn open_at_line_end(line: &str, open_at_start: Option<&'static str>) -> Option<&'static str> {
+    let mut rest = line;
+    let mut open = open_at_start;
+    loop {
+        if let Some(quote) = open {
+            let Some(end) = string_end(rest, quote) else {
+                return open;
+            };
+            rest = &rest[end..];
+            open = None;
+        }
+        let start = rest.find(['"', '\'', '#'])?;
+        rest = &rest[start..];
+        if rest.starts_with('#') {
+            return None;
+        }
+        let multi_line = MULTI_LINE_QUOTES
+            .into_iter()
+            .find(|quote| rest.starts_with(quote));
+        if let Some(quote) = multi_line {
+            rest = &rest[quote.len()..];
+            open = Some(quote);
+        } else {
+            // A one-line string: `"` or `'`, both one byte.
+            let quote = &rest[..1];
+            rest = &rest[1..];
+            rest = &rest[string_end(rest, quote)?..];
+        }
+    }
+}
+
+/// The byte index right after the `quote` that closes a string whose text
+/// starts `text`, or `None` when it does not close in `text`. A backslash
+/// escapes the next character in basic (`"`) strings, not in literal (`'`)
+/// ones. A multi-line delimiter takes up to two more quotes with it, as
+/// TOML allows (`""""` ends a string whose text ends with `"`).
+fn string_end(text: &str, quote: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let delimiter = quote.as_bytes();
+    let escapes = delimiter.first() == Some(&b'"');
+    let mut index = 0;
+    while index < bytes.len() {
+        if escapes && bytes[index] == b'\\' {
+            index += 2;
+        } else if bytes[index..].starts_with(delimiter) {
+            let mut end = index + delimiter.len();
+            if delimiter.len() > 1 {
+                let extra = bytes[end..]
+                    .iter()
+                    .take(2)
+                    .take_while(|&&byte| byte == delimiter[0])
+                    .count();
+                end += extra;
+            }
+            return Some(end);
+        } else {
+            index += 1;
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -191,6 +263,50 @@ mod tests {
             ),
             // Nothing.
             ("strength = strong\n", false),
+        ];
+        for (text, off) in cases {
+            assert!(text.parse::<toml::Table>().is_err(), "{text:?}");
+            assert_eq!(gpu_off_in_invalid_file(text), off, "{text:?}");
+        }
+    }
+
+    /// Not TOML: quotes in comments and in one-line strings do not open a
+    /// multi-line string, and only spaces and tabs count as indentation.
+    #[test]
+    fn the_line_based_fallback_ignores_quotes_outside_multi_line_strings() {
+        let cases = [
+            // `'''` in comment lines: the header is still a header.
+            (
+                "strength = strong\n# raw は ''' で囲む\n[models]\n# 例: '''\ngpu_enabled = false\n",
+                false,
+            ),
+            // `"""` in a comment line does not hide the key below it.
+            (
+                "strength = strong\n# \"\"\" starts a note\ngpu_enabled = false\n",
+                true,
+            ),
+            // `"""` in a comment after a value.
+            ("strength = strong # \"\"\"\ngpu_enabled = false\n", true),
+            // `'''` and `"""` inside one-line strings.
+            ("strength = strong\nnote = \"'''\"\ngpu_enabled = false\n", true),
+            ("strength = strong\nnote = '\"\"\"'\ngpu_enabled = false\n", true),
+            // A `#` inside a one-line string is not a comment.
+            (
+                "strength = strong\nnote = \"#\" \"\"\"\ngpu_enabled = false\n\"\"\"\n",
+                false,
+            ),
+            // An escaped quote does not close a multi-line basic string.
+            (
+                "strength = strong\nnote = \"\"\"\nsay \\\"\"\"\ngpu_enabled = false\n\"\"\"\n",
+                false,
+            ),
+            // A multi-line string opened and closed on one line.
+            ("strength = strong\nnote = '''x'''\ngpu_enabled = false\n", true),
+            // A full-width space is not TOML whitespace.
+            ("strength = strong\n\u{3000}gpu_enabled = false\n", false),
+            ("strength = strong\ngpu_enabled =\u{3000}false\n", false),
+            // Tabs are.
+            ("strength = strong\n\tgpu_enabled\t=\tfalse\t# CPU\n", true),
         ];
         for (text, off) in cases {
             assert!(text.parse::<toml::Table>().is_err(), "{text:?}");
