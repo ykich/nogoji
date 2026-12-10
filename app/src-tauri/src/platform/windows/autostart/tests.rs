@@ -732,12 +732,11 @@ fn a_downloaded_exe_is_not_in_a_default_folder() {
 
 #[test]
 fn the_not_default_folder_text_names_the_folder_to_install_to() {
-    let text = not_default_folder_text(r"C:\Users\someone\AppData\Local\nogoji");
+    let folder = r"C:\Users\someone\AppData\Local\nogoji";
+    let text = not_default_folder_text(folder);
     assert!(text.contains("いったんアンインストールし"), "{text}");
-    assert!(
-        text.ends_with(r"次のフォルダにして入れ直してください: C:\Users\someone\AppData\Local\nogoji"),
-        "{text}"
-    );
+    let ending = format!("次のフォルダにして入れ直してください: {folder}");
+    assert!(text.ends_with(&ending), "{text}");
     // The real one names this user's folder, not a `\\?\` path.
     let real = LocationProblem::NotDefaultFolder.message();
     assert!(real.ends_with(r"\nogoji"), "{real}");
