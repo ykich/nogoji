@@ -26,6 +26,10 @@
 !define NOGOJI_WEBVIEW2_CLIENT_REG "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !define NOGOJI_WEBVIEW2_VERSION_VALUE "pv"
 
+!define NOGOJI_DRIVE_FIXED 3
+!define NOGOJI_TOKEN_QUERY 0x8
+!define NOGOJI_TOKEN_ELEVATION_CLASS 20
+
 !define NOGOJI_INVALID_ATTRIBUTES -1
 !define NOGOJI_ATTR_DIRECTORY 0x10
 !define NOGOJI_ATTR_REPARSE_POINT 0x400
@@ -145,12 +149,22 @@ SectionEnd
 ; are entered.
 ;
 ; Input: the path on the stack. Failures leave the item in place (NSIS sets
-; the error flag); the uninstall goes on. Items that are left on purpose:
-; - paths longer than MAX_PATH (GetFileAttributesW fails on them);
-; - read-only files (Delete fails), and so their folders;
+; the error flag); the uninstall goes on, and POSTUNINSTALL lists what is
+; left. Items that are left on purpose:
+; - paths longer than MAX_PATH (GetFileAttributesW fails on them). Do not
+;   make the uninstaller long-path aware to change this: NSIS strings hold
+;   1024 characters, and a cut path could name a sibling item or loop;
 ; - names ending in "." or " ". Windows strips those from the last part of a
 ;   path only, so such a name would be checked as one item (its namesake
 ;   without the "." or " ") and then walked as another, possibly a junction.
+; Read-only files are deleted: NSIS `Delete` clears the attribute first
+; (checked on 2026-12-10).
+;
+; Each item is checked by path and then removed by path, so a link swapped
+; in between those two steps would be followed. That is accepted because
+; the uninstaller runs with the user's own rights (PREUNINSTALL refuses to
+; delete when elevated), and a program with those rights could delete the
+; same files anyway.
 
 Function un.nogoji.RemoveTreeNoFollow
   Exch $0 ; path
@@ -186,18 +200,20 @@ Function un.nogoji.RemoveTreeNoFollow
   ${EndIf}
 
   FindFirst $2 $3 "$0\*"
-  ${DoWhile} $3 != ""
-    StrCpy $4 $3 1 -1 ; last character of the name
-    ${If} $3 != "."
-    ${AndIf} $3 != ".."
-    ${AndIf} $4 != "."
-    ${AndIf} $4 != " "
-      Push "$0\$3"
-      Call un.nogoji.RemoveTreeNoFollow
-    ${EndIf}
-    FindNext $2 $3
-  ${Loop}
-  FindClose $2
+  ${If} $2 != ""
+    ${DoWhile} $3 != ""
+      StrCpy $4 $3 1 -1 ; last character of the name
+      ${If} $3 != "."
+      ${AndIf} $3 != ".."
+      ${AndIf} $4 != "."
+      ${AndIf} $4 != " "
+        Push "$0\$3"
+        Call un.nogoji.RemoveTreeNoFollow
+      ${EndIf}
+      FindNext $2 $3
+    ${Loop}
+    FindClose $2
+  ${EndIf}
   RMDir "$0"
 
   done:
@@ -213,7 +229,8 @@ FunctionEnd
 Function un.nogoji.RemoveModels
   Push $0
   Push $1
-  System::Call 'kernel32::GetFileAttributesW(w "${NOGOJI_LOCAL_DIR}") i .r0'
+  StrCpy $1 "${NOGOJI_LOCAL_DIR}"
+  System::Call 'kernel32::GetFileAttributesW(w r1) i .r0'
   ${If} $0 <> ${NOGOJI_INVALID_ATTRIBUTES}
   ${AndIf} $0 <> 0
     IntOp $1 $0 & ${NOGOJI_ATTR_REPARSE_POINT}
@@ -230,35 +247,106 @@ Function un.nogoji.RemoveModels
 FunctionEnd
 
 ; ---------------------------------------------------------------------------
-; Pushes 1 when the path on the stack starts with a drive letter ("C:\..."),
-; else 0. An empty $APPDATA would turn "$APPDATA\nogoji" into "\nogoji" on
-; the current drive; a network path may hide a server-side junction.
-Function un.nogoji.IsDrivePath
+; Pushes 1 when the path on the stack is on a local fixed drive ("C:\...",
+; GetDriveTypeW = DRIVE_FIXED), else 0. An empty $APPDATA would turn
+; "$APPDATA\nogoji" into "\nogoji" on the current drive; a network path,
+; mapped drive included, may hide a server-side junction. A `subst` drive
+; reports DRIVE_FIXED (checked on 2026-12-10) and is accepted: it maps a
+; local folder.
+Function un.nogoji.IsFixedDrivePath
   Exch $0
   Push $1
-  StrCpy $1 $0 2 1
-  ${If} $1 == ":\"
-    StrCpy $0 1
-  ${Else}
-    StrCpy $0 0
+  Push $2
+  StrCpy $1 $0 1
+  StrCpy $2 $0 2 1
+  StrCpy $0 0
+  ${If} $2 == ":\"
+  ${AndIf} $1 != ""
+    StrCpy $2 "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    ${Do}
+      StrCpy $0 $2 1
+      ${If} $0 == ""
+        ${Break}
+      ${EndIf}
+      ${If} $0 == $1 ; LogicLib == ignores case
+        ${Break}
+      ${EndIf}
+      StrCpy $2 $2 "" 1
+    ${Loop}
+    ${If} $0 != ""
+      System::Call 'kernel32::GetDriveTypeW(w "$1:\") i .r0'
+      ${If} $0 = ${NOGOJI_DRIVE_FIXED}
+        StrCpy $0 1
+      ${Else}
+        StrCpy $0 0
+      ${EndIf}
+    ${Else}
+      StrCpy $0 0
+    ${EndIf}
   ${EndIf}
+  Pop $2
   Pop $1
   Exch $0
 FunctionEnd
 
+; Pushes 1 when this process runs elevated, else 0. A failed check counts
+; as elevated, so nothing is deleted.
+Function un.nogoji.IsElevated
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $3 1
+  System::Call 'kernel32::GetCurrentProcess() p .r0'
+  System::Call 'advapi32::OpenProcessToken(p r0, i ${NOGOJI_TOKEN_QUERY}, *p .r1) i .r2'
+  ${If} $2 <> 0
+    System::Call 'advapi32::GetTokenInformation(p r1, i ${NOGOJI_TOKEN_ELEVATION_CLASS}, *i .r0, i 4, *i .r2) i .r2'
+    ${If} $2 <> 0
+    ${AndIf} $0 = 0
+      StrCpy $3 0
+    ${EndIf}
+    System::Call 'kernel32::CloseHandle(p r1)'
+  ${EndIf}
+  ; nogoji: elevation result is in $3
+  Pop $2
+  Pop $1
+  Pop $0
+  Exch $3
+FunctionEnd
+
 ; Removes the tree at the path on the stack (see RemoveTreeNoFollow) only
-; when the path starts with a drive letter.
+; when the path is on a local fixed drive.
 Function un.nogoji.RemoveDriveTree
   Exch $0
   Push $1
   Push $0
-  Call un.nogoji.IsDrivePath
+  Call un.nogoji.IsFixedDrivePath
   Pop $1
   ${If} $1 = 1
     Push $0
     Call un.nogoji.RemoveTreeNoFollow
   ${EndIf}
   Pop $1
+  Pop $0
+FunctionEnd
+
+; Tells the user which of nogoji's folders are still there after the
+; deletion (skipped path, long path, a name ending in "." or " ", a cloud
+; placeholder, a locked file...), so they know their settings, user words
+; or models were kept.
+Function un.nogoji.ReportLeftovers
+  Push $0
+  StrCpy $0 ""
+  ${If} ${FileExists} "${NOGOJI_ROAMING_DIR}\*"
+    StrCpy $0 "$0$\r$\n${NOGOJI_ROAMING_DIR}"
+  ${EndIf}
+  ${If} ${FileExists} "${NOGOJI_MODELS_DIR}\*"
+    StrCpy $0 "$0$\r$\n${NOGOJI_MODELS_DIR}"
+  ${EndIf}
+  ${If} $0 != ""
+    DetailPrint "削除できなかったフォルダが残っています:$0"
+    MessageBox MB_ICONEXCLAMATION|MB_OK "次のフォルダは削除できなかったため、残っています。設定、ユーザー単語、モデルが入っている場合があります。必要なら手で削除してください。$\r$\n$0" /SD IDOK
+  ${EndIf}
   Pop $0
 FunctionEnd
 
@@ -274,8 +362,26 @@ FunctionEnd
 ; The template's app-running check runs first, as it would before its own
 ; deletion: when nogoji is running and is not closed, the uninstall stops
 ; here and nothing is deleted.
+;
+; An elevated uninstaller deletes no app data: it clears the checkbox state,
+; which also turns off the template's deletion. With admin rights, a link
+; planted by a normal-rights program during the walk would reach files the
+; user cannot delete, and $APPDATA and HKCU may belong to another account.
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    Push $0
+    Call un.nogoji.IsElevated
+    Pop $0
+    ${If} $0 = 1
+      StrCpy $DeleteAppDataCheckboxState 0
+      DetailPrint "管理者として実行されたため、設定とモデルは残しました。通常の権限でアンインストールすると削除できます。"
+      MessageBox MB_ICONINFORMATION|MB_OK "管理者として実行されたため、設定とモデルは残しました。通常の権限でアンインストールすると削除できます。" /SD IDOK
+    ${EndIf}
+    Pop $0
+  ${EndIf}
+
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
@@ -308,11 +414,12 @@ FunctionEnd
     Call un.nogoji.RemoveDriveTree
     Push $0
     Push $LOCALAPPDATA
-    Call un.nogoji.IsDrivePath
+    Call un.nogoji.IsFixedDrivePath
     Pop $0
     ${If} $0 = 1
       Call un.nogoji.RemoveModels
     ${EndIf}
     Pop $0
+    Call un.nogoji.ReportLeftovers
   ${EndIf}
 !macroend
