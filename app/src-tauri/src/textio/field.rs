@@ -21,8 +21,13 @@ use crate::platform::FieldMatch;
 pub const FIELD_WAIT_LIMIT: Duration = Duration::from_millis(300);
 /// Pause between two looks.
 pub const FIELD_POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// Longest one look may take: two OS calls (macOS: the focused element,
-/// then its role for the log), each with the 0.5 s Accessibility timeout.
+/// Longest one look may take, assumed from the OS timeouts (not enforced
+/// here). macOS: two Accessibility calls (the focused element, then its
+/// role for the log), each with the 0.5 s messaging timeout. Windows: one
+/// UI Automation request (the focused element with its process, RuntimeId
+/// and control type cached) with the 500 ms timeouts, plus creating the
+/// automation object; where those timeouts cannot be set, the defaults
+/// (about 20 s) stay and this bound does not hold (logged once).
 pub const FIELD_LOOK_LIMIT: Duration = Duration::from_millis(1_000);
 /// Upper bound of the whole check, for a quit that waits for the flow. A
 /// look starts only while less than [`FIELD_WAIT_LIMIT`] has passed when
@@ -264,7 +269,8 @@ mod tests {
             FIELD_WAIT_LIMIT + FIELD_POLL_INTERVAL + FIELD_LOOK_LIMIT
         );
         // One look on macOS: the focused element, then its role, each with
-        // the 0.5 s Accessibility timeout.
+        // the 0.5 s Accessibility timeout; on Windows, one UI Automation
+        // request with the 500 ms timeouts.
         assert!(FIELD_LOOK_LIMIT >= Duration::from_millis(1_000));
         assert!(FIELD_POLL_INTERVAL < FIELD_WAIT_LIMIT);
     }
