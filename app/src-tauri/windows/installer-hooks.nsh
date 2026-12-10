@@ -17,7 +17,10 @@
 ;   2 `RmDir /r` lines on $APPDATA\${BUNDLEID} and $LOCALAPPDATA\${BUNDLEID};
 ; - no other `RmDir /r` on nogoji's folders;
 ; - Section WebView2: the registry check repeated in nogoji.WebView2Missing
-;   and the unquoted `ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1`.
+;   and the unquoted `ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1`;
+; - the defines INSTALLMODE (must be "currentUser"; NSIS_HOOK_POSTUNINSTALL
+;   fails the build otherwise), MANUKEY, MANUPRODUCTKEY, BUNDLEID,
+;   MAINBINARYNAME and PRODUCTNAME, used in the uninstall hooks.
 
 !include WinVer.nsh
 
@@ -349,11 +352,18 @@ FunctionEnd
 ; as text, case ignored), else 0. A hand-picked install folder may sit inside
 ; a data folder; that tree is then not walked, and POSTUNINSTALL lists it as
 ; left over. Another spelling of the same folder (a short 8.3 name, a link)
-; is not recognised.
+; is not recognised. A trailing "\" on the path is ignored.
 Function un.nogoji.HoldsInstDir
   Exch $0 ; path
   Push $1
   Push $2
+  ${Do}
+    StrCpy $2 $0 1 -1
+    ${If} $2 != "\"
+      ${Break}
+    ${EndIf}
+    StrCpy $0 $0 -1
+  ${Loop}
   StrLen $1 $0
   StrCpy $2 $INSTDIR $1
   ${If} $2 == $0 ; LogicLib == ignores case
@@ -391,6 +401,23 @@ Function un.nogoji.RemoveDriveTree
     ${EndIf}
   ${EndIf}
   Pop $1
+  Pop $0
+FunctionEnd
+
+; Removes a WebView2 data folder (path on the stack) like RemoveDriveTree,
+; and once more after half a second when it is still there: right after
+; nogoji is closed, msedgewebview2.exe may still hold some of its files.
+; This only narrows that window; whatever is still left is listed by
+; POSTUNINSTALL.
+Function un.nogoji.RemoveWebView2Tree
+  Exch $0
+  Push $0
+  Call un.nogoji.RemoveDriveTree
+  ${If} ${FileExists} "$0\*"
+    Sleep 500
+    Push $0
+    Call un.nogoji.RemoveDriveTree
+  ${EndIf}
   Pop $0
 FunctionEnd
 
@@ -461,7 +488,6 @@ FunctionEnd
   !if "${INSTALLMODE}" != "currentUser"
     !error "installer-hooks.nsh assumes installMode currentUser"
   !endif
-  SetShellVarContext current
 
   ; Task Manager's enabled/disabled mark for the Run value. Kept on /UPDATE,
   ; like the template keeps the Run value itself: deleting only the mark
@@ -471,6 +497,7 @@ FunctionEnd
   ${EndIf}
 
   ${If} $NogojiDeleteAppData = 1
+    SetShellVarContext current
     ; The template's registry cleanup from its "delete app data" block,
     ; unchanged: the install location and the installer language.
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
@@ -479,13 +506,14 @@ FunctionEnd
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
 
-    ; WebView2's data. Deleted here, at the end, not in PREUNINSTALL: right
-    ; after nogoji is closed, msedgewebview2.exe may still hold its files,
-    ; and a later stop of the uninstall would leave it deleted anyway.
+    ; WebView2's data. Deleted here, after every step that can stop the
+    ; uninstall, so a stopped uninstall never leaves it half deleted; being
+    ; last also gives msedgewebview2.exe a little more time to let go of its
+    ; files (see RemoveWebView2Tree). Files it still holds are listed below.
     Push "$APPDATA\${BUNDLEID}"
-    Call un.nogoji.RemoveDriveTree
+    Call un.nogoji.RemoveWebView2Tree
     Push "$LOCALAPPDATA\${BUNDLEID}"
-    Call un.nogoji.RemoveDriveTree
+    Call un.nogoji.RemoveWebView2Tree
 
     ; Settings, user words and the default models folder.
     Push "${NOGOJI_ROAMING_DIR}"
