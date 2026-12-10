@@ -1,0 +1,9 @@
+# One Rust version for every machine that builds nogoji (the Mac, the
+# Windows PC, and anyone building from source), so rustfmt, clippy and the
+# release builds agree. rustup installs it on the first cargo run here.
+# To move to a newer Rust: change the version, run the checks on both OSes,
+# and commit the change with any formatting it brings.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
