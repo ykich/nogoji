@@ -12,8 +12,8 @@
 //! localhost, no connection off the machine, and every window still
 //! works. Re-measure after a tauri/wry or WebView2 change.
 //!
-//! Not controlled from here: the WebView2 Runtime is updated by Microsoft
-//! Edge Update, a separate Windows service; diagnostic data follows the
+//! Not controlled from here: the WebView2 Runtime is updated automatically
+//! by Microsoft, outside nogoji; diagnostic data follows the
 //! Windows diagnostic data setting; crash dumps are written by WebView2's
 //! crashpad handler, which these switches do not turn off.
 //!
