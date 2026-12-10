@@ -40,6 +40,22 @@ Safety:
   `login_item at startup: on, rewritten` line fails the check.
 - Stops only the PID it started (SIGTERM, then SIGKILL after a grace).
 - Removes only the scratch folders it created.
+
+Windows (run it with `py -3`, from a shell where `cargo build` works):
+- The binary is nogoji.exe; the real data folder is %APPDATA%\nogoji.
+- The installed locations --binary refuses are the per-user installer's
+  %LOCALAPPDATA%\nogoji and the program folders (%LOCALAPPDATA%\Programs,
+  Program Files, Program Files (x86)): a release build there rewrites the
+  real Run value when the sign-in item is on.
+- present links the files in with a symbolic link when Windows allows one
+  (Developer Mode), else with a hard link (same drive only); otherwise it
+  says so and fails. A hard link is the source file itself: the app only
+  reads the model files, and on 2026-12-10 the sources' icacls and SHA-256
+  were the same before and after two present runs.
+- The models folder's 0700 check is skipped: Windows has no mode bits (the
+  app sets the folder's permissions itself).
+- The app is stopped with `taskkill /PID <pid> /T /F` (its WebView2
+  processes with it).
 """
 
 from __future__ import annotations
@@ -58,10 +74,22 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+WINDOWS = sys.platform == "win32"
 REPO = Path(__file__).resolve().parent.parent
 TAURI_DIR = REPO / "app" / "src-tauri"
-DEFAULT_BINARY = TAURI_DIR / "target" / "debug" / "nogoji"
-REAL_DATA_DIR = Path.home() / "Library" / "Application Support" / "nogoji"
+DEFAULT_BINARY = TAURI_DIR / "target" / "debug" / ("nogoji.exe" if WINDOWS else "nogoji")
+
+
+def windows_folder(variable: str, fallback: Path) -> Path:
+    """A folder from a Windows environment variable such as APPDATA."""
+    value = os.environ.get(variable)
+    return Path(value) if value else fallback
+
+
+if WINDOWS:
+    REAL_DATA_DIR = windows_folder("APPDATA", Path.home() / "AppData" / "Roaming") / "nogoji"
+else:
+    REAL_DATA_DIR = Path.home() / "Library" / "Application Support" / "nogoji"
 
 READY = re.compile(r"^\[\d\d:\d\d:\d\d\.\d{3}Z\] ready hotkey=", re.M)
 PANIC = re.compile(r"\] panic at ")
@@ -83,11 +111,25 @@ LOAD_FAILED = "engine: load failed"
 # Added to the log when the app exits cleanly before `ready`. A release build
 # does that when another nogoji is running (tauri-plugin-single-instance).
 HANDOFF_HINT = "(launch_check: exited with status 0 before `ready`; another nogoji may be running)"
-# A release build logs this when it rewrote the real ~/Library/LaunchAgents
-# plist. NOGOJI_DATA_DIR does not cover the login item.
+# A release build logs this when it rewrote the real login item (the
+# ~/Library/LaunchAgents plist; the Run value on Windows). NOGOJI_DATA_DIR
+# does not cover the login item.
 LOGIN_ITEM_REWRITTEN = "login_item at startup: on, rewritten"
 # Installed locations. A release binary there rewrites the real login item.
-INSTALLED_ROOTS = (Path("/Applications"), Path.home() / "Applications")
+if WINDOWS:
+    _LOCAL = windows_folder("LOCALAPPDATA", Path.home() / "AppData" / "Local")
+    INSTALLED_ROOTS = (
+        _LOCAL / "nogoji",
+        _LOCAL / "Programs",
+        windows_folder("ProgramFiles", Path("C:/Program Files")),
+        windows_folder("ProgramFiles(x86)", Path("C:/Program Files (x86)")),
+    )
+    LOGIN_ITEM_PLACE = "the Run value"
+    BUILT_BINARY_HINT = "Use nogoji.exe under target\\release instead."
+else:
+    INSTALLED_ROOTS = (Path("/Applications"), Path.home() / "Applications")
+    LOGIN_ITEM_PLACE = "~/Library/LaunchAgents"
+    BUILT_BINARY_HINT = "Use the binary in the built .app under target/ instead."
 
 
 @dataclass(frozen=True)
@@ -275,6 +317,15 @@ def stop(process: subprocess.Popen) -> None:
     """Stops the one process this script started, by its PID only."""
     if process.poll() is not None:
         return
+    if WINDOWS:
+        # By PID only; /T takes the app's WebView2 processes with it.
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        process.wait(timeout=STOP_GRACE_S)
+        return
     process.send_signal(signal.SIGTERM)
     try:
         process.wait(timeout=STOP_GRACE_S)
@@ -335,8 +386,9 @@ def scenario_missing(scratch: Path, binary: Path) -> Result:
     result.check(LOAD_FAILED not in text, f"no `{LOAD_FAILED}` line")
     models = data_dir / "models"
     if models.is_dir() and not models.is_symlink():
-        mode = stat.S_IMODE(models.stat().st_mode)
-        result.check(mode == 0o700, f"models folder is 0700 (it is {mode:o})")
+        if not WINDOWS:
+            mode = stat.S_IMODE(models.stat().st_mode)
+            result.check(mode == 0o700, f"models folder is 0700 (it is {mode:o})")
         left = sorted(entry.name for entry in models.iterdir())
         result.check(left == [], f"models folder is empty (it has {left})")
     else:
@@ -348,7 +400,20 @@ def link_sources(models: Path, sources: tuple[Source, ...]) -> None:
     """Links the checked files in at their default names."""
     models.mkdir(mode=0o700)
     for source in sources:
-        (models / source.name).symlink_to(source.path)
+        link = models / source.name
+        try:
+            link.symlink_to(source.path)
+        except OSError:
+            if not WINDOWS:
+                raise
+            # Windows allows symbolic links only in Developer Mode.
+            try:
+                os.link(source.path, link)
+            except OSError as error:
+                raise SystemExit(
+                    f"FAIL: could not link {source.name} into the scratch folder ({error}). "
+                    "Turn on Developer Mode (symbolic links), or keep the files on the same drive as %TEMP% (hard links)."
+                ) from error
 
 
 def scenario_present(scratch: Path, binary: Path, sources: tuple[Source, ...]) -> Result:
@@ -413,8 +478,19 @@ def report_sources(resolved: tuple[Resolved, ...]) -> int:
 
 
 def running_nogoji() -> bool:
-    """True if a process named exactly `nogoji` runs. Read-only (pgrep -x).
-    Any status other than 0 (found) or 1 (none) is a failure."""
+    """True if a process named exactly `nogoji` runs. Read-only (pgrep -x;
+    tasklist on Windows). Any status other than 0 (found) or 1 (none) is a
+    failure."""
+    if WINDOWS:
+        listing = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq nogoji.exe", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        if listing.returncode != 0:
+            raise SystemExit(f"FAIL: tasklist exited with status {listing.returncode}")
+        return '"nogoji.exe"' in listing.stdout.casefold()
     code = subprocess.run(["pgrep", "-x", "nogoji"], stdout=subprocess.DEVNULL).returncode
     if code not in (0, 1):
         raise SystemExit(f"FAIL: pgrep exited with status {code}")
@@ -423,10 +499,12 @@ def running_nogoji() -> bool:
 
 def installed_location(binary: Path) -> Path | None:
     """The installed folder that holds `binary` (resolved), if any. Compared
-    without case (APFS default), so it is wider than the app's own check."""
+    without case (APFS and NTFS default), so it is wider than the app's own
+    check."""
     target = str(binary).casefold()
+    separator = os.sep
     for root in {path for root in INSTALLED_ROOTS for path in (root, root.resolve())}:
-        if target.startswith(str(root).casefold() + "/"):
+        if target.startswith(str(root).casefold().rstrip(separator) + separator):
             return root
     return None
 
@@ -479,7 +557,7 @@ def main() -> int:
     if installed is not None:
         print(
             f"FAIL: refusing --binary inside {installed}. A release build there rewrites the real login item "
-            "(~/Library/LaunchAgents) when it is on. Use the binary in the built .app under target/ instead."
+            f"({LOGIN_ITEM_PLACE}) when it is on. {BUILT_BINARY_HINT}"
         )
         return 1
     if is_default and not args.no_build:

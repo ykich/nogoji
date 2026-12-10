@@ -28,6 +28,12 @@ from launch_check import (
 NO_FALLBACKS = {expected.name: None for expected in EXPECTED}
 
 
+def rooted(path: str) -> Path:
+    """`path` as resolve_sources makes it: on Windows a path such as
+    `/opt/models` gets the current drive."""
+    return Path(os.path.abspath(path))
+
+
 def by_name(resolved: tuple[Resolved, ...]) -> dict[str, Resolved]:
     return {source.name: source for source in resolved}
 
@@ -36,24 +42,24 @@ class ResolveSourcesTest(unittest.TestCase):
     def test_options_beat_variables(self) -> None:
         env = {MODELS_DIR_ENV: "/env/models", SYSTEM_DIC_ENV: "/env/system.dic"}
         found = by_name(resolve_sources(Path("/opt/models"), Path("/opt/dic"), env, NO_FALLBACKS))
-        self.assertEqual(found[ZENZ_NAME].path, Path("/opt/models") / ZENZ_NAME)
+        self.assertEqual(found[ZENZ_NAME].path, rooted("/opt/models") / ZENZ_NAME)
         self.assertEqual(found[ZENZ_NAME].origin, "--models-dir")
-        self.assertEqual(found[SYSTEM_DIC_NAME].path, Path("/opt/dic"))
+        self.assertEqual(found[SYSTEM_DIC_NAME].path, rooted("/opt/dic"))
         self.assertEqual(found[SYSTEM_DIC_NAME].origin, "--system-dic")
 
     def test_variables_are_used_without_options(self) -> None:
         env = {MODELS_DIR_ENV: "/env/models", SYSTEM_DIC_ENV: "/env/system.dic"}
         found = by_name(resolve_sources(None, None, env, NO_FALLBACKS))
-        self.assertEqual(found[PROOFREAD_NAME].path, Path("/env/models") / PROOFREAD_NAME)
+        self.assertEqual(found[PROOFREAD_NAME].path, rooted("/env/models") / PROOFREAD_NAME)
         self.assertEqual(found[PROOFREAD_NAME].origin, MODELS_DIR_ENV)
-        self.assertEqual(found[SYSTEM_DIC_NAME].path, Path("/env/system.dic"))
+        self.assertEqual(found[SYSTEM_DIC_NAME].path, rooted("/env/system.dic"))
         self.assertEqual(found[SYSTEM_DIC_NAME].origin, SYSTEM_DIC_ENV)
 
     def test_the_dictionary_variable_beats_the_models_dir_option(self) -> None:
         env = {SYSTEM_DIC_ENV: "/env/system.dic"}
         found = by_name(resolve_sources(Path("/opt/models"), None, env, NO_FALLBACKS))
-        self.assertEqual(found[SYSTEM_DIC_NAME].path, Path("/env/system.dic"))
-        self.assertEqual(found[ZENZ_NAME].path, Path("/opt/models") / ZENZ_NAME)
+        self.assertEqual(found[SYSTEM_DIC_NAME].path, rooted("/env/system.dic"))
+        self.assertEqual(found[ZENZ_NAME].path, rooted("/opt/models") / ZENZ_NAME)
 
     def test_an_empty_variable_counts_as_unset(self) -> None:
         env = {MODELS_DIR_ENV: "", SYSTEM_DIC_ENV: ""}
@@ -66,7 +72,7 @@ class ResolveSourcesTest(unittest.TestCase):
         found = resolve_sources(Path("/m"), None, {}, NO_FALLBACKS)
         self.assertEqual(
             [source.path for source in found],
-            [Path("/m/zenz-v3.2-small-Q5_K_M.gguf"), Path("/m/nogoji-proofread-v1-Q8_0.gguf"), Path("/m/system.dic")],
+            [rooted("/m/zenz-v3.2-small-Q5_K_M.gguf"), rooted("/m/nogoji-proofread-v1-Q8_0.gguf"), rooted("/m/system.dic")],
         )
 
     def test_a_relative_path_is_made_absolute(self) -> None:
@@ -145,7 +151,12 @@ class CheckSourcesTest(unittest.TestCase):
             with real.open("wb") as file:
                 file.truncate(sizes[SYSTEM_DIC_NAME])  # sparse, no disk space used
             link = root / "link.dic"
-            link.symlink_to(real)
+            try:
+                link.symlink_to(real)
+            except OSError as error:
+                if os.name != "nt":
+                    raise
+                self.skipTest(f"Windows allows symbolic links only in Developer Mode ({error.winerror})")
             found = by_name(resolve_sources(None, link, {}, NO_FALLBACKS))
             sources, problems = check_sources((found[SYSTEM_DIC_NAME],))
             self.assertEqual(problems, [])
