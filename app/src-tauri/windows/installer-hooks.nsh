@@ -26,6 +26,9 @@
 !define NOGOJI_WEBVIEW2_CLIENT_REG "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 !define NOGOJI_WEBVIEW2_VERSION_VALUE "pv"
 
+; Set by NSIS_HOOK_PREUNINSTALL: 1 when this uninstall deletes the app data.
+Var NogojiDeleteAppData
+
 !define NOGOJI_DRIVE_FIXED 3
 !define NOGOJI_TOKEN_QUERY 0x8
 !define NOGOJI_TOKEN_ELEVATION_CLASS 20
@@ -290,7 +293,9 @@ Function un.nogoji.IsFixedDrivePath
 FunctionEnd
 
 ; Pushes 1 when this process runs elevated, else 0. A failed check counts
-; as elevated, so nothing is deleted.
+; as elevated, so nothing is deleted. With UAC turned off, or as the
+; built-in Administrator, the token always counts as elevated: then the
+; uninstaller never deletes app data, which is the safe side.
 Function un.nogoji.IsElevated
   Push $0
   Push $1
@@ -308,10 +313,14 @@ Function un.nogoji.IsElevated
     System::Call 'kernel32::CloseHandle(p r1)'
   ${EndIf}
   ; nogoji: elevation result is in $3
+  ; Stack: old $0, old $1, old $2, old $3. Leave only the result.
+  Exch $3 ; $3 restored, result on top
+  Exch
   Pop $2
+  Exch
   Pop $1
+  Exch
   Pop $0
-  Exch $3
 FunctionEnd
 
 ; Removes the tree at the path on the stack (see RemoveTreeNoFollow) only
@@ -330,60 +339,56 @@ Function un.nogoji.RemoveDriveTree
   Pop $0
 FunctionEnd
 
-; Tells the user which of nogoji's folders are still there after the
-; deletion (skipped path, long path, a name ending in "." or " ", a cloud
-; placeholder, a locked file...), so they know their settings, user words
-; or models were kept.
-Function un.nogoji.ReportLeftovers
-  Push $0
-  StrCpy $0 ""
-  ${If} ${FileExists} "${NOGOJI_ROAMING_DIR}\*"
-    StrCpy $0 "$0$\r$\n${NOGOJI_ROAMING_DIR}"
+; Adds `path` to the list in $0 when that folder is still there.
+!macro NOGOJI_ADD_IF_LEFT path
+  ${If} ${FileExists} "${path}\*"
+    StrCpy $0 "$0$\r$\n${path}"
   ${EndIf}
-  ${If} ${FileExists} "${NOGOJI_MODELS_DIR}\*"
-    StrCpy $0 "$0$\r$\n${NOGOJI_MODELS_DIR}"
-  ${EndIf}
-  ${If} $0 != ""
-    DetailPrint "削除できなかったフォルダが残っています:$0"
-    MessageBox MB_ICONEXCLAMATION|MB_OK "次のフォルダは削除できなかったため、残っています。設定、ユーザー単語、モデルが入っている場合があります。必要なら手で削除してください。$\r$\n$0" /SD IDOK
-  ${EndIf}
-  Pop $0
-FunctionEnd
+!macroend
 
 ; ---------------------------------------------------------------------------
-; Runs first in the template's "Uninstall" section, after the confirm page
-; has set $DeleteAppDataCheckboxState.
+; The app data deletion.
 ;
-; The template deletes the WebView2 data ($APPDATA\${BUNDLEID} and
-; $LOCALAPPDATA\${BUNDLEID}) with `RmDir /r`, which follows junctions. So when
-; 「アプリケーションデータを削除する」 was checked, those folders are removed here
-; first without following links, and the template's `RmDir /r` finds nothing
-; (or only what could not be removed safely: then it still runs on that).
-; The template's app-running check runs first, as it would before its own
-; deletion: when nogoji is running and is not closed, the uninstall stops
-; here and nothing is deleted.
+; When 「アプリケーションデータを削除する」 was checked (and not on /UPDATE), the
+; hook takes over the template's whole "delete app data" block: PREUNINSTALL
+; clears $DeleteAppDataCheckboxState, so the template skips that block, and
+; POSTUNINSTALL does its registry cleanup and the folder deletion instead.
+; The template's block removes $APPDATA\${BUNDLEID} and
+; $LOCALAPPDATA\${BUNDLEID} (WebView2 data) with `RmDir /r`, which follows
+; junctions, also on whatever the hook's walk left on purpose.
 ;
-; An elevated uninstaller deletes no app data: it clears the checkbox state,
-; which also turns off the template's deletion. With admin rights, a link
-; planted by a normal-rights program during the walk would reach files the
-; user cannot delete, and $APPDATA and HKCU may belong to another account.
+; PREUNINSTALL runs first in the template's "Uninstall" section, after the
+; confirm page has set $DeleteAppDataCheckboxState.
+;
+; An elevated uninstaller deletes no app data and keeps the registry entries:
+; with admin rights, a link planted by a normal-rights program during the
+; walk would reach files the user cannot delete, and $APPDATA and HKCU may
+; belong to another account.
+;
+; Otherwise the template's app-running check runs first, as it would before
+; its own deletion: when nogoji is running and is not closed, the uninstall
+; stops there and nothing is deleted. The check is the template's macro; it
+; tells its two uses apart by ${__LINE__}, so it relies on them being on
+; different lines of installer.nsi.
 
 !macro NSIS_HOOK_PREUNINSTALL
+  StrCpy $NogojiDeleteAppData 0
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
+    StrCpy $DeleteAppDataCheckboxState 0
     Push $0
     Call un.nogoji.IsElevated
     Pop $0
     ${If} $0 = 1
-      StrCpy $DeleteAppDataCheckboxState 0
       DetailPrint "管理者として実行されたため、設定とモデルは残しました。通常の権限でアンインストールすると削除できます。"
       MessageBox MB_ICONINFORMATION|MB_OK "管理者として実行されたため、設定とモデルは残しました。通常の権限でアンインストールすると削除できます。" /SD IDOK
+    ${Else}
+      StrCpy $NogojiDeleteAppData 1
     ${EndIf}
     Pop $0
   ${EndIf}
 
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
+  ${If} $NogojiDeleteAppData = 1
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
     SetShellVarContext current
     Push "$APPDATA\${BUNDLEID}"
@@ -406,10 +411,16 @@ FunctionEnd
     DeleteRegValue HKCU "${NOGOJI_STARTUP_APPROVED_KEY}" "${NOGOJI_RUN_VALUE}"
   ${EndIf}
 
-  ; Settings, user words and the default models folder: only when the user
-  ; checked 「アプリケーションデータを削除する」, never on /UPDATE.
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
+  ${If} $NogojiDeleteAppData = 1
+    ; The template's registry cleanup from its "delete app data" block,
+    ; unchanged: the install location and the installer language.
+    DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty SHCTX "${MANUKEY}"
+    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+    DeleteRegKey /ifempty HKCU "${MANUKEY}"
+
+    ; Settings, user words and the default models folder.
     Push "${NOGOJI_ROAMING_DIR}"
     Call un.nogoji.RemoveDriveTree
     Push $0
@@ -419,7 +430,19 @@ FunctionEnd
     ${If} $0 = 1
       Call un.nogoji.RemoveModels
     ${EndIf}
+
+    ; Tell the user which folders are still there (skipped path, long path,
+    ; a name ending in "." or " ", a cloud placeholder, a locked file...), so
+    ; they know their settings, user words or models were kept.
+    StrCpy $0 ""
+    !insertmacro NOGOJI_ADD_IF_LEFT "${NOGOJI_ROAMING_DIR}"
+    !insertmacro NOGOJI_ADD_IF_LEFT "${NOGOJI_MODELS_DIR}"
+    !insertmacro NOGOJI_ADD_IF_LEFT "$APPDATA\${BUNDLEID}"
+    !insertmacro NOGOJI_ADD_IF_LEFT "$LOCALAPPDATA\${BUNDLEID}"
+    ${If} $0 != ""
+      DetailPrint "削除できなかったフォルダが残っています:$0"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "次のフォルダは削除できなかったため、残っています。設定、ユーザー単語、モデルが入っている場合があります。必要なら手で削除してください。$\r$\n$0" /SD IDOK
+    ${EndIf}
     Pop $0
-    Call un.nogoji.ReportLeftovers
   ${EndIf}
 !macroend
