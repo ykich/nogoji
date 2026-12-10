@@ -729,3 +729,19 @@ fn a_downloaded_exe_is_not_in_a_default_folder() {
         Err(LocationProblem::NotDefaultFolder)
     );
 }
+
+#[test]
+fn the_not_default_folder_text_names_the_folder_to_install_to() {
+    let text = not_default_folder_text(r"C:\Users\someone\AppData\Local\nogoji");
+    assert!(text.contains("いったんアンインストールし"), "{text}");
+    assert!(
+        text.ends_with(r"次のフォルダにして入れ直してください: C:\Users\someone\AppData\Local\nogoji"),
+        "{text}"
+    );
+    // The real one names this user's folder, not a `\\?\` path.
+    let real = LocationProblem::NotDefaultFolder.message();
+    assert!(real.ends_with(r"\nogoji"), "{real}");
+    assert!(!real.contains(r"\\?\"), "{real}");
+    // Resolved through Windows, not the `%LOCALAPPDATA%` fallback.
+    assert!(!real.contains('%'), "{real}");
+}

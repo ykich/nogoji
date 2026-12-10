@@ -135,9 +135,7 @@ impl LocationProblem {
             Self::NotInstalled => {
                 "サインイン時に起動するには、インストールされた nogoji.exe を、名前を変えずにそのまま起動してください。"
             }
-            Self::NotDefaultFolder => {
-                "nogoji がインストーラーの既定の場所にないため、サインイン時に起動できません。既定の場所に入れ直してください。"
-            }
+            Self::NotDefaultFolder => not_default_folder_message(),
             Self::NotLocal => {
                 "nogoji がネットワークや取り外せるドライブにあるため、サインイン時に起動できません。"
             }
@@ -167,6 +165,31 @@ impl LocationProblem {
             }
         }
     }
+}
+
+/// The [`LocationProblem::NotDefaultFolder`] text, naming the per-user
+/// default folder so it can be typed on the installer's folder page (a
+/// reinstall after an uninstall that kept the app data goes back to the
+/// folder it remembers). Built once: the folder does not change while
+/// nogoji runs. Shown in the settings window only; the log names the
+/// problem, never this text.
+fn not_default_folder_message() -> &'static str {
+    static MESSAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MESSAGE.get_or_init(|| {
+        let folder = known_folder(&FOLDERID_LocalAppData)
+            .map(|local| local.join(NSIS_PER_USER_FOLDER))
+            .map_or_else(
+                || format!("%LOCALAPPDATA%\\{NSIS_PER_USER_FOLDER}"),
+                |path| path.display().to_string(),
+            );
+        not_default_folder_text(&folder)
+    })
+}
+
+fn not_default_folder_text(folder: &str) -> String {
+    format!(
+        "nogoji がインストーラーの既定の場所にないため、サインイン時に起動できません。いったんアンインストールし、インストール先を次のフォルダにして入れ直してください: {folder}"
+    )
 }
 
 /// `exe` is the canonical path of the running executable (`\\?\C:\…`), the
