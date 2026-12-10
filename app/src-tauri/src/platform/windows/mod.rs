@@ -64,6 +64,7 @@ mod keys;
 mod linecopy;
 mod runkey;
 pub mod shell;
+mod uia_retry;
 pub(super) mod webview;
 mod window;
 mod winfocus;

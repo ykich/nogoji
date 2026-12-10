@@ -2,21 +2,25 @@
 //! control type and whether it is a password field are read (never its
 //! text), and translated to the OS-neutral [`ElementRole`] that
 //! `crate::select_all` decides on. Runs on the flow's thread, in a COM
-//! apartment of its own; 500 ms timeouts keep a hung app from blocking the
-//! flow.
+//! apartment of its own. Each UI Automation request gives up after 500 ms,
+//! so a hung app does not block the flow; a lookup that gets no answer is
+//! tried once more, both tries together aiming at about 1 s
+//! ([`uia_retry`]).
 //!
 //! Editors that draw their own text (Sakura Editor reports a Pane,
 //! LibreOffice a Window or Custom) are recognised by the caret: when the
 //! target window's thread shows one, the element counts as a text area.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 use super::apps::Target;
 use super::com::ComApartment;
+use super::uia_retry;
 use super::winfocus::caret_in_soon;
 use crate::log;
 use crate::select_all::{ElementRole, FocusInfo};
-use windows::core::Interface;
+use windows::core::{Interface, HRESULT};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomation2, UIA_ButtonControlTypeId,
@@ -121,7 +125,7 @@ pub fn focused_element(target: &Target) -> FocusInfo {
 /// field could not be read.
 pub(super) fn query(target: &Target) -> Result<FocusInfo, FocusUnknown> {
     let _apartment = ComApartment::multithreaded();
-    let focused = ask_focused()?;
+    let focused = ask_focused_with_retry()?;
     let in_target = focused.pid.is_some_and(|pid| target.owns_process(pid));
     let Some(control_type) = focused.control_type.filter(|_| in_target) else {
         return Ok(FocusInfo {
@@ -162,25 +166,61 @@ struct Focused {
 /// UI Automation with the 500 ms timeouts. The caller holds a
 /// `ComApartment` for as long as it uses the object.
 pub(super) fn automation() -> Result<IUIAutomation, FocusUnknown> {
+    automation_with(UIA_TIMEOUT_MS)
+        .map(|(automation, _)| automation)
+        .map_err(|_| FocusUnknown)
+}
+
+/// UI Automation with connection and transaction timeouts of
+/// `timeout_ms` each, and whether they were set. The caller holds a
+/// `ComApartment`.
+fn automation_with(timeout_ms: u32) -> Result<(IUIAutomation, bool), HRESULT> {
     // SAFETY: creating a COM object on this thread's apartment, which the
     // caller holds; released on drop, before it.
     let automation: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
-            .map_err(|_| FocusUnknown)?;
-    set_timeouts(&automation);
-    Ok(automation)
+            .map_err(|error| error.code())?;
+    let timeouts_set = set_timeouts(&automation, timeout_ms);
+    Ok((automation, timeouts_set))
 }
 
-fn ask_focused() -> Result<Focused, FocusUnknown> {
-    let automation = automation()?;
+/// [`ask_focused`], once more when it got no answer (see [`uia_retry`]);
+/// a retry is logged in one line, times and error codes only.
+fn ask_focused_with_retry() -> Result<Focused, FocusUnknown> {
+    let start = Instant::now();
+    let elapsed_ms = || u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX);
+    let (result, retry) = uia_retry::ask(UIA_TIMEOUT_MS, ask_focused, elapsed_ms);
+    if let Some(retry) = retry {
+        log::line(&retry.log_line());
+    }
+    result.map_err(|_| FocusUnknown)
+}
+
+/// One lookup with `timeout_ms`. An error means no answer: whether the
+/// focus is a password field was not read. It may be retried unless the
+/// timeouts could not be set.
+fn ask_focused(timeout_ms: u32) -> Result<Focused, uia_retry::NoAnswer> {
+    let no_answer = |may_retry| {
+        move |error: windows::core::Error| uia_retry::NoAnswer {
+            code: error.code(),
+            may_retry,
+        }
+    };
+    let (automation, timeouts_set) =
+        automation_with(timeout_ms).map_err(|code| uia_retry::NoAnswer {
+            code,
+            may_retry: true,
+        })?;
     // SAFETY: COM calls on this thread's apartment (see `ComApartment`, which
     // the caller holds); every interface is released on drop, before it.
     unsafe {
-        let element = automation.GetFocusedElement().map_err(|_| FocusUnknown)?;
+        let element = automation
+            .GetFocusedElement()
+            .map_err(no_answer(timeouts_set))?;
         // Read first and on its own: without it nothing is decided.
         let is_password = element
             .CurrentIsPassword()
-            .map_err(|_| FocusUnknown)?
+            .map_err(no_answer(timeouts_set))?
             .as_bool();
         Ok(Focused {
             is_password,
@@ -193,24 +233,29 @@ fn ask_focused() -> Result<Focused, FocusUnknown> {
     }
 }
 
-/// 500 ms connection and transaction timeouts (IUIAutomation2, which
-/// CUIAutomation8 offers). Without it the defaults (connection 2 s,
-/// transaction 20 s) stay; that is logged once.
-fn set_timeouts(automation: &IUIAutomation) {
+/// Connection and transaction timeouts of `timeout_ms` each
+/// (IUIAutomation2, which CUIAutomation8 offers). Without it the defaults
+/// (connection 2 s, transaction 20 s) stay; that is logged once, and
+/// false is returned.
+fn set_timeouts(automation: &IUIAutomation, timeout_ms: u32) -> bool {
     match automation.cast::<IUIAutomation2>() {
         Ok(automation) => {
             // SAFETY: plain setters on a live interface. A failure only
             // leaves the default timeouts.
             let set = unsafe {
                 automation
-                    .SetConnectionTimeout(UIA_TIMEOUT_MS)
-                    .and_then(|()| automation.SetTransactionTimeout(UIA_TIMEOUT_MS))
+                    .SetConnectionTimeout(timeout_ms)
+                    .and_then(|()| automation.SetTransactionTimeout(timeout_ms))
             };
             if set.is_err() {
                 log_once("uia: setting the timeouts failed; default timeouts");
             }
+            set.is_ok()
         }
-        Err(_) => log_once("uia: IUIAutomation2 unavailable; default timeouts"),
+        Err(_) => {
+            log_once("uia: IUIAutomation2 unavailable; default timeouts");
+            false
+        }
     }
 }
 
@@ -330,6 +375,11 @@ mod tests {
         assert_eq!(loggable_role(Some("x+caret")), "\"x+caret\"");
         assert_eq!(loggable_role(None), "<none>");
         assert_eq!(loggable_role(Some("Weird\nrole=x")), "\"Weird\\nrole=x\"");
+    }
+
+    #[test]
+    fn the_retry_budget_is_two_lookup_timeouts() {
+        assert_eq!(uia_retry::BUDGET_MS, 2 * UIA_TIMEOUT_MS);
     }
 
     fn unasked() -> bool {
