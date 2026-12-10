@@ -37,6 +37,14 @@ pub fn turn_vulkan_off_by_config() {
     windows::dll_search::turn_vulkan_off_by_config();
 }
 
+/// Windows only, outside the seam like [`prepare_windows_process`]: the
+/// browser arguments every WebView2 window starts with (see
+/// `platform/windows/webview.rs`). macOS's WKWebView takes no such
+/// arguments, so the common code passes them under `cfg(windows)` in one
+/// helper (`ui_windows::with_browser_args`).
+#[cfg(windows)]
+pub const WEBVIEW_BROWSER_ARGS: &str = windows::webview::BROWSER_ARGS;
+
 /// Re-exports the one list of names every OS module must offer, from
 /// `$os`. The list is the seam: an OS module that lacks a name does not
 /// build, and anything else it makes `pub` stays inside `platform`. The

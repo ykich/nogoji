@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::log;
+use crate::ui_windows;
 
 pub const LABEL: &str = "onboarding";
 /// The page, in the built frontend (an input in vite.config.ts).
@@ -60,15 +61,19 @@ fn show(app: &AppHandle) {
 /// Fixed size, not maximizable (a hidden full-screen window would leave an
 /// empty Space behind), like settings.
 fn build(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(PAGE.into()))
-        .title(TITLE)
-        .inner_size(WIDTH, HEIGHT)
-        .center()
-        .resizable(false)
-        .minimizable(false)
-        .maximizable(false)
-        .visible(false)
-        .build()
+    ui_windows::with_browser_args(WebviewWindowBuilder::new(
+        app,
+        LABEL,
+        WebviewUrl::App(PAGE.into()),
+    ))
+    .title(TITLE)
+    .inner_size(WIDTH, HEIGHT)
+    .center()
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .visible(false)
+    .build()
 }
 
 /// 「あとで」, 「閉じる」, Esc, the close button and Cmd+W. Only hides; a

@@ -6,8 +6,8 @@
 
 use tauri::utils::config::WindowConfig;
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    Window, WindowEvent,
+    AppHandle, Emitter, LogicalSize, Manager, Runtime, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, Window, WindowEvent,
 };
 
 use crate::app_state::AppState;
@@ -64,7 +64,7 @@ pub fn create_at_startup(app: &AppHandle) -> tauri::Result<()> {
         // A setup error ends in Tauri's panic, which keeps no message:
         // log which window failed and why first.
         WebviewWindowBuilder::from_config(app, config)
-            .and_then(|builder| builder.build())
+            .and_then(|builder| with_browser_args(builder).build())
             .map_err(|error| {
                 log::line(&format!("window '{}' not built: {error}", config.label));
                 error
@@ -72,6 +72,18 @@ pub fn create_at_startup(app: &AppHandle) -> tauri::Result<()> {
     }
     prepare_proofread(app);
     Ok(())
+}
+
+/// Every window is built through this, so all of them start WebView2 with
+/// the same arguments (Windows: see `platform::WEBVIEW_BROWSER_ARGS`; they
+/// must match, or the second window is refused). Elsewhere the builder is
+/// returned as it is.
+pub fn with_browser_args<'a, R: Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(windows)]
+    let builder = builder.additional_browser_args(crate::platform::WEBVIEW_BROWSER_ARGS);
+    builder
 }
 
 /// The configured windows Tauri did not build itself.
@@ -273,7 +285,7 @@ pub fn show_licenses(app: &AppHandle) -> Result<(), String> {
 /// full-screen window leaves an empty Space behind.
 fn build_licenses(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let page = WebviewUrl::App(licenses::WINDOW_PAGE.into());
-    WebviewWindowBuilder::new(app, LICENSES_LABEL, page)
+    with_browser_args(WebviewWindowBuilder::new(app, LICENSES_LABEL, page))
         .title(licenses::WINDOW_TITLE)
         .inner_size(licenses::WINDOW_WIDTH, licenses::WINDOW_HEIGHT)
         .min_inner_size(licenses::WINDOW_MIN_WIDTH, licenses::WINDOW_MIN_HEIGHT)
@@ -315,6 +327,49 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every window must go through `with_browser_args`: on Windows a
+    /// window built without the arguments is refused by WebView2 (or
+    /// starts the browser without them). Each source file that builds a
+    /// window calls the helper as often as it builds one.
+    #[test]
+    fn every_window_builder_uses_the_browser_args_helper() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read src") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        // Built here so this test's own text does not count.
+        let builds = [
+            format!("{}::new(", "WebviewWindowBuilder"),
+            format!("{}::from_config(", "WebviewWindowBuilder"),
+            format!("{}::new(", "WebviewBuilder"),
+        ];
+        let helper = format!("{}(", "with_browser_args");
+        let mut files = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        let mut total = 0;
+        for file in files {
+            let text = std::fs::read_to_string(&file).expect("read source");
+            let built: usize = builds
+                .iter()
+                .map(|b| text.matches(b.as_str()).count())
+                .sum();
+            let wrapped = text.matches(helper.as_str()).count();
+            assert_eq!(built, wrapped, "{}", file.display());
+            total += built;
+        }
+        // proofread and settings (from_config), licenses, onboarding.
+        assert_eq!(total, 3);
+    }
 
     fn configured_windows() -> Vec<serde_json::Value> {
         let conf: serde_json::Value =
