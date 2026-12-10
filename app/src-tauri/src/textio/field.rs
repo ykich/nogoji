@@ -25,9 +25,10 @@ pub const FIELD_POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// here). macOS: two Accessibility calls (the focused element, then its
 /// role for the log), each with the 0.5 s messaging timeout. Windows: one
 /// UI Automation request (the focused element with its process, RuntimeId
-/// and control type cached) with the 500 ms timeouts, plus creating the
-/// automation object; where those timeouts cannot be set, the defaults
-/// (about 20 s) stay and this bound does not hold (logged once).
+/// and control type cached) whose connection and transaction timeouts are
+/// each 500 ms, so at worst their sum plus creating the automation object.
+/// Where those timeouts cannot be set, the defaults (connection 2 s,
+/// transaction 20 s) stay and this bound does not hold (logged once).
 pub const FIELD_LOOK_LIMIT: Duration = Duration::from_millis(1_000);
 /// Upper bound of the whole check, for a quit that waits for the flow. A
 /// look starts only while less than [`FIELD_WAIT_LIMIT`] has passed when

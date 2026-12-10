@@ -26,7 +26,8 @@ pub(super) fn gpu_off_in_invalid_file(text: &str) -> bool {
 }
 
 /// For a file that is not TOML: a line `gpu_enabled = false` (spaces, tabs
-/// and a trailing comment allowed) before the first table header. Comment
+/// and a trailing comment allowed) before the first table header (which may
+/// be indented with any whitespace, a full-width space included). Comment
 /// lines are skipped, and so are lines inside a multi-line string, told by
 /// following the quotes of each line ([`open_at_line_end`]): quotes in a
 /// comment or in a one-line string do not open one.
@@ -36,18 +37,24 @@ pub(super) fn gpu_off_in_invalid_file(text: &str) -> bool {
 /// - a line inside a multi-line array that starts with `[` is taken as a
 ///   table header, so the search ends there;
 /// - a quoted key (`"gpu_enabled" = false`) is not recognised;
-/// - an unterminated one-line string ends at the end of its line.
+/// - an unterminated one-line string ends at the end of its line;
+/// - an unquoted value with an odd number of quotes before a multi-line
+///   opener on the same line (`note = it's '''`) hides the opener, so a
+///   `gpu_enabled = false` line inside that string is read as real (the
+///   safe side: the CPU).
 fn gpu_off_in_lines(text: &str) -> bool {
     let text = text.strip_prefix(BOM).unwrap_or(text);
     let mut open_quote: Option<&str> = None;
     for line in text.lines() {
         if open_quote.is_none() {
+            // Any whitespace before a header, a full-width space included:
+            // a header missed would read the keys under it as top-level.
+            if line.trim_start().starts_with('[') {
+                return false;
+            }
             let line = line.trim_matches(TOML_WHITESPACE);
             if line.starts_with('#') {
                 continue;
-            }
-            if line.starts_with('[') {
-                return false;
             }
             if is_gpu_off_line(line) {
                 return true;
@@ -311,6 +318,84 @@ mod tests {
         for (text, off) in cases {
             assert!(text.parse::<toml::Table>().is_err(), "{text:?}");
             assert_eq!(gpu_off_in_invalid_file(text), off, "{text:?}");
+        }
+    }
+
+    /// Not TOML: how the quote scanner closes, carries and reopens
+    /// multi-line strings, and a header indented with a full-width space.
+    #[test]
+    fn the_line_based_fallback_follows_multi_line_strings() {
+        let cases = [
+            // A header indented with a full-width space is still a header.
+            (
+                "strength = strong\n\u{3000}[models]\ngpu_enabled = false\n",
+                false,
+            ),
+            // Closing with four and five quotes.
+            (
+                "strength = strong\nnote = \"\"\"a\"\"\"\"\ngpu_enabled = false\n",
+                true,
+            ),
+            (
+                "strength = strong\nnote = \"\"\"a\"\"\"\"\"\ngpu_enabled = false\n",
+                true,
+            ),
+            (
+                "strength = strong\nnote = '''a''''\ngpu_enabled = false\n",
+                true,
+            ),
+            (
+                "strength = strong\nnote = '''a'''''\ngpu_enabled = false\n",
+                true,
+            ),
+            // The kind of the open string is carried: `"""` does not close `'''`.
+            (
+                "strength = strong\nnote = '''\n\"\"\"\ngpu_enabled = false\n'''\n",
+                false,
+            ),
+            // A `#` line inside an open string is content, and can close it.
+            (
+                "strength = strong\nnote = '''\n# '''\ngpu_enabled = false\n",
+                true,
+            ),
+            // A line-ending backslash keeps a multi-line basic string open.
+            (
+                "strength = strong\nnote = \"\"\"a \\\ngpu_enabled = false\n\"\"\"\n",
+                false,
+            ),
+            // A backslash is not an escape in a literal string.
+            (
+                "strength = strong\np = 'C:\\' '''\ngpu_enabled = false\n'''\n",
+                false,
+            ),
+            // Closed, then opened again on the same line.
+            (
+                "strength = strong\na = \"\"\"x\"\"\" b = '''\ngpu_enabled = false\n'''\n",
+                false,
+            ),
+            // CRLF line endings: inside the string, then after it.
+            (
+                "strength = strong\r\nnote = \"\"\"\r\ngpu_enabled = false\r\n\"\"\"\r\n",
+                false,
+            ),
+            (
+                "strength = strong\r\nnote = \"\"\"\r\nx\r\n\"\"\"\r\ngpu_enabled = false\r\n",
+                true,
+            ),
+            // Broken quotes: no panic, the GPU on.
+            ("\"\\あ\n", false),
+            ("strength = \"\n", false),
+            ("\\\n", false),
+            ("\"\"\"\"\"\"\n", false),
+        ];
+        for (text, off) in cases {
+            assert!(text.parse::<toml::Table>().is_err(), "{text:?}");
+            assert_eq!(gpu_off_in_invalid_file(text), off, "{text:?}");
+        }
+        // Not about TOML at all: nothing to read.
+        for text in ["", "\u{feff}"] {
+            assert!(!gpu_off_in_lines(text), "{text:?}");
+            assert!(!gpu_off_in_invalid_file(text), "{text:?}");
         }
     }
 
