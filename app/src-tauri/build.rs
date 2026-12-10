@@ -44,20 +44,35 @@ fn main() {
     }
 }
 
-/// Windows (MSVC) link arguments for the app executable only (not the test
-/// binaries), read with src/platform/windows/dll_search.rs:
+/// Windows (MSVC) link arguments for the bin targets (the app executable,
+/// and also the test binary built from main.rs), read with
+/// src/platform/windows/dll_search.rs:
 /// - `/DEPENDENTLOADFLAG:0x800`: the exe's own imports are looked up in
 ///   System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32), never next to the exe or
-///   on PATH;
+///   on PATH. Not with the `cuda` feature: the CUDA runtime DLLs (cudart,
+///   cublas) are not in System32;
 /// - with the `vulkan` feature, `vulkan-1.dll` is delay-loaded, so the exe
 ///   starts on a PC without the Vulkan loader (`delayimp.lib` provides the
-///   delay-load helper).
+///   delay-load helper). The main.rs test binary imports nothing from it,
+///   so the linker notes there that the delay-load is unused (LNK4199).
+///
+/// llama-cpp's `dynamic-backends` / `dynamic-link` features must stay off:
+/// they load `ggml-*.dll` by full path from the exe's folder, which none of
+/// this limits.
 fn windows_link_args() {
-    let target = std::env::var("TARGET").unwrap_or_default();
-    if !target.ends_with("windows-msvc") {
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if os != "windows" || target_env != "msvc" {
         return;
     }
-    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    if std::env::var_os("CARGO_FEATURE_CUDA").is_some() {
+        println!(
+            "cargo:warning=cuda build: the System32-only DLL search for the exe's imports \
+             (/DEPENDENTLOADFLAG:0x800) is off, because the CUDA DLLs live outside System32"
+        );
+    } else {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     if std::env::var_os("CARGO_FEATURE_VULKAN").is_some() {
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:vulkan-1.dll");
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
