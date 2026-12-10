@@ -194,8 +194,8 @@ fn ask_focused() -> Result<Focused, FocusUnknown> {
 }
 
 /// 500 ms connection and transaction timeouts (IUIAutomation2, which
-/// CUIAutomation8 offers). Without it the defaults (about 20 s) stay; that
-/// is logged once.
+/// CUIAutomation8 offers). Without it the defaults (connection 2 s,
+/// transaction 20 s) stay; that is logged once.
 fn set_timeouts(automation: &IUIAutomation) {
     match automation.cast::<IUIAutomation2>() {
         Ok(automation) => {
