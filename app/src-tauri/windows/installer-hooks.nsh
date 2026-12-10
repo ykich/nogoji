@@ -20,6 +20,12 @@
 !define NOGOJI_RUN_VALUE "nogoji"
 !define NOGOJI_STARTUP_APPROVED_KEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
+; The template's WebView2 check (Section WebView2 in installer.nsi). Its
+; ${WEBVIEW2APPGUID} is defined after this file is included, so it is
+; repeated here.
+!define NOGOJI_WEBVIEW2_CLIENT_REG "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!define NOGOJI_WEBVIEW2_VERSION_VALUE "pv"
+
 !define NOGOJI_INVALID_ATTRIBUTES -1
 !define NOGOJI_ATTR_DIRECTORY 0x10
 !define NOGOJI_ATTR_REPARSE_POINT 0x400
@@ -37,18 +43,95 @@
   ${EndIf}
 !macroend
 
+; ---------------------------------------------------------------------------
+; Refuse to go on when WebView2 is missing and $TEMP contains a space.
+;
+; The template then copies the WebView2 bootstrapper into $TEMP and runs it
+; with `ExecWait "$6 /silent /install"`, $6 unquoted. With $TEMP at
+; "D:\My Temp", Windows tries "D:\My.exe" first: measured on 2026-12-10, a
+; stand-in My.exe ran instead of the bootstrapper. That section cannot be
+; changed from here, so the installer stops before it. On /UPDATE the
+; template skips the WebView2 install, so nothing is checked then.
+
+; Pushes 1 when the template would install WebView2 (no version found), else 0.
+Function nogoji.WebView2Missing
+  Push $0
+  ${If} ${RunningX64}
+    ReadRegStr $0 HKLM "SOFTWARE\WOW6432Node\${NOGOJI_WEBVIEW2_CLIENT_REG}" "${NOGOJI_WEBVIEW2_VERSION_VALUE}"
+  ${Else}
+    ReadRegStr $0 HKLM "SOFTWARE\${NOGOJI_WEBVIEW2_CLIENT_REG}" "${NOGOJI_WEBVIEW2_VERSION_VALUE}"
+  ${EndIf}
+  ${If} $0 == ""
+    ReadRegStr $0 HKCU "SOFTWARE\${NOGOJI_WEBVIEW2_CLIENT_REG}" "${NOGOJI_WEBVIEW2_VERSION_VALUE}"
+  ${EndIf}
+  ${If} $0 == ""
+    StrCpy $0 1
+  ${Else}
+    StrCpy $0 0
+  ${EndIf}
+  Exch $0
+FunctionEnd
+
+; Pushes 1 when $TEMP contains a space, else 0.
+Function nogoji.TempHasSpace
+  Push $0
+  Push $1
+  Push $2
+  StrCpy $0 0
+  StrCpy $2 0
+  ${Do}
+    StrCpy $1 $TEMP 1 $2
+    ${If} $1 == ""
+      ${Break}
+    ${EndIf}
+    ${If} $1 == " "
+      StrCpy $0 1
+      ${Break}
+    ${EndIf}
+    IntOp $2 $2 + 1
+  ${Loop}
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+Function nogoji.RefuseTempWithSpace
+  Push $0
+  Push $1
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${If} ${Errors}
+    Call nogoji.WebView2Missing
+    Pop $0
+    ${If} $0 = 1
+      Call nogoji.TempHasSpace
+      Pop $0
+      ${If} $0 = 1
+        MessageBox MB_ICONSTOP|MB_OK "WebView2 ランタイムが見つかりません。Microsoft の配布ページから「WebView2 ランタイム」を入れてから、もう一度このインストーラーを実行してください。" /SD IDOK
+        SetErrorLevel 1
+        Quit
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; GUI installer: runs before the first page. A silent installer skips
-; .onGUIInit, so the hidden section below repeats the check.
+; .onGUIInit, so the hidden section below repeats the checks.
 !ifdef MUI_CUSTOMFUNCTION_GUIINIT
   !error "The template now sets MUI_CUSTOMFUNCTION_GUIINIT: move the OS check."
 !endif
 !define MUI_CUSTOMFUNCTION_GUIINIT nogoji.GuiInit
 Function nogoji.GuiInit
   !insertmacro NOGOJI_REFUSE_OLD_WINDOWS
+  Call nogoji.RefuseTempWithSpace
 FunctionEnd
 
-Section "-nogoji os check"
+Section "-nogoji checks"
   !insertmacro NOGOJI_REFUSE_OLD_WINDOWS
+  Call nogoji.RefuseTempWithSpace
 SectionEnd
 
 ; ---------------------------------------------------------------------------
