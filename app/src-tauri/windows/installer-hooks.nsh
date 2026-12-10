@@ -130,7 +130,7 @@ Function nogoji.RefuseTempWithSpace
       Call nogoji.TempHasSpace
       Pop $0
       ${If} $0 = 1
-        MessageBox MB_ICONSTOP|MB_OK "WebView2 ランタイムが見つかりません。Microsoft の配布ページから「WebView2 ランタイム」を入れてから、もう一度このインストーラーを実行してください。" /SD IDOK
+        MessageBox MB_ICONSTOP|MB_OK "WebView2 ランタイムが見つかりません。Microsoft の配布ページから「WebView2 ランタイム」を入れてから、もう一度このインストーラーを実行してください。$\r$\n（一時フォルダ $TEMP のパスに空白が含まれるため、このインストーラーからは入れられません。）" /SD IDOK
         SetErrorLevel 1
         Quit
       ${EndIf}
@@ -252,7 +252,11 @@ Function un.nogoji.RemoveModels
   ${If} $0 <> ${NOGOJI_INVALID_ATTRIBUTES}
   ${AndIf} $0 <> 0
     IntOp $1 $0 & ${NOGOJI_ATTR_REPARSE_POINT}
+    Push "${NOGOJI_MODELS_DIR}"
+    Call un.nogoji.HoldsInstDir
+    Pop $0
     ${If} $1 = 0
+    ${AndIf} $0 = 0
       Push "${NOGOJI_MODELS_DIR}"
       Call un.nogoji.RemoveTreeNoFollow
       ; Not recursive: goes away only when empty (the install folder may be
@@ -320,7 +324,10 @@ Function un.nogoji.IsElevated
   System::Call 'kernel32::GetCurrentProcess() p .r0'
   System::Call 'advapi32::OpenProcessToken(p r0, i ${NOGOJI_TOKEN_QUERY}, *p .r1) i .r2'
   ${If} $2 <> 0
-    System::Call 'advapi32::GetTokenInformation(p r1, i ${NOGOJI_TOKEN_ELEVATION_CLASS}, *i .r0, i 4, *i .r2) i .r2'
+    ; The returned length goes to $3 (reset just below), so it can never be
+    ; read as the call's result in $2.
+    System::Call 'advapi32::GetTokenInformation(p r1, i ${NOGOJI_TOKEN_ELEVATION_CLASS}, *i .r0, i 4, *i .r3) i .r2'
+    StrCpy $3 1
     ${If} $2 <> 0
     ${AndIf} $0 = 0
       StrCpy $3 0
@@ -338,8 +345,36 @@ Function un.nogoji.IsElevated
   Pop $0
 FunctionEnd
 
+; Pushes 1 when $INSTDIR is the path on the stack or inside it (compared
+; as text, case ignored), else 0. A hand-picked install folder may sit inside
+; a data folder; that tree is then not walked, and POSTUNINSTALL lists it as
+; left over. Another spelling of the same folder (a short 8.3 name, a link)
+; is not recognised.
+Function un.nogoji.HoldsInstDir
+  Exch $0 ; path
+  Push $1
+  Push $2
+  StrLen $1 $0
+  StrCpy $2 $INSTDIR $1
+  ${If} $2 == $0 ; LogicLib == ignores case
+    StrCpy $2 $INSTDIR 1 $1 ; the character after the prefix
+    ${If} $2 == ""
+    ${OrIf} $2 == "\"
+      StrCpy $0 1
+    ${Else}
+      StrCpy $0 0
+    ${EndIf}
+  ${Else}
+    StrCpy $0 0
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
 ; Removes the tree at the path on the stack (see RemoveTreeNoFollow) only
-; when the path is on a local fixed drive.
+; when the path is on a local fixed drive and does not hold the install
+; folder.
 Function un.nogoji.RemoveDriveTree
   Exch $0
   Push $1
@@ -348,7 +383,12 @@ Function un.nogoji.RemoveDriveTree
   Pop $1
   ${If} $1 = 1
     Push $0
-    Call un.nogoji.RemoveTreeNoFollow
+    Call un.nogoji.HoldsInstDir
+    Pop $1
+    ${If} $1 = 0
+      Push $0
+      Call un.nogoji.RemoveTreeNoFollow
+    ${EndIf}
   ${EndIf}
   Pop $1
   Pop $0
@@ -373,7 +413,8 @@ FunctionEnd
 ; junctions, also on whatever the hook's walk left on purpose.
 ;
 ; PREUNINSTALL runs first in the template's "Uninstall" section, after the
-; confirm page has set $DeleteAppDataCheckboxState.
+; confirm page has set $DeleteAppDataCheckboxState. It only decides and
+; checks that nogoji is closed; all deletion happens in POSTUNINSTALL.
 ;
 ; An elevated uninstaller deletes no app data and keeps the registry entries:
 ; with admin rights, a link planted by a normal-rights program during the
@@ -407,11 +448,6 @@ FunctionEnd
 
   ${If} $NogojiDeleteAppData = 1
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
-    SetShellVarContext current
-    Push "$APPDATA\${BUNDLEID}"
-    Call un.nogoji.RemoveDriveTree
-    Push "$LOCALAPPDATA\${BUNDLEID}"
-    Call un.nogoji.RemoveDriveTree
   ${EndIf}
 !macroend
 
@@ -419,6 +455,12 @@ FunctionEnd
 ; deleted the HKCU Run value "nogoji" (except on /UPDATE).
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; SetShellVarContext current and the SHCTX lines below assume a per-user
+  ; install. Checked here, not at the top: this file is included before the
+  ; template defines INSTALLMODE.
+  !if "${INSTALLMODE}" != "currentUser"
+    !error "installer-hooks.nsh assumes installMode currentUser"
+  !endif
   SetShellVarContext current
 
   ; Task Manager's enabled/disabled mark for the Run value. Kept on /UPDATE,
@@ -436,6 +478,14 @@ FunctionEnd
     DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
     DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty HKCU "${MANUKEY}"
+
+    ; WebView2's data. Deleted here, at the end, not in PREUNINSTALL: right
+    ; after nogoji is closed, msedgewebview2.exe may still hold its files,
+    ; and a later stop of the uninstall would leave it deleted anyway.
+    Push "$APPDATA\${BUNDLEID}"
+    Call un.nogoji.RemoveDriveTree
+    Push "$LOCALAPPDATA\${BUNDLEID}"
+    Call un.nogoji.RemoveDriveTree
 
     ; Settings, user words and the default models folder.
     Push "${NOGOJI_ROAMING_DIR}"
