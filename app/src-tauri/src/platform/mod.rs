@@ -16,6 +16,18 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+/// Windows only, first in `main`: limits the DLL search to System32 and
+/// turns ggml's Vulkan backend off when the Vulkan loader is missing (see
+/// `platform/windows/dll_search.rs`).
+///
+/// An exception to the seam above: macOS has nothing to do here, and the
+/// call must come before anything else in the process, so `main` calls it
+/// directly under `cfg(windows)` instead of through `os`.
+#[cfg(windows)]
+pub fn prepare_windows_process() {
+    windows::dll_search::prepare_process();
+}
+
 /// Re-exports the one list of names every OS module must offer, from
 /// `$os`. The list is the seam: an OS module that lacks a name does not
 /// build, and anything else it makes `pub` stays inside `platform`. The

@@ -47,6 +47,15 @@ use crate::engine::{Engine, LoadSpec};
 use crate::paths::AppPaths;
 use crate::transform::DemoMode;
 
+/// Windows only: call first in `main`, before anything else loads a DLL or
+/// touches llama (see `platform::prepare_windows_process`). It runs before
+/// `run` installs the panic hook; it logs only fixed text and error codes,
+/// never user text.
+#[cfg(windows)]
+pub fn prepare_windows_process() {
+    platform::prepare_windows_process();
+}
+
 /// Builds and runs the app. Returns only if startup fails.
 pub fn run() -> ExitCode {
     // First, so no panic message (which may quote the user's text) reaches stderr.

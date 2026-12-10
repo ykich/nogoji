@@ -35,10 +35,31 @@ const APP_COMMANDS: &[&str] = &[
 ];
 
 fn main() {
+    windows_link_args();
     let manifest = tauri_build::AppManifest::new().commands(APP_COMMANDS);
     let attributes = tauri_build::Attributes::new().app_manifest(manifest);
     if let Err(error) = tauri_build::try_build(attributes) {
         eprintln!("tauri build script failed: {error:#}");
         std::process::exit(1);
+    }
+}
+
+/// Windows (MSVC) link arguments for the app executable only (not the test
+/// binaries), read with src/platform/windows/dll_search.rs:
+/// - `/DEPENDENTLOADFLAG:0x800`: the exe's own imports are looked up in
+///   System32 only (LOAD_LIBRARY_SEARCH_SYSTEM32), never next to the exe or
+///   on PATH;
+/// - with the `vulkan` feature, `vulkan-1.dll` is delay-loaded, so the exe
+///   starts on a PC without the Vulkan loader (`delayimp.lib` provides the
+///   delay-load helper).
+fn windows_link_args() {
+    let target = std::env::var("TARGET").unwrap_or_default();
+    if !target.ends_with("windows-msvc") {
+        return;
+    }
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    if std::env::var_os("CARGO_FEATURE_VULKAN").is_some() {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:vulkan-1.dll");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
 }

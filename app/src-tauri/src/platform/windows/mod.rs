@@ -26,6 +26,8 @@
 //!   the quoted command of its Run value; `runkey`: that value and Task
 //!   Manager's mark on it, in HKCU only; `hotkey`: the default
 //!   (Ctrl+Shift+X) and how keys are written.
+//! - `dll_search`: run first in `main`; limits the DLL search to System32
+//!   and turns ggml's Vulkan backend off when the Vulkan loader is missing.
 //!
 //! # Threading
 //!
@@ -52,6 +54,7 @@ mod clipdata;
 mod clipformat;
 mod clipsnap;
 mod com;
+pub(super) mod dll_search;
 mod drive;
 mod field;
 mod focus;
