@@ -144,3 +144,15 @@ test("the no-GPU note shows only when Rust says the models run on the CPU", asyn
   await openWithFake("/settings.html", onboardingState({ replies: cpuOnly }));
   await expect(page.locator("#gpu-note")).toHaveText("GPU が見つからないため、文章の修正に数秒かかります。");
 });
+
+test("with the GPU turned off in config.toml, the note says so instead", async ({ page, openWithFake }) => {
+  const gpuOff = {
+    ...SETTINGS_REPLIES,
+    settings_get: { ...SETTINGS_REPLIES.settings_get, cpu_only: true, gpu_off_in_config: true },
+  };
+  await openWithFake("/settings.html", onboardingState({ replies: gpuOff }));
+  await expect(page.locator("#gpu-note")).toBeVisible();
+  await expect(page.locator("#gpu-note")).toHaveText(
+    "設定ファイルで GPU を使わないようにしているため、文章の修正に数秒かかります。",
+  );
+});

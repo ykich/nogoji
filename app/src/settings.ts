@@ -6,7 +6,7 @@ import { COMMAND, EVENT, errorMessage, requireElement, type HotkeySetting, type 
 import { initKanaStyle, showKanaStyle } from "./kana-style-setting";
 import { LOGIN_TEXTS } from "./login-item-choice";
 import { initLoginItem, loadLoginItem } from "./login-item-setting";
-import { NO_GPU_LINE } from "./onboarding-choice";
+import { cpuLine } from "./onboarding-choice";
 import { KEY_LABELS, clipboardHistoryLines, osFrom } from "./os";
 import { initSelectAll, showSelectAll } from "./select-all-setting";
 import { initStrength, showStrength } from "./strength-setting";
@@ -126,9 +126,11 @@ async function load(): Promise<void> {
   showStrength(settings.strength);
   showSelectAll(settings.select_all_when_empty);
   showKanaStyle(settings.kana_style);
-  // Q129: on Windows without a GPU, say why a correction is slow.
-  gpuNote.hidden = settings.cpu_only !== true;
-  gpuNote.textContent = gpuNote.hidden ? "" : NO_GPU_LINE;
+  // Q129: on the CPU (no GPU on Windows, or turned off in config.toml),
+  // say why a correction is slow.
+  const line = cpuLine(settings);
+  gpuNote.hidden = line === null;
+  gpuNote.textContent = line ?? "";
   setRecording(false);
   // Both show their own errors in their sections; neither throws.
   await Promise.all([loadLoginItem(), loadUserWords()]);

@@ -40,8 +40,11 @@ pub struct Status {
 pub struct Progress {
     download: Snapshot,
     engine: EngineStatus,
-    /// The models run on the CPU (no GPU found; Windows only).
+    /// The models run on the CPU (no GPU found on Windows, or
+    /// `gpu_enabled = false` in config.toml on any OS).
     cpu_only: bool,
+    /// The reason is `gpu_enabled = false` (only with `cpu_only`).
+    gpu_off_in_config: bool,
 }
 
 /// Plans again from the files on disk now (so a retry shows only what is
@@ -76,10 +79,13 @@ pub fn onboarding_start(app: AppHandle) -> Result<Snapshot, CommandError> {
 #[tauri::command]
 pub fn onboarding_progress(app: AppHandle) -> Progress {
     let engine = app.state::<Engine>();
+    // Read once: both fields come from the same load.
+    let cpu = engine.cpu_only();
     Progress {
         download: super::snapshot(&app),
         engine: engine.status(),
-        cpu_only: engine.cpu_only(),
+        cpu_only: cpu.runs_on_cpu(),
+        gpu_off_in_config: cpu.gpu_off_in_config(),
     }
 }
 

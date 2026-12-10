@@ -14,7 +14,10 @@ use std::num::NonZeroU32;
 use std::thread::available_parallelism;
 
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::token::LlamaToken;
+
+use crate::error::ModelError;
 
 pub(crate) use backend::backend;
 pub use backend::gpu_found;
@@ -123,6 +126,26 @@ fn gpu_layers(gpu: bool) -> u32 {
     }
 }
 
+/// モデルに使わせる装置の一覧。`None` は指定しない（llama.cpp が GPU を選ぶ。今までどおり）。
+/// GPU を使わないときは空の一覧にする。llama.cpp は一覧が空だとモデルに装置を持たせず、
+/// コンテキストを作るときにも GPU の装置を初期化しない（層を 0 にするだけでは初期化する）。
+fn devices_for(gpu: bool) -> Option<&'static [usize]> {
+    if gpu {
+        None
+    } else {
+        Some(&[])
+    }
+}
+
+/// 両方のモデルの読み込みの設定。GPU を使うときは、今までと同じ設定（層の数だけ）になる。
+fn model_params(gpu: bool) -> Result<LlamaModelParams, ModelError> {
+    let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers(gpu));
+    match devices_for(gpu) {
+        None => Ok(params),
+        Some(devices) => params.with_devices(devices).map_err(|e| ModelError::llama("設定", e)),
+    }
+}
+
 struct ContextShape {
     context_size: u32,
     /// 同時に持つ系列の数。2 以上なら KV キャッシュを系列で共有する（unified）
@@ -132,10 +155,12 @@ struct ContextShape {
     threads: i32,
     threads_batch: i32,
     flash_attention: FlashAttention,
+    /// GPU を使うか。使わないときは、計算を GPU へ回すこと（op_offload）も止める
+    gpu: bool,
 }
 
 fn context_params(shape: &ContextShape) -> LlamaContextParams {
-    LlamaContextParams::default()
+    let params = LlamaContextParams::default()
         .with_n_ctx(NonZeroU32::new(shape.context_size))
         .with_n_batch(shape.batch_size)
         .with_n_ubatch(shape.ubatch_size)
@@ -143,7 +168,13 @@ fn context_params(shape: &ContextShape) -> LlamaContextParams {
         .with_n_threads_batch(shape.threads_batch)
         .with_flash_attention_policy(shape.flash_attention.policy())
         .with_n_seq_max(shape.sequences)
-        .with_kv_unified(shape.sequences > 1)
+        .with_kv_unified(shape.sequences > 1);
+    if shape.gpu {
+        // 今までと同じ（llama.cpp の既定のまま）
+        params
+    } else {
+        params.with_op_offload(false)
+    }
 }
 
 /// いちばん値の大きい位置（同点は前のほう。llama.cpp の温度 0 の選び方と同じ）。
@@ -165,5 +196,51 @@ mod tests {
     fn argmax_takes_the_first_of_equal_maxima() {
         assert_eq!(argmax(&[0.0, 2.0, 2.0, 1.0]), Some(LlamaToken(1)));
         assert_eq!(argmax(&[]), None);
+    }
+
+    #[test]
+    fn without_the_gpu_no_layer_is_offloaded() {
+        assert_eq!(gpu_layers(false), 0);
+        assert_eq!(gpu_layers(true), ALL_GPU_LAYERS);
+    }
+
+    /// GPU を使わないときだけ、装置の一覧を空にする（llama.cpp は GPU の装置を初期化しない）。
+    /// 使うときは指定しない（llama.cpp の既定の選び方のまま）。
+    #[test]
+    fn without_the_gpu_the_device_list_is_empty() {
+        assert_eq!(devices_for(false), Some(&[][..]));
+        assert_eq!(devices_for(true), None);
+    }
+
+    #[test]
+    fn model_params_put_the_layers_where_the_option_says() {
+        let all = i32::try_from(ALL_GPU_LAYERS).expect("fits");
+        assert_eq!(model_params(true).expect("params").n_gpu_layers(), all);
+        let cpu = model_params(false).expect("params");
+        assert_eq!(cpu.n_gpu_layers(), 0);
+        assert!(cpu.devices().is_empty());
+    }
+
+    fn shape(gpu: bool) -> ContextShape {
+        ContextShape {
+            context_size: 256,
+            sequences: 1,
+            batch_size: 256,
+            ubatch_size: 256,
+            threads: 1,
+            threads_batch: 1,
+            flash_attention: FlashAttention::Disabled,
+            gpu,
+        }
+    }
+
+    /// GPU を使わないときは、CPU にある重みの計算を GPU へ回す（op_offload）のも止める。
+    /// 使うときは llama.cpp の既定（回す）のまま変えない。
+    #[test]
+    fn without_the_gpu_no_operation_is_sent_to_it() {
+        assert!(!context_params(&shape(false)).op_offload());
+        let default = LlamaContextParams::default().op_offload();
+        assert!(default);
+        assert_eq!(context_params(&shape(true)).op_offload(), default);
     }
 }

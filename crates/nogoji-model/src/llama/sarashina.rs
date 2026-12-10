@@ -14,11 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::token::LlamaToken;
 
-use super::{argmax, context_params, gpu_layers, ContextShape, ModelSession, QModelOptions, SEQ_ID};
+use super::{argmax, context_params, model_params, ContextShape, ModelSession, QModelOptions, SEQ_ID};
 use crate::error::ModelError;
 use crate::proofreader::WARMUP_TEXT;
 use crate::q_format::PromptPart;
@@ -84,7 +83,7 @@ pub(crate) struct QModel {
 impl QModel {
     /// 読み込む。`scoring` なら判定役の採点のコンテキストも作って温める（失敗しても読み込みは失敗しない）。
     pub(crate) fn load(path: &Path, options: &QModelOptions, scoring: bool) -> Result<Self, ModelError> {
-        let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers(options.gpu));
+        let params = model_params(options.gpu)?;
         let shape = ContextShape {
             context_size: options.context_size,
             sequences: 1,
@@ -93,6 +92,7 @@ impl QModel {
             threads: options.threads,
             threads_batch: options.threads_batch,
             flash_attention: options.flash_attention,
+            gpu: options.gpu,
         };
         let session = ModelSession::load(path, &params, context_params(&shape))?;
         let batch_size = usize::try_from(options.batch_size).map_err(|e| ModelError::llama("設定", e))?;

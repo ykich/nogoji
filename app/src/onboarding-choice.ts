@@ -48,8 +48,10 @@ export interface Status {
 export interface Progress {
   download: Snapshot;
   engine: EngineStatus;
-  /** The models run on the CPU: no GPU was found (Windows only). Absent counts as false. */
+  /** The models run on the CPU: no GPU was found (Windows only), or config.toml turned it off. Absent counts as false. */
   cpu_only?: boolean;
+  /** With `cpu_only`: the reason is `gpu_enabled = false` in config.toml. Absent counts as false. */
+  gpu_off_in_config?: boolean;
 }
 
 /** Short names, for the progress line. */
@@ -144,9 +146,27 @@ export function engineLine(engine: EngineStatus, hotkey: string): string {
 /** Q129: without a GPU the models run on the CPU, and a correction is slow. */
 export const NO_GPU_LINE = "GPU が見つからないため、文章の修正に数秒かかります。";
 
-/** The no-GPU line once the models are ready on the CPU; none otherwise. */
+/** The same, when config.toml says `gpu_enabled = false` (any OS). */
+export const GPU_OFF_LINE = "設定ファイルで GPU を使わないようにしているため、文章の修正に数秒かかります。";
+
+/** Why the models run on the CPU, as sent by Rust (both windows). */
+export interface CpuFields {
+  cpu_only?: boolean;
+  gpu_off_in_config?: boolean;
+}
+
+/** The line that says a correction is slow, with its reason; null when the models are not on the CPU. */
+export function cpuLine(fields: CpuFields): string | null {
+  if (fields.cpu_only !== true) {
+    return null;
+  }
+  return fields.gpu_off_in_config === true ? GPU_OFF_LINE : NO_GPU_LINE;
+}
+
+/** The CPU line once the models are ready on the CPU; none otherwise. */
 export function noGpuLines(progress: Progress): string[] {
-  return progress.cpu_only === true && progress.engine.kind === "ready" ? [NO_GPU_LINE] : [];
+  const line = progress.engine.kind === "ready" ? cpuLine(progress) : null;
+  return line === null ? [] : [line];
 }
 
 export const ACCESSIBILITY_LINES = [

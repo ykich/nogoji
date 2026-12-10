@@ -40,6 +40,7 @@ fn spec(stage2_enabled: bool) -> Option<LoadSpec> {
             sudachi_dict: var("NOGOJI_TEST_DICT")?,
             stage2_enabled,
             romaji_enabled: true,
+            gpu_enabled: true,
         },
         strength: Strength::default(),
         config_file: PathBuf::from("/dev/null"),

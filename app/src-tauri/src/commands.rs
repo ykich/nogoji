@@ -126,19 +126,25 @@ pub struct Settings {
     strength: &'static str,
     select_all_when_empty: bool,
     kana_style: bool,
-    /// The models run on the CPU (no GPU found; Windows only).
+    /// The models run on the CPU (no GPU found on Windows, or
+    /// `gpu_enabled = false` in config.toml on any OS).
     cpu_only: bool,
+    /// The reason is `gpu_enabled = false` (only with `cpu_only`).
+    gpu_off_in_config: bool,
 }
 
 #[tauri::command]
 pub fn settings_get(state: State<'_, AppState>, engine: State<'_, Engine>) -> Settings {
     let config = state.config();
+    // Read once: both fields come from the same load.
+    let cpu = engine.cpu_only();
     Settings {
         hotkey: config.hotkey.into(),
         strength: config.strength.as_str(),
         select_all_when_empty: config.select_all_when_empty,
         kana_style: config.kana_style,
-        cpu_only: engine.cpu_only(),
+        cpu_only: cpu.runs_on_cpu(),
+        gpu_off_in_config: cpu.gpu_off_in_config(),
     }
 }
 

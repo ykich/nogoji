@@ -35,7 +35,8 @@ mod serve;
 #[cfg(test)]
 mod test_dir;
 
-use load::{load_backend, runs_on_cpu_only};
+pub use load::CpuOnly;
+use load::{cpu_only, load_backend};
 use serve::{serve, Served};
 
 const WORKER_THREAD_NAME: &str = "nogoji-model";
@@ -105,8 +106,8 @@ struct Inner {
     /// Wanted 「ひらがなで書くのがふつうの語を、ひらがなにする」; applied
     /// before each job like the strength.
     kana_style: bool,
-    /// The loaded models run on the CPU: no GPU was found (Windows only).
-    cpu_only: bool,
+    /// Whether the loaded models run on the CPU, and why.
+    cpu_only: CpuOnly,
 }
 
 /// Shared handle to the worker; managed by Tauri.
@@ -127,7 +128,7 @@ impl Engine {
                 busy: false,
                 strength,
                 kana_style,
-                cpu_only: false,
+                cpu_only: CpuOnly::No,
             }),
             changed: Condvar::new(),
             commands: Mutex::new(None),
@@ -169,9 +170,9 @@ impl Engine {
         self.lock().status.clone()
     }
 
-    /// The models run on the CPU because no GPU was found, so a correction
-    /// takes seconds. Never on macOS.
-    pub fn cpu_only(&self) -> bool {
+    /// The models run on the CPU (no GPU found, or turned off in
+    /// config.toml), so a correction takes seconds.
+    pub fn cpu_only(&self) -> CpuOnly {
         self.lock().cpu_only
     }
 
@@ -300,13 +301,16 @@ fn worker_main(app: &AppHandle, spec: &LoadSpec, receiver: &Receiver<Command>) {
 /// Loads the backend and reports the outcome (dialog, tray, status).
 fn load(app: &AppHandle, state: &Engine, spec: &LoadSpec) -> Option<Backend> {
     // Nothing loaded yet: no claim about the CPU until a load succeeds.
-    state.lock().cpu_only = false;
+    state.lock().cpu_only = CpuOnly::No;
     match panic::catch_unwind(AssertUnwindSafe(|| load_backend(spec))) {
         Ok(Ok(backend)) => {
             // Asked outside the lock (it calls into llama.cpp), and stored
             // before Ready, so whoever sees Ready sees it too.
-            let cpu_only = matches!(backend, Backend::Model(_)) && runs_on_cpu_only();
-            state.lock().cpu_only = cpu_only;
+            let cpu = match &backend {
+                Backend::Model(_) => cpu_only(spec.models.gpu_enabled),
+                Backend::Demo(_) => CpuOnly::No,
+            };
+            state.lock().cpu_only = cpu;
             state.set_status(app, EngineStatus::Ready);
             Some(backend)
         }

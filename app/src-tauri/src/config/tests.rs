@@ -7,7 +7,7 @@ fn paths() -> AppPaths {
 }
 
 /// Paths under a fresh temporary directory, for the file tests.
-fn temp_paths(name: &str) -> AppPaths {
+pub(super) fn temp_paths(name: &str) -> AppPaths {
     let root =
         std::env::temp_dir().join(format!("nogoji-config-test-{name}-{}", std::process::id()));
     if root.exists() {
@@ -16,7 +16,7 @@ fn temp_paths(name: &str) -> AppPaths {
     AppPaths::new(&root, &root, &root.join("home"))
 }
 
-fn cleanup(paths: &AppPaths) {
+pub(super) fn cleanup(paths: &AppPaths) {
     let root = paths.data_dir.parent().expect("test root");
     std::fs::remove_dir_all(root).expect("cleanup");
 }
@@ -609,6 +609,37 @@ fn romaji_stage_is_on_by_default_and_can_be_turned_off() {
         parse(r#"romaji_enabled = "no""#, &paths()),
         Err(ConfigError::Syntax(_))
     ));
+}
+
+/// Files written before the key existed keep using the GPU.
+#[test]
+fn gpu_is_on_by_default_and_can_be_turned_off() {
+    assert!(parse("", &paths()).expect("defaults").models.gpu_enabled);
+    let off = parse("gpu_enabled = false", &paths()).expect("valid");
+    assert!(!off.models.gpu_enabled);
+    for invalid in [r#"gpu_enabled = "no""#, "gpu_enabled = 0"] {
+        assert!(
+            matches!(parse(invalid, &paths()), Err(ConfigError::Syntax(_))),
+            "{invalid}"
+        );
+    }
+}
+
+/// An invalid value is reported like any other problem, and the models
+/// then load with the defaults (the GPU on).
+#[test]
+fn an_invalid_gpu_value_is_reported_at_startup() {
+    let paths = temp_paths("gpu-invalid");
+    std::fs::create_dir_all(&paths.data_dir).expect("dir");
+    std::fs::write(&paths.config_file, "gpu_enabled = \"off\"\n").expect("write");
+
+    let loaded = load_or_create(&paths).expect("load");
+    let Some(problem @ ConfigError::Syntax(_)) = &loaded.problem else {
+        panic!("{:?}", loaded.problem);
+    };
+    assert!(problem.to_string().contains(KEY_GPU_ENABLED), "{problem}");
+    assert!(loaded.config.models.gpu_enabled);
+    cleanup(&paths);
 }
 
 #[test]

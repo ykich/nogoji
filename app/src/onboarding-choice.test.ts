@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import {
   accessibilityLine,
+  cpuLine,
   currentFile,
   engineLine,
   nextPoll,
@@ -16,6 +17,7 @@ import {
   statusIsStale,
   CANCELLED_LINE,
   DONE_LINE,
+  GPU_OFF_LINE,
   LATER_NOTES,
   NO_GPU_LINE,
   RETRY_NOTE,
@@ -191,6 +193,27 @@ test("models ready on the CPU: the done part says a correction takes seconds", (
   }
   // Only once the models are ready: before that it is not known.
   assert.deepEqual(noGpuLines({ ...progress({ state: "done" }, { kind: "loading" }), cpu_only: true }), []);
+});
+
+test("GPU turned off in config.toml: the CPU line says so, not that no GPU was found", () => {
+  assert.equal(GPU_OFF_LINE, "設定ファイルで GPU を使わないようにしているため、文章の修正に数秒かかります。");
+  assert.equal(cpuLine({ cpu_only: true, gpu_off_in_config: true }), GPU_OFF_LINE);
+  assert.equal(cpuLine({ cpu_only: true, gpu_off_in_config: false }), NO_GPU_LINE);
+  // Older payloads without the field: today's text.
+  assert.equal(cpuLine({ cpu_only: true }), NO_GPU_LINE);
+  // Not on the CPU (or not known yet): no line, whatever the other field says.
+  assert.equal(cpuLine({ cpu_only: false, gpu_off_in_config: true }), null);
+  assert.equal(cpuLine({}), null);
+
+  const ready = progress({ state: "done" }, { kind: "ready" });
+  for (const os of ["mac", "windows"] as const) {
+    const view = pageView(status({ needed: false }), { ...ready, cpu_only: true, gpu_off_in_config: true }, os);
+    assert.deepEqual(view.lines, [DONE_LINE, "準備できました。文章を選んで ⌃⌥X を押すと、修正できます。", GPU_OFF_LINE]);
+  }
+  assert.deepEqual(
+    noGpuLines({ ...progress({ state: "done" }, { kind: "loading" }), cpu_only: true, gpu_off_in_config: true }),
+    [],
+  );
 });
 
 test("Windows never shows the accessibility part, in any phase", () => {

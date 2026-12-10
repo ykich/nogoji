@@ -18,6 +18,7 @@ use crate::platform::os::fs as os_fs;
 use crate::platform::ChainCheck;
 use crate::strength::{self, Strength};
 
+mod gpu_fallback;
 mod template;
 
 pub use template::default_text;
@@ -42,6 +43,7 @@ const KEY_Q_MODEL: &str = "q_model";
 const KEY_SUDACHI_DICT: &str = "sudachi_dict";
 const KEY_STAGE2_ENABLED: &str = "stage2_enabled";
 const KEY_ROMAJI_ENABLED: &str = "romaji_enabled";
+const KEY_GPU_ENABLED: &str = "gpu_enabled";
 const KEY_SELECT_ALL_WHEN_EMPTY: &str = "select_all_when_empty";
 const KEY_KANA_STYLE: &str = "kana_style";
 const KEY_STRENGTH: &str = "strength";
@@ -62,6 +64,9 @@ pub const DEFAULT_RECORD_EDITS: bool = true;
 pub const DEFAULT_FEEDBACK_ENABLED: bool = false;
 /// The romaji stage is on by default (set in config.toml only).
 pub const DEFAULT_ROMAJI_ENABLED: bool = true;
+/// The models run on the GPU unless config.toml says `gpu_enabled = false`
+/// (for a GPU driver that misbehaves). Set in config.toml only.
+pub const DEFAULT_GPU_ENABLED: bool = true;
 /// 「ひらがなで書くのがふつうの語を、ひらがなにする」 is on by default.
 pub const DEFAULT_KANA_STYLE: bool = true;
 /// 修正の強さ written to a new config.toml (= `Strength::default()`).
@@ -109,6 +114,8 @@ pub struct ModelSettings {
     pub stage2_enabled: bool,
     /// The romaji stage (typos left as Latin letters, e.g. `mール`).
     pub romaji_enabled: bool,
+    /// False: both models load with no layer on the GPU (run on the CPU).
+    pub gpu_enabled: bool,
 }
 
 /// The file as written by the user; every key is optional.
@@ -125,6 +132,7 @@ struct RawConfig {
     sudachi_dict: Option<String>,
     stage2_enabled: Option<bool>,
     romaji_enabled: Option<bool>,
+    gpu_enabled: Option<bool>,
     strength: Option<String>,
     select_all_when_empty: Option<bool>,
     kana_style: Option<bool>,
@@ -313,6 +321,7 @@ fn resolve_models(
         sudachi_dict: file(KEY_SUDACHI_DICT, &raw.sudachi_dict, DEFAULT_SUDACHI_DICT)?,
         stage2_enabled: raw.stage2_enabled.unwrap_or(DEFAULT_STAGE2_ENABLED),
         romaji_enabled: raw.romaji_enabled.unwrap_or(DEFAULT_ROMAJI_ENABLED),
+        gpu_enabled: raw.gpu_enabled.unwrap_or(DEFAULT_GPU_ENABLED),
     })
 }
 
@@ -401,7 +410,7 @@ pub fn load_or_create(paths: &AppPaths) -> Result<Loaded, ConfigError> {
     let (config, problem, created) = match read_or_create(paths) {
         Ok((text, created)) => match parse(&text, paths) {
             Ok(config) => (config, None, created),
-            Err(error) => (defaults, Some(error), created),
+            Err(error) => (with_gpu_from_invalid(defaults, &text), Some(error), created),
         },
         Err(error) => (defaults, Some(error), false),
     };
@@ -411,6 +420,32 @@ pub fn load_or_create(paths: &AppPaths) -> Result<Loaded, ConfigError> {
         problem,
         created,
     })
+}
+
+/// The defaults for an invalid file, with the GPU kept off when the file
+/// itself says `gpu_enabled = false` (see `gpu_fallback`).
+fn with_gpu_from_invalid(defaults: Config, text: &str) -> Config {
+    if !gpu_fallback::gpu_off_in_invalid_file(text) {
+        return defaults;
+    }
+    Config {
+        models: ModelSettings {
+            gpu_enabled: false,
+            ..defaults.models
+        },
+        ..defaults
+    }
+}
+
+/// The fresh default file that replaces an invalid one, keeping
+/// `gpu_enabled = false` when the invalid file said so.
+fn reset_text(invalid: &str) -> Result<String, ConfigError> {
+    let fresh = default_text();
+    if gpu_fallback::gpu_off_in_invalid_file(invalid) {
+        with_value(&fresh, KEY_GPU_ENABLED, false)
+    } else {
+        Ok(fresh)
+    }
 }
 
 /// Returns the file's text and whether it was just created.
@@ -532,7 +567,7 @@ fn update_file(
         Some(_) if when_invalid == WhenInvalid::Refuse => return Err(ConfigError::InvalidForSave),
         Some(invalid) => {
             write_atomically(&path.with_extension(BACKUP_EXTENSION), &invalid)?;
-            default_text()
+            reset_text(&invalid)?
         }
         None => default_text(),
     };

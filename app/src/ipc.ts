@@ -86,8 +86,10 @@ export interface Settings {
   select_all_when_empty: boolean;
   /** 「ひらがなで書くのがふつうの語を、ひらがなにする」. */
   kana_style: boolean;
-  /** The models run on the CPU: no GPU was found (Windows only). Absent counts as false. */
+  /** The models run on the CPU: no GPU was found (Windows only), or config.toml turned it off. Absent counts as false. */
   cpu_only?: boolean;
+  /** With `cpu_only`: the reason is `gpu_enabled = false` in config.toml. Absent counts as false. */
+  gpu_off_in_config?: boolean;
 }
 
 /** Mirrors `commands::HotkeySetting`. */

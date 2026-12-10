@@ -11,10 +11,9 @@ use std::pin::pin;
 
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::kv_overrides::ParamOverrideValue;
-use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::token::LlamaToken;
 
-use super::{context_params, gpu_layers, ContextShape, ModelSession, ZenzOptions, SEQ_ID};
+use super::{context_params, model_params, ContextShape, ModelSession, ZenzOptions, SEQ_ID};
 use crate::error::ModelError;
 use crate::logprob::{log_softmax, token_logprob, top_indices};
 use crate::stage1::KanaKanjiModel;
@@ -59,7 +58,7 @@ fn as_index(token: LlamaToken) -> usize {
 
 impl ZenzModel {
     pub(crate) fn load(path: &Path, options: &ZenzOptions) -> Result<Self, ModelError> {
-        let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers(options.gpu));
+        let params = model_params(options.gpu)?;
         // append_kv_override は Pin<&mut Self> を求める（内部で自己参照のポインタを持つため）
         let mut params = pin!(params);
         let key = std::ffi::CString::new(PRE_TOKENIZER_KEY).map_err(|e| ModelError::llama("kv override", e))?;
@@ -74,6 +73,7 @@ impl ZenzModel {
             threads: options.threads,
             threads_batch: options.threads_batch,
             flash_attention: options.flash_attention,
+            gpu: options.gpu,
         };
         // romaji 段階のまとめた採点は、系列を分けた2つ目のコンテキストで行う（段階1 の数値を変えないため）
         let scoring = ContextShape {

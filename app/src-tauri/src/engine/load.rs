@@ -32,6 +32,9 @@ fn proofreader_config(spec: &LoadSpec) -> ProofreaderConfig {
     config.romaji = RomajiSettings {
         enabled: models.romaji_enabled,
     };
+    // `gpu_enabled = false`: no layer on the GPU for either model.
+    config.zenz.gpu = models.gpu_enabled;
+    config.q.gpu = models.gpu_enabled;
     match spec.strength.stage1_settings() {
         Ok(settings) => config.stage1 = settings,
         Err(_invalid) => log::line("engine: invalid stage-1 settings; loading with the default"),
@@ -69,6 +72,10 @@ fn load_models(
             NextStep::AsTheReasonSays,
         ));
     }
+    if !models.gpu_enabled {
+        // Before the load: a broken GPU driver may end the process inside it.
+        log::line("engine: gpu off by config (gpu_enabled=false); loading the models on the CPU");
+    }
     let started = Instant::now();
     match Proofreader::load(config) {
         Ok(proofreader) => {
@@ -105,10 +112,47 @@ fn load_models(
     }
 }
 
+/// Whether the loaded models run on the CPU, and why (Q129: the windows
+/// then say that a correction takes seconds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CpuOnly {
+    /// On the GPU, or not known (nothing loaded, or not asked: macOS).
+    No,
+    /// llama.cpp sees no GPU (Windows only).
+    NoGpuFound,
+    /// config.toml says `gpu_enabled = false` (any OS).
+    GpuOffInConfig,
+}
+
+impl CpuOnly {
+    /// For the windows: the models run on the CPU (whatever the reason).
+    pub fn runs_on_cpu(self) -> bool {
+        self != Self::No
+    }
+
+    /// For the windows: the CPU because config.toml turned the GPU off.
+    pub fn gpu_off_in_config(self) -> bool {
+        self == Self::GpuOffInConfig
+    }
+}
+
+/// For loaded models. The key wins and llama.cpp is not asked then; with
+/// the key on, as before (asked on Windows only).
+pub(super) fn cpu_only(gpu_enabled: bool) -> CpuOnly {
+    if !gpu_enabled {
+        return CpuOnly::GpuOffInConfig;
+    }
+    if runs_on_cpu_only() {
+        CpuOnly::NoGpuFound
+    } else {
+        CpuOnly::No
+    }
+}
+
 /// Whether the loaded models run on the CPU because llama.cpp sees no GPU.
 /// Windows only (Q129: say that a correction takes seconds). macOS always
 /// has Metal; it is not asked there, so its log stays as it was.
-pub(super) fn runs_on_cpu_only() -> bool {
+fn runs_on_cpu_only() -> bool {
     if !cfg!(windows) {
         return false;
     }
@@ -167,12 +211,59 @@ mod tests {
                 sudachi_dict: models.join("system.dic"),
                 stage2_enabled: true,
                 romaji_enabled: false,
+                gpu_enabled: true,
             },
             strength: Strength::Strong,
             config_file: models.join("config.toml"),
             user_words_file: models.join("words.txt"),
             demo: false,
         }
+    }
+
+    /// `gpu_enabled = false` asks both models for zero GPU layers, with
+    /// stage 2 on or off; the default keeps both on the GPU.
+    #[test]
+    fn the_gpu_key_reaches_both_models() {
+        let dir = Path::new("/nonexistent");
+        for stage2_enabled in [true, false] {
+            for gpu_enabled in [true, false] {
+                let base = spec(dir);
+                let spec = LoadSpec {
+                    models: ModelSettings {
+                        stage2_enabled,
+                        gpu_enabled,
+                        ..base.models
+                    },
+                    ..base
+                };
+                let config = proofreader_config(&spec);
+                assert_eq!(config.zenz.gpu, gpu_enabled, "stage2={stage2_enabled}");
+                assert_eq!(config.q.gpu, gpu_enabled, "stage2={stage2_enabled}");
+            }
+        }
+    }
+
+    /// Turned off in config.toml: said as such on every OS, without asking
+    /// llama.cpp for a GPU.
+    #[test]
+    fn the_gpu_off_in_config_is_the_reason_for_the_cpu() {
+        assert_eq!(cpu_only(false), CpuOnly::GpuOffInConfig);
+    }
+
+    /// What the windows get: on the CPU for either reason, and which one.
+    #[test]
+    fn the_windows_get_whether_and_why_the_models_run_on_the_cpu() {
+        let fields = |cpu: CpuOnly| (cpu.runs_on_cpu(), cpu.gpu_off_in_config());
+        assert_eq!(fields(CpuOnly::No), (false, false));
+        assert_eq!(fields(CpuOnly::NoGpuFound), (true, false));
+        assert_eq!(fields(CpuOnly::GpuOffInConfig), (true, true));
+    }
+
+    /// macOS always has Metal: with the key on, nothing changes there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_with_the_gpu_on_is_not_cpu_only() {
+        assert_eq!(cpu_only(true), CpuOnly::No);
     }
 
     fn failure(result: Result<Backend, String>) -> String {

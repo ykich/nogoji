@@ -2,12 +2,12 @@
 //! nogoji sends, example hotkeys, the models folder); the rest is shared.
 
 use super::{
-    DEFAULT_COPY_TIMEOUT_MS, DEFAULT_HOTKEY, DEFAULT_KANA_STYLE, DEFAULT_PASTE_DELAY_MS,
-    DEFAULT_Q_MODEL, DEFAULT_RESTORE_DELAY_MS, DEFAULT_ROMAJI_ENABLED,
+    DEFAULT_COPY_TIMEOUT_MS, DEFAULT_GPU_ENABLED, DEFAULT_HOTKEY, DEFAULT_KANA_STYLE,
+    DEFAULT_PASTE_DELAY_MS, DEFAULT_Q_MODEL, DEFAULT_RESTORE_DELAY_MS, DEFAULT_ROMAJI_ENABLED,
     DEFAULT_SELECT_ALL_WHEN_EMPTY, DEFAULT_STAGE2_ENABLED, DEFAULT_STRENGTH, DEFAULT_SUDACHI_DICT,
-    DEFAULT_ZENZ_MODEL, KEY_COPY_TIMEOUT, KEY_HOTKEY, KEY_KANA_STYLE, KEY_PASTE_DELAY, KEY_Q_MODEL,
-    KEY_RESTORE_DELAY, KEY_ROMAJI_ENABLED, KEY_SELECT_ALL_WHEN_EMPTY, KEY_STAGE2_ENABLED,
-    KEY_STRENGTH, KEY_SUDACHI_DICT, KEY_ZENZ_MODEL,
+    DEFAULT_ZENZ_MODEL, KEY_COPY_TIMEOUT, KEY_GPU_ENABLED, KEY_HOTKEY, KEY_KANA_STYLE,
+    KEY_PASTE_DELAY, KEY_Q_MODEL, KEY_RESTORE_DELAY, KEY_ROMAJI_ENABLED, KEY_SELECT_ALL_WHEN_EMPTY,
+    KEY_STAGE2_ENABLED, KEY_STRENGTH, KEY_SUDACHI_DICT, KEY_ZENZ_MODEL,
 };
 
 /// The words of the template that differ by OS.
@@ -107,6 +107,10 @@ pub(super) fn text_for(words: &OsWords, hotkey: &str) -> String {
 # 英字のまま残った打ち間違い（例: 詳細はmール → メール）を、ローマ字に戻して修正するか。
 {KEY_ROMAJI_ENABLED} = {DEFAULT_ROMAJI_ENABLED}
 
+# モデルを GPU で動かすか。GPU のドライバの不具合で nogoji が落ちたり、動かなかったりするときは
+# false にします（CPU で動かすので、文章の修正に数秒かかります）。
+{KEY_GPU_ENABLED} = {DEFAULT_GPU_ENABLED}
+
 # 修正の強さ。\"conservative\"（控えめ。正しい文をなるべく変えない）か \"strong\"（強め。同じ読みの漢字の
 # 取り違えをもっと修正する。正しい文を変えることも少し増える）。設定画面からも変えられます。
 {KEY_STRENGTH} = \"{DEFAULT_STRENGTH}\"
@@ -162,6 +166,19 @@ mod tests {
         }
     }
 
+    /// Not in the settings window: the file is the only place that names
+    /// the key, so both OS texts carry it with its default and say when to
+    /// turn it off.
+    #[test]
+    fn every_os_text_names_the_gpu_key_and_when_to_turn_it_off() {
+        for words in [&MACOS, &WINDOWS] {
+            let text = text_for(words, DEFAULT_HOTKEY);
+            assert!(text.contains("\ngpu_enabled = true\n"), "{text}");
+            assert!(text.contains("ドライバの不具合"), "{text}");
+            assert!(text.contains("false にします"), "{text}");
+        }
+    }
+
     #[test]
     fn the_windows_words_name_no_mac_keys_or_folders() {
         for field in fields(&WINDOWS) {
@@ -196,7 +213,7 @@ mod tests {
     }
 
     /// The macOS file as it was before the template had OS words, byte for
-    /// byte.
+    /// byte, plus the `gpu_enabled` entry added later.
     #[cfg(target_os = "macos")]
     const MACOS_TEXT: &str = r#"# nogoji の設定ファイルです。書き換えたら nogoji を起動し直してください。
 
@@ -226,6 +243,10 @@ stage2_enabled = true
 
 # 英字のまま残った打ち間違い（例: 詳細はmール → メール）を、ローマ字に戻して修正するか。
 romaji_enabled = true
+
+# モデルを GPU で動かすか。GPU のドライバの不具合で nogoji が落ちたり、動かなかったりするときは
+# false にします（CPU で動かすので、文章の修正に数秒かかります）。
+gpu_enabled = true
 
 # 修正の強さ。"conservative"（控えめ。正しい文をなるべく変えない）か "strong"（強め。同じ読みの漢字の
 # 取り違えをもっと修正する。正しい文を変えることも少し増える）。設定画面からも変えられます。

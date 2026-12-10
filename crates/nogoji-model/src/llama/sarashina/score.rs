@@ -51,6 +51,7 @@ pub(super) fn scoring_params(options: &QModelOptions) -> LlamaContextParams {
         threads: options.threads,
         threads_batch: options.threads_batch,
         flash_attention: FlashAttention::Disabled,
+        gpu: options.gpu,
     })
 }
 
