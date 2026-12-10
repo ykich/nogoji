@@ -27,7 +27,7 @@
 #   (e) the third-party notices files are current, and the exe's version is
 #       the one in tauri.conf.json.
 # Then it runs tools\launch_check.py on the built exe and writes
-# SHA256SUMS.txt next to the installer.
+# SHA256SUMS-windows.txt next to the installer.
 
 #Requires -Version 5.1
 [CmdletBinding()]
@@ -529,7 +529,7 @@ Invoke-Checked 'launch_check' { node (Join-Path $Root 'tools\run_python.mjs') (J
 # ---- 8. Checksum ------------------------------------------------------------
 Step 'Checksum'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Installer).Hash.ToLowerInvariant()
-$sums = Join-Path $NsisOut 'SHA256SUMS.txt'
+$sums = Join-Path $NsisOut 'SHA256SUMS-windows.txt'
 # `sha256sum -c` format; LF so it reads the same on every OS.
 [IO.File]::WriteAllText($sums, "$hash  $(Split-Path -Leaf $Installer)`n", (New-Object Text.UTF8Encoding $false))
 $size = (Get-Item -LiteralPath $Installer).Length
