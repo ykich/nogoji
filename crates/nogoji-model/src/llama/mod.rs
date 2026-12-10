@@ -137,13 +137,19 @@ fn devices_for(gpu: bool) -> Option<&'static [usize]> {
     }
 }
 
+/// 装置の一覧を `devices_for(gpu)` のとおりに `apply` で渡す。`None` なら `apply` を呼ばない。
+/// 型を広くとるのは試験のため（`LlamaModelParams` からは、渡した一覧を読み返せない）。
+fn with_device_list<P, E>(params: P, gpu: bool, apply: impl FnOnce(P, &[usize]) -> Result<P, E>) -> Result<P, E> {
+    match devices_for(gpu) {
+        None => Ok(params),
+        Some(devices) => apply(params, devices),
+    }
+}
+
 /// 両方のモデルの読み込みの設定。GPU を使うときは、今までと同じ設定（層の数だけ）になる。
 fn model_params(gpu: bool) -> Result<LlamaModelParams, ModelError> {
     let params = LlamaModelParams::default().with_n_gpu_layers(gpu_layers(gpu));
-    match devices_for(gpu) {
-        None => Ok(params),
-        Some(devices) => params.with_devices(devices).map_err(|e| ModelError::llama("設定", e)),
-    }
+    with_device_list(params, gpu, LlamaModelParams::with_devices).map_err(|e| ModelError::llama("設定", e))
 }
 
 struct ContextShape {
@@ -210,6 +216,23 @@ mod tests {
     fn without_the_gpu_the_device_list_is_empty() {
         assert_eq!(devices_for(false), Some(&[][..]));
         assert_eq!(devices_for(true), None);
+    }
+
+    /// `model_params` は一覧を必ずここで渡す。GPU を使わないときだけ空の一覧で1回呼び、使うときは呼ばない。
+    #[test]
+    fn the_device_list_is_applied_only_without_the_gpu() {
+        for gpu in [false, true] {
+            let mut calls: Vec<Vec<usize>> = Vec::new();
+            let result: Result<u8, ()> = with_device_list(7, gpu, |params, devices| {
+                calls.push(devices.to_vec());
+                Ok(params + 1)
+            });
+            if gpu {
+                assert_eq!((result, calls), (Ok(7), vec![]));
+            } else {
+                assert_eq!((result, calls), (Ok(8), vec![vec![]]));
+            }
+        }
     }
 
     #[test]

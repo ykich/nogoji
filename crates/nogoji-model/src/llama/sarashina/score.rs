@@ -168,6 +168,18 @@ impl LineScorer for QModel {
 mod tests {
     use super::*;
 
+    /// 判定役の採点のコンテキストも、GPU の指定に従う。
+    #[test]
+    fn the_scoring_context_follows_the_gpu_option() {
+        for gpu in [false, true] {
+            let options = QModelOptions {
+                gpu,
+                ..QModelOptions::default()
+            };
+            assert_eq!(scoring_params(&options).op_offload(), gpu);
+        }
+    }
+
     #[test]
     fn every_chunk_is_long_enough_and_the_context_is_not_exceeded() {
         for length in 1..=SCORE_CONTEXT {

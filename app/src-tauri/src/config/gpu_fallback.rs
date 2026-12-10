@@ -4,26 +4,70 @@
 //! user who turned it off because the driver crashes, that would crash
 //! again right after the config-problem notice. So, like `record_edits`
 //! (off when the file is invalid), the GPU stays off when the invalid file
-//! still reads as TOML and says `gpu_enabled = false` itself.
+//! says `gpu_enabled = false` itself: as TOML when it reads as TOML, and
+//! line by line when it does not (a Windows path with `\U` in it, or an
+//! unquoted value, makes the whole file unreadable as TOML).
 
 use super::KEY_GPU_ENABLED;
 
-/// Whether an invalid config.toml still turns the GPU off: it parses as
-/// TOML and has a top-level boolean `gpu_enabled = false`. Not TOML at all,
-/// or the key's own value is the mistake (`"off"`, `0`): false, so the
-/// default (the GPU on) is kept.
+const BOM: char = '\u{feff}';
+const MULTI_LINE_QUOTES: [&str; 2] = ["\"\"\"", "'''"];
+
+/// Whether an invalid config.toml still turns the GPU off: a top-level
+/// boolean `gpu_enabled = false`. When the key's own value is the mistake
+/// (`"false"`, `0`), false, so the default (the GPU on) is kept.
 pub(super) fn gpu_off_in_invalid_file(text: &str) -> bool {
     match text.parse::<toml::Table>() {
         Ok(table) => table.get(KEY_GPU_ENABLED) == Some(&toml::Value::Boolean(false)),
-        Err(_not_toml) => false,
+        Err(_not_toml) => gpu_off_in_lines(text),
     }
+}
+
+/// For a file that is not TOML: a line `gpu_enabled = false` (spaces and a
+/// trailing comment allowed) before the first table header. Lines inside a
+/// multi-line string are skipped, told by counting `"""` and `'''` per line
+/// (a rough count: a miscount only skips lines or reads one as a key).
+fn gpu_off_in_lines(text: &str) -> bool {
+    let text = text.strip_prefix(BOM).unwrap_or(text);
+    let mut open_quote: Option<&str> = None;
+    for line in text.lines() {
+        if let Some(quote) = open_quote {
+            if line.matches(quote).count() % 2 == 1 {
+                open_quote = None;
+            }
+            continue;
+        }
+        let line = line.trim();
+        if line.starts_with('[') {
+            return false;
+        }
+        if is_gpu_off_line(line) {
+            return true;
+        }
+        open_quote = MULTI_LINE_QUOTES
+            .into_iter()
+            .find(|quote| line.matches(quote).count() % 2 == 1);
+    }
+    false
+}
+
+/// `gpu_enabled = false`, optionally followed by a `#` comment.
+fn is_gpu_off_line(line: &str) -> bool {
+    let value = line
+        .strip_prefix(KEY_GPU_ENABLED)
+        .map(str::trim_start)
+        .and_then(|rest| rest.strip_prefix('='))
+        .map(str::trim_start)
+        .and_then(|rest| rest.strip_prefix("false"))
+        .map(str::trim_start);
+    matches!(value, Some(rest) if rest.is_empty() || rest.starts_with('#'))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::tests::{cleanup, temp_paths};
-    use crate::config::{load_or_create, parse, save_strength};
+    use crate::config::{default_text, load_or_create, parse, reset_text, save_strength};
     use crate::strength::Strength;
 
     #[test]
@@ -36,8 +80,6 @@ mod tests {
             "gpu_enabled = false\nunknown_key = 1\n"
         ));
         for text in [
-            // Not TOML at all.
-            "gpu_enabled = false\nhotkey = \n",
             // The key's own value is the mistake.
             "gpu_enabled = \"false\"\n",
             "gpu_enabled = 0\n",
@@ -58,7 +100,9 @@ mod tests {
         let cases = [
             ("gpu_enabled = false\ncopy_timeout_ms = 1\n", false),
             ("gpu_enabled = \"off\"\ncopy_timeout_ms = 1\n", true),
-            ("gpu_enabled = false\nhotkey = \n", true),
+            // Not TOML at all: the line still says so.
+            ("gpu_enabled = false\nhotkey = \n", false),
+            ("gpu_enabled = \"false\"\nhotkey = \n", true),
         ];
         for (index, (text, gpu_enabled)) in cases.into_iter().enumerate() {
             let paths = temp_paths(&format!("gpu-fallback-{index}"));
@@ -99,6 +143,102 @@ mod tests {
             assert_eq!(config.strength, Strength::Conservative, "{saved}");
             cleanup(&paths);
         }
+    }
+
+    /// Not TOML at all: the line-based fallback. Each case is a file that
+    /// does not parse, with whether the GPU stays off.
+    #[test]
+    fn a_file_that_is_not_toml_keeps_the_gpu_off_only_on_a_plain_false_line() {
+        let cases = [
+            // A Windows path with `\U` (an invalid escape).
+            (
+                "gpu_enabled = false\nzenz_model = \"C:\\Users\\me\\m.gguf\"\n",
+                true,
+            ),
+            // An unquoted value, the key after it.
+            ("strength = strong\ngpu_enabled = false\n", true),
+            // Spaces, a comment after the value.
+            ("strength = strong\n  gpu_enabled=false   # CPU\n", true),
+            // CRLF line endings and a UTF-8 BOM.
+            ("\u{feff}gpu_enabled = false\r\nstrength = strong\r\n", true),
+            // The value is not the boolean false.
+            ("strength = strong\ngpu_enabled = \"false\"\n", false),
+            ("strength = strong\ngpu_enabled = 0\n", false),
+            ("strength = strong\ngpu_enabled = falsey\n", false),
+            ("strength = strong\ngpu_enabled = true\n", false),
+            // Commented out, or another key.
+            ("strength = strong\n# gpu_enabled = false\n", false),
+            ("strength = strong\ngpu_enabled_x = false\n", false),
+            // After a table header.
+            ("strength = strong\n[models]\ngpu_enabled = false\n", false),
+            (
+                "strength = strong\n  [[models]]\ngpu_enabled = false\n",
+                false,
+            ),
+            // Inside a multi-line string.
+            (
+                "strength = strong\nnote = \"\"\"\ngpu_enabled = false\n\"\"\"\n",
+                false,
+            ),
+            (
+                "strength = strong\nnote = '''\ngpu_enabled = false\n'''\n",
+                false,
+            ),
+            // After a multi-line string that ended.
+            (
+                "note = \"\"\"\nx\n\"\"\"\nstrength = strong\ngpu_enabled = false\n",
+                true,
+            ),
+            // Nothing.
+            ("strength = strong\n", false),
+        ];
+        for (text, off) in cases {
+            assert!(text.parse::<toml::Table>().is_err(), "{text:?}");
+            assert_eq!(gpu_off_in_invalid_file(text), off, "{text:?}");
+        }
+    }
+
+    /// The fresh file that replaces an invalid one is the template with
+    /// only the value changed: the key's comment lines stay.
+    #[test]
+    fn the_reset_file_is_the_template_with_the_gpu_off() {
+        let template = default_text();
+        let expected = template.replace("\ngpu_enabled = true\n", "\ngpu_enabled = false\n");
+        assert_ne!(expected, template);
+        for invalid in [
+            "gpu_enabled = false\ncopy_timeout_ms = 1\n",
+            "gpu_enabled = false\nstrength = strong\n",
+        ] {
+            assert_eq!(reset_text(invalid).expect("reset"), expected, "{invalid}");
+        }
+        for invalid in [
+            "copy_timeout_ms = 1\n",
+            "gpu_enabled = 0\nstrength = strong\n",
+        ] {
+            assert_eq!(reset_text(invalid).expect("reset"), template, "{invalid}");
+        }
+    }
+
+    /// The config-problem text is the parse error, as before the key: the
+    /// fallback changes only the GPU.
+    #[test]
+    fn the_problem_reported_for_an_invalid_file_is_unchanged() {
+        let paths = temp_paths("gpu-problem-text");
+        std::fs::create_dir_all(&paths.data_dir).expect("dir");
+        std::fs::write(
+            &paths.config_file,
+            "gpu_enabled = false\ncopy_timeout_ms = 1\n",
+        )
+        .expect("write");
+
+        let loaded = load_or_create(&paths).expect("load");
+        let problem = loaded.problem.expect("problem").to_string();
+        assert_eq!(
+            problem,
+            "copy_timeout_ms の値 1 が範囲外です。50 以上 5000 以下で指定してください。"
+        );
+        assert!(!loaded.config.models.gpu_enabled);
+        cleanup(&paths);
     }
 
     /// Without the key, an invalid file is reset to the template as before

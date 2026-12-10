@@ -56,6 +56,26 @@ fn as_index(token: LlamaToken) -> usize {
     usize::try_from(token.0).unwrap_or(usize::MAX)
 }
 
+/// 段階1 のコンテキストと、romaji 段階のまとめた採点の2つ目のコンテキストの形。
+fn context_shapes(options: &ZenzOptions) -> (ContextShape, ContextShape) {
+    let shape = ContextShape {
+        context_size: CONTEXT_TOKENS,
+        sequences: 1,
+        batch_size: CONTEXT_TOKENS,
+        ubatch_size: CONTEXT_TOKENS,
+        threads: options.threads,
+        threads_batch: options.threads_batch,
+        flash_attention: options.flash_attention,
+        gpu: options.gpu,
+    };
+    // romaji 段階のまとめた採点は、系列を分けた2つ目のコンテキストで行う（段階1 の数値を変えないため）
+    let scoring = ContextShape {
+        sequences: batch::SEQUENCES,
+        ..shape
+    };
+    (shape, scoring)
+}
+
 impl ZenzModel {
     pub(crate) fn load(path: &Path, options: &ZenzOptions) -> Result<Self, ModelError> {
         let params = model_params(options.gpu)?;
@@ -65,21 +85,7 @@ impl ZenzModel {
         params
             .as_mut()
             .append_kv_override(&key, override_str(PRE_TOKENIZER_VALUE)?);
-        let shape = ContextShape {
-            context_size: CONTEXT_TOKENS,
-            sequences: 1,
-            batch_size: CONTEXT_TOKENS,
-            ubatch_size: CONTEXT_TOKENS,
-            threads: options.threads,
-            threads_batch: options.threads_batch,
-            flash_attention: options.flash_attention,
-            gpu: options.gpu,
-        };
-        // romaji 段階のまとめた採点は、系列を分けた2つ目のコンテキストで行う（段階1 の数値を変えないため）
-        let scoring = ContextShape {
-            sequences: batch::SEQUENCES,
-            ..shape
-        };
+        let (shape, scoring) = context_shapes(options);
         let session =
             ModelSession::load_with_extra(path, &params, context_params(&shape), Some(context_params(&scoring)))?;
         let end_token = find_end_token(&session)?;
@@ -378,6 +384,22 @@ impl KanaKanjiModel for ZenzModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 段階1 のコンテキストも、romaji の採点の2つ目のコンテキストも、GPU の指定に従う。
+    #[test]
+    fn both_contexts_follow_the_gpu_option() {
+        for gpu in [false, true] {
+            let options = ZenzOptions {
+                gpu,
+                ..ZenzOptions::default()
+            };
+            let (main, scoring) = context_shapes(&options);
+            assert_eq!((main.gpu, scoring.gpu), (gpu, gpu));
+            assert_eq!(scoring.sequences, batch::SEQUENCES);
+            assert_eq!(context_params(&main).op_offload(), gpu);
+            assert_eq!(context_params(&scoring).op_offload(), gpu);
+        }
+    }
 
     #[test]
     fn beam_search_stops_when_the_rows_report_a_cancellation() {
