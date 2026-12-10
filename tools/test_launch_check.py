@@ -18,11 +18,18 @@ from launch_check import (
     PROOFREAD_NAME,
     SYSTEM_DIC_ENV,
     SYSTEM_DIC_NAME,
+    WEBVIEW_RS,
+    BrowserLook,
+    Result,
+    browser_line,
+    check_webview,
     ZENZ_NAME,
     Resolved,
     check_sources,
     find_fallbacks,
+    missing_switches,
     resolve_sources,
+    webview_switches,
 )
 
 NO_FALLBACKS = {expected.name: None for expected in EXPECTED}
@@ -161,6 +168,60 @@ class CheckSourcesTest(unittest.TestCase):
             sources, problems = check_sources((found[SYSTEM_DIC_NAME],))
             self.assertEqual(problems, [])
             self.assertEqual([(source.name, source.path) for source in sources], [(SYSTEM_DIC_NAME, real.resolve())])
+
+
+class WebviewSwitchesTest(unittest.TestCase):
+    """The Windows check of WebView2's command line (check_webview)."""
+
+    def test_reads_every_switch_in_browser_args_with_its_value(self) -> None:
+        switches = webview_switches(WEBVIEW_RS.read_text(encoding="utf-8"))
+        self.assertEqual(len(switches), 9)
+        self.assertEqual(switches[0], "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection")
+        self.assertIn('--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE localhost"', switches)
+        self.assertEqual(len(switches), len(set(switches)))
+
+    def test_a_source_without_browser_args_stops_the_check(self) -> None:
+        with self.assertRaises(SystemExit):
+            webview_switches('const OTHER: &str = " --no-pings";')
+
+    def test_a_switch_counts_only_whole_with_its_value(self) -> None:
+        line = (
+            'msedgewebview2.exe --disable-sync-x --x--no-pings --disable-features=msWebOOUI '
+            '--host-resolver-rules="MAP * ~NOTFOUND" --no-proxy-server'
+        )
+        wanted = [
+            "--disable-sync",
+            "--no-pings",
+            "--disable-features=msWebOOUI,msPdfOOUI",
+            '--host-resolver-rules="MAP * ~NOTFOUND"',
+            "--no-proxy-server",
+        ]
+        self.assertEqual(missing_switches(wanted, line), wanted[:3])
+        self.assertEqual(missing_switches(["--no-pings"], ""), ["--no-pings"])
+
+    def test_the_browser_is_the_process_without_a_type(self) -> None:
+        stdout = "x.exe --type=renderer --a\n\nx.exe --embedded-browser-webview=1 --b\nx.exe --type=gpu-process\n"
+        self.assertEqual(browser_line(stdout), "x.exe --embedded-browser-webview=1 --b")
+        self.assertIsNone(browser_line("x.exe --type=renderer\n"))
+        self.assertIsNone(browser_line(""))
+
+    def test_check_webview_tells_an_error_from_no_process_and_missing_switches(self) -> None:
+        def failures(look: BrowserLook) -> list[str]:
+            result = Result("present")
+            check_webview(result, look)
+            return result.failures
+
+        error = failures(BrowserLook(None, error="PowerShell did not answer within 60 s"))
+        self.assertEqual(len(error), 1)
+        self.assertIn("did not answer", error[0])
+        no_process = failures(BrowserLook(None))
+        self.assertEqual(len(no_process), 1)
+        self.assertIn("a WebView2 browser process", no_process[0])
+        missing = failures(BrowserLook("msedgewebview2.exe --no-pings"))
+        self.assertEqual(len(missing), 1)
+        self.assertIn("with_browser_args", missing[0])
+        self.assertIn("--disable-sync", missing[0])
+        self.assertEqual(failures(BrowserLook(" ".join(webview_switches(WEBVIEW_RS.read_text(encoding="utf-8"))))), [])
 
 
 if __name__ == "__main__":

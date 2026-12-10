@@ -56,6 +56,10 @@ Windows (run it with `py -3`, from a shell where `cargo build` works):
   app sets the folder's permissions itself).
 - The app is stopped with `taskkill /PID <pid> /T /F` (its WebView2
   processes with it).
+- present also reads the command line of the app's WebView2 browser
+  process (msedgewebview2.exe, a child of nogoji.exe, without --type=)
+  and fails when a switch in BROWSER_ARGS
+  (app/src-tauri/src/platform/windows/webview.rs) is missing.
 """
 
 from __future__ import annotations
@@ -78,6 +82,9 @@ WINDOWS = sys.platform == "win32"
 REPO = Path(__file__).resolve().parent.parent
 TAURI_DIR = REPO / "app" / "src-tauri"
 DEFAULT_BINARY = TAURI_DIR / "target" / "debug" / ("nogoji.exe" if WINDOWS else "nogoji")
+WEBVIEW_RS = TAURI_DIR / "src" / "platform" / "windows" / "webview.rs"
+BROWSER_LOOK_TIMEOUT_S = 60
+BROWSER_APPEAR_S = 10
 
 
 def windows_folder(variable: str, fallback: Path) -> Path:
@@ -334,9 +341,56 @@ def stop(process: subprocess.Popen) -> None:
         process.wait(timeout=STOP_GRACE_S)
 
 
-def run_app(binary: Path, data_dir: Path, log_path: Path, until, timeout: float) -> str:
+def webview_switches(source: str) -> list[str]:
+    """The switches in BROWSER_ARGS, name and value, one per string in its
+    concat! (`\\"` read as `"`)."""
+    marker = "pub const BROWSER_ARGS"
+    if marker not in source:
+        raise SystemExit(f"FAIL: `{marker}` not found in {WEBVIEW_RS}")
+    body = source.split(marker, 1)[1].split(");", 1)[0]
+    found = re.findall(r'^\s*" ?(--(?:[^"\\]|\\")+)",?\s*$', body, re.MULTILINE)
+    return [switch.replace('\\"', '"') for switch in found]
+
+
+def missing_switches(switches: list[str], command_line: str) -> list[str]:
+    """The switches that are not in `command_line` as whole switches, value
+    included."""
+    return [
+        s for s in switches if not re.search(r"(?<![\w-])" + re.escape(s) + r"(?=\s|$)", command_line)
+    ]
+
+
+def browser_line(stdout: str) -> str | None:
+    """The browser process among WebView2's processes: the one without
+    --type= (its renderers and helpers carry one)."""
+    lines = [line for line in stdout.splitlines() if line.strip() and "--type=" not in line]
+    return lines[0] if lines else None
+
+
+def browser_command_line(pid: int) -> str | None:
+    """Windows: the command line of the WebView2 browser process that `pid`
+    started. Raises TimeoutExpired, OSError, or CalledProcessError when
+    PowerShell does not answer."""
+    script = (
+        f"Get-CimInstance Win32_Process -Filter \"ParentProcessId={int(pid)} AND Name='msedgewebview2.exe'\" "
+        "| ForEach-Object { $_.CommandLine }"
+    )
+    done = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=BROWSER_LOOK_TIMEOUT_S,
+        check=True,
+    )
+    return browser_line(done.stdout)
+
+
+def run_app(binary: Path, data_dir: Path, log_path: Path, until, timeout: float, inspect=None) -> str:
     """Starts the binary, waits for `ready` and then for `until`, then a grace
-    period, stops it and returns the whole log."""
+    period, calls `inspect(pid)` when the app still runs, stops it and
+    returns the whole log."""
     with log_path.open("wb") as log_file:
         process = subprocess.Popen(
             [str(binary)],
@@ -351,6 +405,8 @@ def run_app(binary: Path, data_dir: Path, log_path: Path, until, timeout: float)
         if READY.search(text) and not PANIC.search(text):
             text = wait_for(log_path, process, until, timeout)
             time.sleep(GRACE_S)
+            if inspect is not None and process.poll() is None:
+                inspect(process.pid)
         exited = process.poll()
     finally:
         stop(process)
@@ -423,8 +479,12 @@ def scenario_present(scratch: Path, binary: Path, sources: tuple[Source, ...]) -
     data_dir.mkdir(mode=0o700)
     link_sources(data_dir / "models", sources)
     until = lambda t: MODELS_READY.search(t) is not None or LOAD_FAILED in t
-    text = run_app(binary, data_dir, scratch / "app.log", until, ENGINE_TIMEOUT_S)
+    seen: list[BrowserLook] = []
+    inspect = (lambda pid: seen.append(look_at_browser(pid))) if WINDOWS else None
+    text = run_app(binary, data_dir, scratch / "app.log", until, ENGINE_TIMEOUT_S, inspect)
     result.log = text
+    if WINDOWS:
+        check_webview(result, seen[0] if seen else None)
     common_checks(result, text)
     result.check("onboarding:" not in text, "no `onboarding:` line")
     result.check(MODELS_READY.search(text) is not None, "`engine: models ready load_ms=…`")
@@ -432,6 +492,52 @@ def scenario_present(scratch: Path, binary: Path, sources: tuple[Source, ...]) -
     result.check("dialog suppressed" not in text, "no suppressed dialog")
     result.check("download: start" not in text, "no `download: start` line")
     return result
+
+
+@dataclass(frozen=True)
+class BrowserLook:
+    """What the look at the WebView2 browser process found: its command line
+    (None when there is no such process), or that PowerShell did not answer."""
+
+    command_line: str | None
+    error: str | None = None
+
+
+def look_at_browser(pid: int) -> BrowserLook:
+    """Asks until the browser process shows, for up to BROWSER_APPEAR_S."""
+    deadline = time.monotonic() + BROWSER_APPEAR_S
+    while True:
+        try:
+            line = browser_command_line(pid)
+        except subprocess.TimeoutExpired:
+            return BrowserLook(None, error=f"PowerShell did not answer within {BROWSER_LOOK_TIMEOUT_S} s")
+        except (OSError, subprocess.CalledProcessError) as error:
+            detail = getattr(error, "stderr", None) or str(error)
+            return BrowserLook(None, error=f"PowerShell failed: {detail.strip()[:300]}")
+        if line is not None or time.monotonic() >= deadline:
+            return BrowserLook(line)
+        time.sleep(POLL_S)
+
+
+def check_webview(result: Result, look: BrowserLook | None) -> None:
+    """Windows: WebView2 started with every switch in BROWSER_ARGS, value
+    included. `look` is None when the app was not looked at (it exited or
+    never got ready; common_checks fails on that)."""
+    switches = webview_switches(WEBVIEW_RS.read_text(encoding="utf-8"))
+    result.check(bool(switches), f"switches found in {WEBVIEW_RS.relative_to(REPO)} BROWSER_ARGS")
+    if look is None:
+        return
+    if look.error is not None:
+        result.check(False, f"PowerShell answered when asked for the WebView2 browser process ({look.error})")
+        return
+    result.check(look.command_line is not None, "a WebView2 browser process (msedgewebview2.exe, a child of nogoji.exe)")
+    if look.command_line is not None:
+        missing = missing_switches(switches, look.command_line)
+        result.check(
+            not missing,
+            f"the switches in {WEBVIEW_RS.relative_to(REPO).as_posix()} BROWSER_ARGS reached WebView2 "
+            f"(missing: {', '.join(missing)}): check ui_windows::with_browser_args is used for every window",
+        )
 
 
 SCENARIOS = ("missing", "present")
