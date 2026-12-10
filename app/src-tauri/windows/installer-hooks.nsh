@@ -163,10 +163,49 @@ Function un.nogoji.IsDrivePath
   Exch $0
 FunctionEnd
 
+; Removes the tree at the path on the stack (see RemoveTreeNoFollow) only
+; when the path starts with a drive letter.
+Function un.nogoji.RemoveDriveTree
+  Exch $0
+  Push $1
+  Push $0
+  Call un.nogoji.IsDrivePath
+  Pop $1
+  ${If} $1 = 1
+    Push $0
+    Call un.nogoji.RemoveTreeNoFollow
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
+; ---------------------------------------------------------------------------
+; Runs first in the template's "Uninstall" section, after the confirm page
+; has set $DeleteAppDataCheckboxState.
+;
+; The template deletes the WebView2 data ($APPDATA\${BUNDLEID} and
+; $LOCALAPPDATA\${BUNDLEID}) with `RmDir /r`, which follows junctions. So when
+; 「アプリケーションデータを削除する」 was checked, those folders are removed here
+; first without following links, and the template's `RmDir /r` finds nothing
+; (or only what could not be removed safely: then it still runs on that).
+; The template's app-running check runs first, as it would before its own
+; deletion: when nogoji is running and is not closed, the uninstall stops
+; here and nothing is deleted.
+
+!macro NSIS_HOOK_PREUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+    SetShellVarContext current
+    Push "$APPDATA\${BUNDLEID}"
+    Call un.nogoji.RemoveDriveTree
+    Push "$LOCALAPPDATA\${BUNDLEID}"
+    Call un.nogoji.RemoveDriveTree
+  ${EndIf}
+!macroend
+
 ; Runs at the end of the template's "Uninstall" section, which has already
-; deleted the HKCU Run value "nogoji" (except on /UPDATE) and, when
-; 「アプリケーションデータを削除する」 was checked, the WebView2 data in
-; $APPDATA\${BUNDLEID} and $LOCALAPPDATA\${BUNDLEID}.
+; deleted the HKCU Run value "nogoji" (except on /UPDATE).
 
 !macro NSIS_HOOK_POSTUNINSTALL
   SetShellVarContext current
@@ -182,14 +221,9 @@ FunctionEnd
   ; checked 「アプリケーションデータを削除する」, never on /UPDATE.
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
+    Push "${NOGOJI_ROAMING_DIR}"
+    Call un.nogoji.RemoveDriveTree
     Push $0
-    Push $APPDATA
-    Call un.nogoji.IsDrivePath
-    Pop $0
-    ${If} $0 = 1
-      Push "${NOGOJI_ROAMING_DIR}"
-      Call un.nogoji.RemoveTreeNoFollow
-    ${EndIf}
     Push $LOCALAPPDATA
     Call un.nogoji.IsDrivePath
     Pop $0
