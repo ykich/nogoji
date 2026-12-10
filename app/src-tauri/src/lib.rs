@@ -182,6 +182,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let paths = app_paths(app)?;
     let loaded = config::load_or_create(&paths)?;
+    // Before the model thread starts: nothing has touched llama yet.
+    #[cfg(windows)]
+    if !loaded.config.models.gpu_enabled {
+        platform::turn_vulkan_off_by_config();
+    }
     log::line(&format!(
         "config file={} created={} valid={}",
         paths.config_file.display(),

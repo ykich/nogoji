@@ -28,6 +28,15 @@ pub fn prepare_windows_process() {
     windows::dll_search::prepare_process();
 }
 
+/// Windows only, outside the seam like [`prepare_windows_process`]:
+/// `gpu_enabled = false` also turns ggml's Vulkan backend off. Called in
+/// `setup`, right after config.toml is read and before the model thread
+/// starts.
+#[cfg(windows)]
+pub fn turn_vulkan_off_by_config() {
+    windows::dll_search::turn_vulkan_off_by_config();
+}
+
 /// Re-exports the one list of names every OS module must offer, from
 /// `$os`. The list is the seam: an OS module that lacks a name does not
 /// build, and anything else it makes `pub` stays inside `platform`. The

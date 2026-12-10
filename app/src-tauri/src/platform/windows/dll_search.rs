@@ -7,10 +7,11 @@
 //!   WebView2's remote-debugging port (all measured on 2026-12-10).
 //! - The default DLL search is limited to System32
 //!   (`SetDefaultDllDirectories`), and the current folder is taken out of
-//!   the older search order that a DLL loaded by full path uses for its own
-//!   dependencies (`SetDllDirectoryW("")`). So a DLL planted next to
-//!   nogoji.exe, in the current folder or on PATH is never picked up by a
-//!   later `LoadLibrary`. The exe's own imports are limited the same way by
+//!   the standard search order (`SetDllDirectoryW("")`), which a call that
+//!   asks for that order still uses, for example a DLL loaded by full path
+//!   for its own dependencies. So a DLL planted next to nogoji.exe, in the
+//!   current folder or on PATH is never picked up by a later `LoadLibrary`.
+//!   The exe's own imports are limited the same way by
 //!   `/DEPENDENTLOADFLAG:0x800` (build.rs).
 //! - `vulkan-1.dll` (the Vulkan loader, installed with the graphics
 //!   driver) is delay-loaded (build.rs), so nogoji.exe starts on a PC
@@ -23,19 +24,24 @@
 //! layers) are still loaded; a program running as the same user could
 //! replace nogoji.exe in its per-user install folder anyway.
 //!
-//! - `cuda` builds do not get the System32-only import flag: the CUDA
-//!   runtime DLLs are not in System32 (build.rs prints a warning; the
-//!   release build refuses `cuda`).
+//! Limits of this module:
+//!
+//! - `cuda` on Windows is for development only. The CUDA runtime DLLs are
+//!   not in System32, so a `cuda` build gets neither the System32-only
+//!   import flag nor the runtime search limit (build.rs prints a warning,
+//!   this module logs one line, and the release build refuses `cuda`).
 //! - llama-cpp's `dynamic-backends` / `dynamic-link` features must stay
 //!   off: they load `ggml-*.dll` by full path from the exe's folder, which
 //!   none of this limits.
-//!
-//! MSVC targets only (the link arguments in build.rs are set for
-//! `*-windows-msvc`).
+//! - "Release" below means `not(debug_assertions)`: the release profile,
+//!   which the installer is built with.
+//! - MSVC targets only (the link arguments in build.rs are set for
+//!   `*-windows-msvc`).
 
 use crate::log;
 
 /// `LOAD_LIBRARY_SEARCH_SYSTEM32`.
+#[cfg(any(not(feature = "cuda"), feature = "vulkan"))]
 const SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
 /// The environment variable ggml reads (with the C runtime's `getenv`) to
@@ -44,9 +50,11 @@ const SEARCH_SYSTEM32: u32 = 0x0000_0800;
 const GGML_DISABLE_VULKAN: &std::ffi::CStr = c"GGML_DISABLE_VULKAN";
 
 /// The functions the exe imports from `vulkan-1.dll` (`dumpbin /imports`,
-/// delay load section). An old loader without one of them would make the
-/// delay-load helper end the process at the first call. Update this list
-/// when llama.cpp's Vulkan backend starts importing another function.
+/// delay load section), as of llama-cpp-sys-2 0.1.161. An old loader
+/// without one of them would make the delay-load helper end the process at
+/// the first call. tools/release_build.ps1 compares this list with the
+/// built exe's delay imports and fails when they differ; update it after a
+/// llama-cpp-sys-2 update.
 #[cfg(feature = "vulkan")]
 const VULKAN_IMPORTS: [&std::ffi::CStr; 4] = [
     c"vkGetInstanceProcAddr",
@@ -56,15 +64,20 @@ const VULKAN_IMPORTS: [&std::ffi::CStr; 4] = [
 ];
 
 /// Removed in release builds before anything reads them. The Vulkan ones
-/// make the loader load drivers or layers from any folder; the WebView2
-/// ones choose another browser folder, add command-line switches (such as
-/// a remote-debugging port), another release channel, or a script
-/// debugger pipe. WEBVIEW2_USER_DATA_FOLDER is kept: it only moves
-/// WebView2's data. VK_LOADER_LAYERS_DISABLE is never set: implicit layers
-/// include vendor ones, such as the one that picks the discrete GPU on
-/// laptops.
+/// make the loader load drivers or layers from any folder. The WebView2
+/// ones (Microsoft's list in the `CreateCoreWebView2EnvironmentWithOptions`
+/// reference, checked on 2026-12-10, plus the older
+/// `WEBVIEW2_RELEASE_CHANNEL_PREFERENCE`) choose another browser folder or
+/// release channel, add command-line switches (such as a remote-debugging
+/// port), or attach a script debugger. Kept: WEBVIEW2_USER_DATA_FOLDER (it
+/// only moves WebView2's data, though it does override the data folder
+/// Tauri gives; measured on 2026-12-10) and COREWEBVIEW2_MAX_INSTANCES (how many old
+/// runtime versions are kept). The same settings in HKCU's WebView2 policy
+/// key are not covered: only a program running as the same user can write
+/// them. VK_LOADER_LAYERS_DISABLE is never set: implicit layers include
+/// vendor ones, such as the one that picks the discrete GPU on laptops.
 #[cfg(not(debug_assertions))]
-const REMOVED_ENV: [&std::ffi::CStr; 13] = [
+const REMOVED_ENV: [&std::ffi::CStr; 16] = [
     c"VK_ICD_FILENAMES",
     c"VK_DRIVER_FILES",
     c"VK_ADD_DRIVER_FILES",
@@ -76,12 +89,16 @@ const REMOVED_ENV: [&std::ffi::CStr; 13] = [
     c"VK_LOADER_LAYERS_ENABLE",
     c"WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
     c"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+    c"WEBVIEW2_CHANNEL_SEARCH_KIND",
+    c"WEBVIEW2_RELEASE_CHANNELS",
     c"WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+    c"WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
     c"WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
 ];
 
 // Declared by hand: the `windows` crate's `Win32_System_LibraryLoader`
 // feature is not enabled, and adding it changes Cargo.toml.
+#[cfg(not(feature = "cuda"))]
 #[link(name = "kernel32")]
 extern "system" {
     fn SetDefaultDllDirectories(flags: u32) -> i32;
@@ -109,19 +126,28 @@ extern "C" {
     fn _putenv_s(name: *const std::ffi::c_char, value: *const std::ffi::c_char) -> i32;
 }
 
-/// Cleans the environment (release builds), limits the DLL search and,
-/// with the `vulkan` feature, turns Vulkan off when its loader cannot be
+#[cfg(feature = "vulkan")]
+extern "C" {
+    fn getenv(name: *const std::ffi::c_char) -> *const std::ffi::c_char;
+}
+
+/// Cleans the environment (release builds), limits the DLL search (not in
+/// `cuda` builds) and, with the `vulkan` feature, turns Vulkan off when its loader cannot be
 /// used. Logs one line for each step that does not go as planned; never
 /// fails the start.
 pub fn prepare_process() {
     #[cfg(not(debug_assertions))]
     remove_redirecting_env();
+    #[cfg(not(feature = "cuda"))]
     limit_dll_search();
+    #[cfg(feature = "cuda")]
+    log::line("dll search: not limited in cuda builds (development only)");
     #[cfg(feature = "vulkan")]
     keep_vulkan_optional();
 }
 
 /// The error code of the last failed Windows call on this thread.
+#[cfg(any(not(feature = "cuda"), feature = "vulkan"))]
 fn last_error() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
 }
@@ -151,6 +177,7 @@ fn remove_redirecting_env() {
     }
 }
 
+#[cfg(not(feature = "cuda"))]
 fn limit_dll_search() {
     // SAFETY: plain call with a constant flag.
     if unsafe { SetDefaultDllDirectories(SEARCH_SYSTEM32) } == 0 {
@@ -176,10 +203,8 @@ fn keep_vulkan_optional() {
     // SAFETY: `name` is NUL-terminated UTF-16 and outlives the call.
     let module = unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), SEARCH_SYSTEM32) };
     let reason = if module.is_null() {
-        format!(
-            "vulkan-1.dll not loadable from System32 (error {})",
-            last_error()
-        )
+        let code = last_error();
+        format!("vulkan-1.dll not loadable from System32 (error {code})")
     } else {
         match missing_import(module) {
             // The module is kept loaded (no FreeLibrary): the delay-load
@@ -202,6 +227,52 @@ fn keep_vulkan_optional() {
     };
     log::line(&format!("vulkan: {reason}; {disabled}"));
 }
+
+/// `gpu_enabled = false` in config.toml: turns ggml's Vulkan backend off
+/// too, so llama does not even list the Vulkan drivers (a broken driver can
+/// crash there). Call before the model thread starts. A value already set
+/// (by the user, or by [`prepare_process`] when the loader is unusable) is
+/// kept: ggml only checks that the variable exists. It is looked for in
+/// the C runtime's copy, the one ggml reads.
+///
+/// `main` has already loaded `vulkan-1.dll` itself (see [`prepare_process`]);
+/// that alone lists no drivers, which happens only when ggml creates a
+/// Vulkan instance.
+#[cfg(feature = "vulkan")]
+pub fn turn_vulkan_off_by_config() {
+    if crt_has(GGML_DISABLE_VULKAN) {
+        log::line("vulkan: gpu off by config; GGML_DISABLE_VULKAN already set, kept");
+        return;
+    }
+    // Threads: this runs in Tauri's setup, after Tauri's own threads have
+    // started but before llama or ggml run on any thread (ggml reads the
+    // variable once, at its first backend call). The UCRT serializes
+    // `_putenv_s` and `getenv` with its environment lock, and adding a name
+    // does not free the strings of other variables, so a `getenv` result
+    // held elsewhere stays valid; only code reading `environ` directly,
+    // without the lock, could race, and none is expected here. The Win32
+    // copy is updated under the process's own lock, and Rust's `std::env`
+    // reads that copy.
+    match put_crt_env(GGML_DISABLE_VULKAN, c"1") {
+        Ok(()) => log::line("vulkan: gpu off by config; Vulkan backend off"),
+        Err(rc) => log::line(&format!(
+            "vulkan: gpu off by config, but the Vulkan backend could not be turned off (_putenv_s {rc}); the drivers are still listed"
+        )),
+    }
+}
+
+/// Whether `name` is in the C runtime's environment (what `getenv`, and so
+/// ggml, sees).
+#[cfg(feature = "vulkan")]
+fn crt_has(name: &std::ffi::CStr) -> bool {
+    // SAFETY: `name` is NUL-terminated; only whether the result is null is
+    // used, the string it may point to is not read.
+    !unsafe { getenv(name.as_ptr()) }.is_null()
+}
+
+/// Without the `vulkan` feature there is no Vulkan backend to turn off.
+#[cfg(not(feature = "vulkan"))]
+pub fn turn_vulkan_off_by_config() {}
 
 /// The first of [`VULKAN_IMPORTS`] that `module` does not export.
 #[cfg(feature = "vulkan")]
