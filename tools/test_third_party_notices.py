@@ -5,14 +5,24 @@
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import io
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import notices_known as known
-from notices_llama import marked_files
-from notices_render import render
-from notices_rust import Rules, and_groups, license_terms, normal_graph, rust_entries, upstream_texts
+import notices_rust
+import notices_sdk
+import third_party_notices as tool
+from notices_llama import backend_folders, marked_files, vendored_entries
+from notices_render import check_no_local_paths, render, summary
+from notices_rust import Graph, Rules, and_groups, cargo_metadata, license_terms, metadata_command, normal_graph
+from notices_rust import rust_entries, upstream_texts
+from notices_sdk import check_parts_used, part_text, sdk_entries
 from notices_text import Entry, NoticeError, Section, Text, comment_block, is_license_name, license_files
 from notices_text import parse_json
 
@@ -222,6 +232,11 @@ class CrateTextsTest(unittest.TestCase):
         with self.assertRaisesRegex(NoticeError, "SHORT_TEXTS_OK lists crates no longer in the graph: gone"):
             rust_entries([crate], rules(short_ok={"gone": "left"}))
 
+    def test_an_allowlist_entry_for_a_crate_of_the_other_target_passes(self) -> None:
+        crate = self.crate("plain", "MIT", {"LICENSE": LONG})
+        [entry] = rust_entries([crate], rules(short_ok={"mac-only": "checked"}), graph_names={"plain", "mac-only"})
+        self.assertEqual(entry.title, "plain 1.0.0")
+
     def test_a_fallback_for_a_crate_that_now_ships_a_file_fails(self) -> None:
         crate = self.crate("plain", "MIT", {"LICENSE": LONG})
         fallback = known.Fallback(crates=("plain",), reason="none published", spdx="MPL-2.0")
@@ -278,6 +293,211 @@ class NoticeMarkTest(unittest.TestCase):
             for path, data in files.items():
                 (root / path).write_bytes(data)
             self.assertEqual(marked_files(root), ["src/latin1.c", "src/licensed.h", "src/year.c"])
+
+    def test_a_backend_folder_is_scanned_with_its_subfolders_only_when_given(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shaders = root / "ggml" / "src" / "ggml-vulkan" / "vulkan-shaders"
+            shaders.mkdir(parents=True)
+            (shaders / "rope.comp").write_bytes(b"// Copyright 2024 Someone\n")
+            self.assertEqual(marked_files(root), [])
+            self.assertEqual(
+                marked_files(root, ("ggml/src/ggml-vulkan",)), ["ggml/src/ggml-vulkan/vulkan-shaders/rope.comp"]
+            )
+
+    def test_every_checked_feature_is_scanned_or_says_why_not(self) -> None:
+        scanned, excused = set(known.LLAMA_SCAN_BY_FEATURE), set(known.LLAMA_FEATURES_WITHOUT_SCAN)
+        self.assertEqual(scanned & excused, set())
+        self.assertEqual(scanned | excused, set(known.LLAMA_CHECKED_FEATURES))
+
+    def test_only_the_vulkan_feature_adds_a_folder(self) -> None:
+        self.assertEqual(backend_folders({"vulkan", "metal", "common"}), ("ggml/src/ggml-vulkan",))
+        self.assertEqual(backend_folders({"metal"}), ())
+
+    def test_a_missing_backend_folder_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(NoticeError, "backend folders not found: ggml/src/ggml-vulkan"):
+                marked_files(Path(tmp), ("ggml/src/ggml-vulkan",))
+
+
+class LlamaFeatureScanTest(unittest.TestCase):
+    """The features of llama-cpp-sys-2 in the graph decide which backend folders are scanned."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        crate = Path(self.tmp.name) / "llama-cpp-sys-2"
+        llama = crate / known.LLAMA_DIR
+        (llama / "vendor").mkdir(parents=True)
+        (llama / "ggml" / "src" / "ggml-vulkan").mkdir(parents=True)
+        (llama / "ggml" / "src" / "ggml-vulkan" / "new.comp").write_bytes(b"// Copyright 2025 Someone\n")
+        self.package = {"id": "sys", "name": known.LLAMA_SYS_CRATE, "version": "1.0.0",
+                        "manifest_path": str(crate / "Cargo.toml")}
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def error(self, features: list[str]) -> str:
+        with self.assertRaises(NoticeError) as caught:
+            vendored_entries(Graph([self.package], {"sys": features}))
+        return str(caught.exception)
+
+    def test_with_vulkan_on_its_folder_is_scanned(self) -> None:
+        self.assertIn("ggml/src/ggml-vulkan/new.comp", self.error(["vulkan"]))
+
+    def test_without_vulkan_its_folder_is_not(self) -> None:
+        self.assertNotIn("ggml-vulkan", self.error([]))
+
+
+class TargetTest(unittest.TestCase):
+    """The two bundled files and the builds they describe."""
+
+    @staticmethod
+    def target(os_name: str) -> tool.Target:
+        [found] = [t for t in tool.TARGETS if t.os_name == os_name]
+        return found
+
+    def test_macos_keeps_its_file_and_its_cargo_command(self) -> None:
+        mac = self.target("macOS")
+        self.assertEqual((mac.output.name, mac.triple, mac.features), ("THIRD_PARTY_NOTICES.txt", "aarch64-apple-darwin", ()))
+        self.assertEqual(
+            metadata_command(mac.triple, mac.features),
+            ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "aarch64-apple-darwin"],
+        )
+
+    def test_windows_is_the_msvc_build_with_vulkan(self) -> None:
+        windows = self.target("Windows")
+        self.assertEqual(windows.output.name, "THIRD_PARTY_NOTICES.windows.txt")
+        self.assertEqual((windows.triple, windows.features), ("x86_64-pc-windows-msvc", ("vulkan",)))
+        self.assertEqual(metadata_command(windows.triple, windows.features)[-2:], ["--features", "vulkan"])
+
+    def test_cargo_output_is_decoded_as_utf8_whatever_the_locale(self) -> None:
+        done = subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr="")
+        with mock.patch.object(notices_rust.subprocess, "run", return_value=done) as run:
+            self.assertEqual(cargo_metadata(Path("."), "x86_64-pc-windows-msvc", ("vulkan",)), {})
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+
+
+class OutputFileTest(unittest.TestCase):
+    """Both files are written as UTF-8 with LF, and --check compares their bytes."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mac = Path(self.tmp.name) / "THIRD_PARTY_NOTICES.txt"
+        self.windows = Path(self.tmp.name) / "THIRD_PARTY_NOTICES.windows.txt"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_written_bytes_are_utf8_with_lf(self) -> None:
+        tool.write_output(self.mac, "notices\n\u00e9\u65e5\n")
+        self.assertEqual(self.mac.read_bytes(), "notices\n\u00e9\u65e5\n".encode("utf-8"))
+
+    def test_both_files_are_checked(self) -> None:
+        tool.write_output(self.mac, "mac\n")
+        tool.write_output(self.windows, "old\n")
+        self.assertEqual(tool.stale_outputs({self.mac: "mac\n", self.windows: "new\n"}), [self.windows])
+        self.assertEqual(tool.stale_outputs({self.mac: "mac\n", self.windows: "old\n"}), [])
+
+    def test_a_missing_file_or_crlf_line_ends_are_stale(self) -> None:
+        self.mac.write_bytes(b"a\r\nb\r\n")
+        self.assertEqual(tool.stale_outputs({self.mac: "a\nb\n", self.windows: "w\n"}), [self.mac, self.windows])
+
+
+class LocalPathTest(unittest.TestCase):
+    def test_personal_folders_of_either_os_are_rejected(self) -> None:
+        for text in ("at /Users/someone/x", "at C:\\Users\\someone\\x", "at c:/users/someone", "D:\\USERS\\a"):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(NoticeError, "local path"):
+                    check_no_local_paths(text, Path("/nowhere/repo"))
+
+    def test_the_repository_in_either_separator_form_is_rejected(self) -> None:
+        cases = ((Path("D:\\dev\\repo"), "see D:/dev/repo/tools"), (Path("/srv/repo"), "see \\srv\\repo\\tools"))
+        for repo, text in cases:
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(NoticeError, "local path"):
+                    check_no_local_paths(text, repo)
+
+    def test_the_word_users_alone_passes(self) -> None:
+        check_no_local_paths("Users of the software, and C: drives", Path("/nowhere/repo"))
+
+
+class SdkPartTest(unittest.TestCase):
+    """Code from an SDK that a crate or llama.cpp links in, listed when its crate (and feature) is in the graph."""
+
+    part = known.SdkPart(
+        name="Example SDK headers",
+        license="MIT",
+        url="https://example.org/sdk",
+        crate="sys-crate",
+        feature="gpu",
+        note="Compiled in from the SDK.",
+        files=(known.SdkFile(file=known.MIT_BODY, label="MIT body"),),
+        source="example.org, version 1",
+    )
+
+    def graph(self, features: list[str]) -> Graph:
+        return Graph([package("sys", "sys-crate", "1.0.0")], {"sys": features})
+
+    def test_listed_when_the_crate_has_the_feature(self) -> None:
+        [entry] = sdk_entries(self.graph(["gpu"]), (self.part,))
+        self.assertEqual(entry.title, "Example SDK headers")
+        self.assertIn(("License", "MIT"), entry.fields)
+        self.assertEqual([t.label for t in entry.texts], ["MIT body"])
+
+    def test_left_out_without_the_feature(self) -> None:
+        self.assertEqual(sdk_entries(self.graph([]), (self.part,)), [])
+
+    def test_a_part_without_a_feature_needs_only_its_crate(self) -> None:
+        part = dataclasses.replace(self.part, feature=None)
+        self.assertEqual(len(sdk_entries(self.graph([]), (part,))), 1)
+        self.assertEqual(sdk_entries(Graph([], {}), (part,)), [])
+
+    def test_start_and_end_print_only_that_block(self) -> None:
+        file = known.SdkFile(file="any", label="block", start="BEGIN", end="END")
+        with mock.patch.object(notices_sdk, "data_text", return_value="before\nBEGIN a\nmiddle\nEND b\nEND c\n"):
+            self.assertEqual(part_text(self.part, file), Text("block", "BEGIN a\nmiddle\nEND b"))
+
+    def test_the_macos_graph_gets_no_sdk_section(self) -> None:
+        llama = package("sys", known.LLAMA_SYS_CRATE, "0.1.0")
+        mac_like = Graph([llama, package("objc", "objc2", "0.6.0")], {"sys": ["common", "default", "metal"]})
+        self.assertEqual(tool.sdk_section(mac_like), [])
+
+    def test_the_summary_names_sdk_parts_only_when_listed(self) -> None:
+        first = "Licenses (Rust crates, llama.cpp parts{}, JS packages):"
+        plain = summary([Section("Rust crates", "intro", ())], [])
+        with_sdk = summary([Section(notices_sdk.SDK_HEADING, "intro", ())], [])
+        self.assertEqual(plain.split("\n")[0], first.format(""))
+        self.assertEqual(with_sdk.split("\n")[0], first.format(", SDK parts"))
+
+    def test_a_part_in_no_target_fails(self) -> None:
+        check_parts_used([self.graph([]), self.graph(["gpu"])], (self.part,))
+        with self.assertRaisesRegex(NoticeError, "Example SDK headers: sys-crate .gpu. is in no target's graph"):
+            check_parts_used([self.graph([])], (self.part,))
+
+
+class RenderAllTest(unittest.TestCase):
+    """render_all checks the rules against every target's crates together."""
+
+    def graphs(self) -> list[Graph]:
+        sdk_crates = [package("sys", known.LLAMA_SYS_CRATE, "0.1.0"), package("wv", "webview2-com-sys", "0.1.0")]
+        mac = Graph([package("m", "mac-only", "1.0.0")], {})
+        windows = Graph([*sdk_crates, package("w", "windows-only", "1.0.0")], {"sys": ["vulkan"]})
+        return [mac, windows]
+
+    def render(self, given: Rules) -> dict[Path, str]:
+        sections = [Section("one", "intro", ()), Section("two", "intro", ())]
+        with mock.patch.object(tool, "target_graph", side_effect=self.graphs()), \
+                mock.patch.object(tool, "build_sections", return_value=sections), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return tool.render_all(given)
+
+    def test_a_rule_for_a_crate_of_one_target_passes(self) -> None:
+        outputs = self.render(rules(short_ok={"mac-only": "checked", "windows-only": "checked"}))
+        self.assertEqual(set(outputs), {t.output for t in tool.TARGETS})
+
+    def test_a_rule_for_a_crate_of_no_target_fails(self) -> None:
+        with self.assertRaisesRegex(NoticeError, "SHORT_TEXTS_OK lists crates no longer in the graph: gone"):
+            self.render(rules(short_ok={"gone": "left"}))
 
 
 if __name__ == "__main__":

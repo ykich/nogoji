@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import re
 import textwrap
 from collections import Counter
 from pathlib import Path
 
 import notices_known as known
+from notices_sdk import SDK_HEADING
 from notices_text import Entry, NoticeError, Section, same_words
 
 RULE = "=" * 72
 THIN_RULE = "-" * 72
+# A personal folder on Windows: C:\Users\<name> or C:/Users/<name>, any drive and case.
+WINDOWS_USER_DIR = re.compile(r"\b[a-z]:[\\/]+users[\\/]", re.I)
 
 
 def shared_texts(sections: list[Section]) -> dict[str, tuple[str, str]]:
@@ -61,9 +65,15 @@ def render(sections: list[Section]) -> str:
 
 
 def check_no_local_paths(output: str, repo: Path) -> None:
-    for needle in (str(Path.home()), "/Users/", str(repo)):
+    """Fails on the home folder, a personal folder of either OS, or the repository in either separator form."""
+    repo_text = str(repo)
+    needles = (str(Path.home()), "/Users/", repo_text, repo_text.replace("\\", "/"), repo_text.replace("/", "\\"))
+    for needle in needles:
         if needle in output:
             raise NoticeError(f"the output contains a local path ({needle!r})")
+    found = WINDOWS_USER_DIR.search(output)
+    if found:
+        raise NoticeError(f"the output contains a local path ({found.group(0)!r})")
 
 
 def summary(code_sections: list[Section], allowlisted: list[str]) -> str:
@@ -71,7 +81,8 @@ def summary(code_sections: list[Section], allowlisted: list[str]) -> str:
     licenses = Counter(
         value for s in code_sections for e in s.entries for key, value in e.fields if key == "License"
     )
-    lines = ["Licenses (Rust crates, llama.cpp parts, JS packages):"]
+    sdk = ", SDK parts" if any(s.heading == SDK_HEADING for s in code_sections) else ""
+    lines = [f"Licenses (Rust crates, llama.cpp parts{sdk}, JS packages):"]
     lines += [f"  {count:4d}  {name}" for name, count in sorted(licenses.items(), key=lambda kv: (-kv[1], kv[0]))]
     flagged = [
         f"  {e.title}: {value}"

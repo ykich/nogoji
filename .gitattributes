@@ -1,0 +1,3 @@
+# tools/third_party_notices.py --check compares these byte for byte, so keep
+# LF on every checkout (a Windows checkout with core.autocrlf would add CR).
+app/src-tauri/THIRD_PARTY_NOTICES*.txt text eol=lf

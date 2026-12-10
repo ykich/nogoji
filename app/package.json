@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "vite",
     "build": "pnpm notices:check && pnpm typecheck && vite build",
-    "notices:check": "python3 ../tools/third_party_notices.py --check",
+    "notices:check": "node ../tools/run_python.mjs ../tools/third_party_notices.py --check",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.e2e.json",
     "tauri": "tauri",
     "test": "node --test src/*.test.ts",

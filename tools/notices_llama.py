@@ -22,7 +22,8 @@ NOTICE_MARK = re.compile(
 )
 
 
-def llama_dir(graph: Graph) -> Path:
+def llama_dir(graph: Graph) -> tuple[Path, set[str]]:
+    """The llama.cpp folder and the features of llama-cpp-sys-2 that are on."""
     found = [p for p in graph.packages if p["name"] == known.LLAMA_SYS_CRATE]
     if len(found) != 1:
         raise NoticeError(f"expected one {known.LLAMA_SYS_CRATE}, found {len(found)}")
@@ -30,7 +31,11 @@ def llama_dir(graph: Graph) -> Path:
     unchecked = sorted(enabled - known.LLAMA_CHECKED_FEATURES)
     if unchecked:
         raise NoticeError(f"{known.LLAMA_SYS_CRATE}: features {unchecked} were never checked for vendored code")
-    return Path(found[0]["manifest_path"]).parent / known.LLAMA_DIR
+    return Path(found[0]["manifest_path"]).parent / known.LLAMA_DIR, enabled
+
+
+def backend_folders(enabled: set[str]) -> tuple[str, ...]:
+    return tuple(d for feature in sorted(enabled) for d in known.LLAMA_SCAN_BY_FEATURE.get(feature, ()))
 
 
 def check_vendor_folders(root: Path) -> None:
@@ -41,18 +46,25 @@ def check_vendor_folders(root: Path) -> None:
         raise NoticeError(f"llama.cpp/vendor has folders nobody checked: {', '.join(unknown)}")
 
 
-def scanned_files(root: Path) -> list[Path]:
+def scanned_files(root: Path, backends: tuple[str, ...] = ()) -> list[Path]:
+    missing = [d for d in backends if not (root / d).is_dir()]
+    if missing:
+        raise NoticeError(f"llama.cpp: backend folders not found: {', '.join(missing)}")
     try:
-        files = [p for d in known.LLAMA_SCAN_RECURSIVE for p in (root / d).rglob("*") if p.is_file()]
+        recursive = (*known.LLAMA_SCAN_RECURSIVE, *backends)
+        files = [p for d in recursive for p in (root / d).rglob("*") if p.is_file()]
     except OSError as error:
         raise NoticeError(f"llama.cpp: cannot walk the sources: {error}") from error
     return files + [p for d in known.LLAMA_SCAN_FLAT for p in children(root / d, "llama.cpp") if p.is_file()]
 
 
-def marked_files(root: Path, mark: re.Pattern[str] = NOTICE_MARK) -> list[str]:
-    """Files under `root` with a notice mark. Undecodable bytes are replaced, so no file is skipped."""
+def marked_files(root: Path, backends: tuple[str, ...] = (), mark: re.Pattern[str] = NOTICE_MARK) -> list[str]:
+    """Files under `root` (and the `backends` folders) with a notice mark.
+
+    Undecodable bytes are replaced, so no file is skipped.
+    """
     marked = []
-    for path in scanned_files(root):
+    for path in scanned_files(root, backends):
         try:
             content = path.read_bytes().decode("utf-8", errors="replace")
         except OSError as error:
@@ -62,12 +74,12 @@ def marked_files(root: Path, mark: re.Pattern[str] = NOTICE_MARK) -> list[str]:
     return sorted(set(marked))
 
 
-def check_notice_marks(root: Path) -> None:
+def check_notice_marks(root: Path, backends: tuple[str, ...]) -> None:
     covered = {path for v in known.VENDORED for path in (v.path, *v.covers)}
     ignored = known.LLAMA_NOTICE_IGNORED
     unmapped = [
         path
-        for path in marked_files(root)
+        for path in marked_files(root, backends)
         if path not in covered and not any(path == k or (k.endswith("/") and path.startswith(k)) for k in ignored)
     ]
     if unmapped:
@@ -89,9 +101,9 @@ def vendored_text(root: Path, part: known.Vendored) -> Text:
 
 
 def vendored_entries(graph: Graph) -> list[Entry]:
-    root = llama_dir(graph)
+    root, enabled = llama_dir(graph)
     check_vendor_folders(root)
-    check_notice_marks(root)
+    check_notice_marks(root, backend_folders(enabled))
     entries = []
     for part in known.VENDORED:
         entry = Entry(title=part.name, fields=[("License", part.license), ("Project", part.url)])

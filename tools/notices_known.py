@@ -1,6 +1,7 @@
 """Handwritten facts for third_party_notices.py.
 
-Everything here was checked by hand (2026-11-26). The generator fails when a
+Everything here was checked by hand (2026-11-26; the Windows parts on
+2026-12-10). The generator fails when a
 fact goes stale (a listed crate leaves the graph, starts shipping its own
 license file, or llama.cpp gains a notice nobody looked at), so this file is
 updated together with the dependencies.
@@ -90,6 +91,7 @@ OBJC2_FILES = (
     Upstream("objc2-LICENSE-APACHE.txt", "LICENSE-APACHE.txt", "Apache-2.0"),
     Upstream("objc2-LICENSE-ZLIB.txt", "LICENSE-ZLIB.txt", "Zlib"),
 )
+WEBVIEW2_RS_FILES = (Upstream("webview2-rs-LICENSE", "LICENSE", "MIT"),)
 LLAMA_CPP_RS_FILES = (
     Upstream("llama-cpp-rs-LICENSE-MIT", "LICENSE-MIT", "MIT"),
     Upstream("llama-cpp-rs-LICENSE-APACHE", "LICENSE-APACHE", "Apache-2.0"),
@@ -138,6 +140,18 @@ FALLBACKS: tuple[Fallback, ...] = (
         source="https://github.com/utilityai/llama-cpp-rs, tag 0.1.161 (LICENSE-MIT, LICENSE-APACHE)",
     ),
     Fallback(
+        crates=("webview2-com", "webview2-com-macros", "webview2-com-sys"),
+        reason="webview2-rs (https://github.com/wravery/webview2-rs) publishes "
+        "these crates (Windows only) without a license file. The text below "
+        "is the repository's own. The WebView2 loader that webview2-com-sys "
+        "links is listed with the SDK code.",
+        upstream=WEBVIEW2_RS_FILES,
+        source="https://github.com/wravery/webview2-rs, LICENSE at commit "
+        "edc2caf886175ccaebe86078c9cfe1ae2a187328 (webview2-com 0.39.1, "
+        "webview2-com-sys 0.39.1) and dffa41a8a46d3f5565eefbff2de57d38d399f158 "
+        "(webview2-com-macros 0.8.1); the same file at both",
+    ),
+    Fallback(
         crates=("selectors",),
         reason="selectors (https://github.com/servo/stylo) is published without "
         "a license file.",
@@ -180,8 +194,9 @@ toolchain (share/doc/rust), and in the rust-lang/rust repository."""
 LLAMA_SYS_CRATE = "llama-cpp-sys-2"
 LLAMA_DIR = "llama.cpp"
 # Features of llama-cpp-sys-2 this file was checked for. `mtmd` would also
-# build vendor/hash, vendor/miniaudio and vendor/stb.
-LLAMA_CHECKED_FEATURES = frozenset({"common", "default", "metal"})
+# build vendor/hash, vendor/miniaudio and vendor/stb. `vulkan` is the
+# Windows build; its headers come from the Vulkan SDK (SDK_PARTS).
+LLAMA_CHECKED_FEATURES = frozenset({"common", "default", "metal", "vulkan"})
 
 
 @dataclass(frozen=True)
@@ -300,8 +315,9 @@ LLAMA_UNUSED_VENDOR = {
     "stb": "used only by mtmd, which nogoji does not enable",
 }
 
-# Folders whose files are compiled into nogoji (Metal build, `common` on).
-# Every notice mark found there (notices_llama.NOTICE_MARK) must be mapped.
+# Folders whose files are compiled into nogoji (`common` on; Metal is built
+# by llama.cpp's CMake on Apple, whatever the features). Every notice mark
+# found there (notices_llama.NOTICE_MARK) must be mapped.
 LLAMA_SCAN_RECURSIVE = (
     "src",
     "common",
@@ -311,6 +327,20 @@ LLAMA_SCAN_RECURSIVE = (
     "ggml/src/ggml-metal",
 )
 LLAMA_SCAN_FLAT = ("ggml/src",)
+# A GPU backend's folder (with its subfolders, such as vulkan-shaders/) is
+# scanned when the feature that builds it (build.rs sets GGML_VULKAN) is on
+# in a target's graph.
+LLAMA_SCAN_BY_FEATURE = {
+    "vulkan": ("ggml/src/ggml-vulkan",),
+}
+# Checked features that need no backend folder of their own, with the reason.
+# Every feature in LLAMA_CHECKED_FEATURES is here or in LLAMA_SCAN_BY_FEATURE.
+LLAMA_FEATURES_WITHOUT_SCAN = {
+    "common": "builds common/, which LLAMA_SCAN_RECURSIVE always covers",
+    "default": "only turns on `common`",
+    "metal": "llama.cpp's CMake builds Metal on Apple whatever the feature; "
+    "ggml/src/ggml-metal is in LLAMA_SCAN_RECURSIVE",
+}
 
 # Marks that need no text of their own, with the reason.
 LLAMA_NOTICE_IGNORED = {
@@ -318,6 +348,92 @@ LLAMA_NOTICE_IGNORED = {
     "ggml/include/ggml-sycl.h": "SYCL backend header; that backend is not built",
     "ggml/src/ggml-cpu/kleidiai/": "KleidiAI kernels; GGML_CPU_KLEIDIAI is off, not built",
 }
+
+# ---- C/C++ from SDKs, compiled or linked into a build ----
+
+
+@dataclass(frozen=True)
+class SdkFile:
+    """A license file copied verbatim into tools/third_party/ (`file`), printed under `label`.
+
+    With `start` and `end`, only the lines from the one containing `start`
+    to the first one after it containing `end` are printed.
+    """
+
+    file: str
+    label: str
+    start: str = ""
+    end: str = ""
+
+
+@dataclass(frozen=True)
+class SdkPart:
+    """Code from an SDK that is not in a crate's sources but ends up in the binary.
+
+    Listed in a target's notices when `crate` is in its graph (with
+    `feature` on, if given). The generator fails when no target has it.
+    """
+
+    name: str
+    license: str
+    url: str
+    crate: str
+    feature: str | None
+    note: str
+    files: tuple[SdkFile, ...]
+    source: str
+
+
+SDK_PARTS: tuple[SdkPart, ...] = (
+    SdkPart(
+        name="WebView2 loader (WebView2LoaderStatic.lib, Microsoft WebView2 SDK)",
+        license="BSD-3-Clause-style (LICENSE.txt of the WebView2 SDK)",
+        url="https://aka.ms/webview",
+        crate="webview2-com-sys",
+        feature=None,
+        note="webview2-com-sys ships WebView2LoaderStatic.lib from Microsoft's "
+        "WebView2 SDK and links it statically into nogoji.exe.",
+        files=(SdkFile(file="WebView2-SDK-LICENSE.txt", label="LICENSE.txt of the WebView2 SDK"),),
+        source="the NuGet package Microsoft.Web.WebView2 1.0.3800.47 (LICENSE.txt), "
+        "the SDK version webview2-rs pins at the commit of webview2-com-sys 0.39.1; "
+        "its x64 WebView2LoaderStatic.lib is byte-identical to the crate's (SHA-256 89c6b872...)",
+    ),
+    SdkPart(
+        name="Vulkan-Headers (vulkan.hpp and the C headers, Vulkan SDK)",
+        license="Apache-2.0 OR MIT",
+        url="https://github.com/KhronosGroup/Vulkan-Headers",
+        crate=LLAMA_SYS_CRATE,
+        feature="vulkan",
+        note="llama.cpp's Vulkan backend (ggml/src/ggml-vulkan) is compiled "
+        "against the Vulkan SDK's headers; code from vulkan.hpp is compiled "
+        "into nogoji.exe. Licensed under Apache-2.0 OR MIT; its MIT text follows.",
+        files=(
+            SdkFile(file="Vulkan-Headers-LICENSE.md", label="LICENSE.md (repository)"),
+            SdkFile(file="Vulkan-Headers-LICENSES-MIT.txt", label="LICENSES/MIT.txt (repository)"),
+        ),
+        source="https://github.com/KhronosGroup/Vulkan-Headers, tag vulkan-sdk-1.4.363.0 "
+        "(LICENSE.md, LICENSES/MIT.txt)",
+    ),
+    SdkPart(
+        name="SPIRV-Headers (spirv.hpp, Vulkan SDK)",
+        license="MIT (Khronos wording)",
+        url="https://github.com/KhronosGroup/SPIRV-Headers",
+        crate=LLAMA_SYS_CRATE,
+        feature="vulkan",
+        note="ggml/src/ggml-vulkan includes spirv.hpp from the Vulkan SDK. The "
+        "repository's LICENSE covers several file groups; the block for the "
+        "headers follows.",
+        files=(
+            SdkFile(
+                file="SPIRV-Headers-LICENSE",
+                label="LICENSE (repository), the block for all files but those called out",
+                start="Files: All files except",
+                end="DEALINGS IN THE MATERIALS.",
+            ),
+        ),
+        source="https://github.com/KhronosGroup/SPIRV-Headers, tag vulkan-sdk-1.4.363.0 (LICENSE)",
+    ),
+)
 
 # ---- JavaScript bundled into the frontend ----
 

@@ -48,10 +48,17 @@ class Rules:
         return sorted(rows + [f"{name} (AND texts): {why}" for name, why in self.and_ok.items()])
 
 
-def cargo_metadata(folder: Path, target: str) -> dict:
+def metadata_command(target: str, features: tuple[str, ...] = ()) -> list[str]:
     command = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
+    return command + (["--features", ",".join(features)] if features else [])
+
+
+def cargo_metadata(folder: Path, target: str, features: tuple[str, ...] = ()) -> dict:
+    """The graph for `target` with `features` of the root on. Works for any target on any host."""
+    command = metadata_command(target, features)
     try:
-        done = subprocess.run(command, cwd=folder, capture_output=True, text=True, check=False)
+        # UTF-8 whatever the locale (cp932 on a Japanese Windows cannot decode cargo's output).
+        done = subprocess.run(command, cwd=folder, capture_output=True, text=True, encoding="utf-8", check=False)
     except OSError as error:
         raise NoticeError(f"cannot run cargo: {error}") from error
     if done.returncode != 0:
@@ -243,8 +250,8 @@ def crate_entry(package: dict, rules: Rules, packages: list[dict]) -> Entry | No
     return entry
 
 
-def check_rules_in_graph(packages: list[dict], rules: Rules) -> None:
-    names = {p["name"] for p in packages}
+def check_rules_in_graph(names: set[str], rules: Rules) -> None:
+    """`names` are the crates of every target's graph: a rule for one target only is not stale."""
     listed = {"FALLBACKS": set(rules.by_crate()), "SHORT_TEXTS_OK": set(rules.short_ok), "AND_TEXTS_OK": set(rules.and_ok)}
     for where, crates in listed.items():
         stale = sorted(crates - names)
@@ -260,9 +267,12 @@ def std_entry() -> Entry:
     return entry
 
 
-def rust_entries(packages: list[dict], rules: Rules | None = None) -> list[Entry]:
+def rust_entries(
+    packages: list[dict], rules: Rules | None = None, graph_names: set[str] | None = None
+) -> list[Entry]:
+    """`graph_names` (default: these packages) are the crates the rules are checked against for staleness."""
     rules = rules or Rules()
-    check_rules_in_graph(packages, rules)
+    check_rules_in_graph(graph_names if graph_names is not None else {p["name"] for p in packages}, rules)
     entries, missing = [], []
     for package in packages:
         entry = crate_entry(package, rules, packages)

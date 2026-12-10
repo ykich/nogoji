@@ -616,7 +616,7 @@ open /Applications/nogoji.app
 
 ### 4.15 このアプリについて（ライセンスの表示）
 
-設定のウィンドウのいちばん下の節です（スクロールして出す）。ライセンスの全文は `app/src-tauri/THIRD_PARTY_NOTICES.txt` で、`python3 tools/third_party_notices.py` で作り直します。`pnpm build`（`pnpm tauri build` も）は、全文が古いと止まります。
+設定のウィンドウのいちばん下の節です（スクロールして出す）。ライセンスの全文は 2 つあります。macOS 版は `app/src-tauri/THIRD_PARTY_NOTICES.txt`、Windows 版（`--features vulkan` のビルド）は `app/src-tauri/THIRD_PARTY_NOTICES.windows.txt` です。Windows のインストーラーには `THIRD_PARTY_NOTICES.txt` の名前で入ります。どちらの OS でも `python3 tools/third_party_notices.py`（Windows では `py -3 tools/third_party_notices.py` でもよい）で 2 つとも作り直します。`pnpm build`（`pnpm tauri build` も）は、どちらかが古いと止まります。この確認（`pnpm notices:check`）は `tools/run_python.mjs` を通して起動します。これは、実際に動く Python を `python3`・`py -3`・`python` の順に探して使います。
 
 | # | 手順 | 期待結果 | 結果 |
 |---|---|---|---|
