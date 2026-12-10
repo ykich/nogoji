@@ -3,6 +3,21 @@
 ; Tauri includes this file near the top of installer.nsi, before every Section
 ; of the template. So a Section declared here runs before the template's
 ; "WebView2" and "Install" sections, and before $INSTDIR is created.
+;
+; Re-check against the rendered installer.nsi whenever tauri-cli changes
+; (checked with 2.12.6). This file relies on these template lines:
+; - this file is !included before every Section and before the first
+;   MUI page, after utils.nsh (CheckIfAppIsRunning) and FileFunc.nsh;
+; - `Var UpdateMode` and `Var DeleteAppDataCheckboxState`, set in .onInit /
+;   un.onInit and on the uninstaller's confirm page (un.ConfirmLeave);
+; - the template does not define MUI_CUSTOMFUNCTION_GUIINIT;
+; - the "delete app data" block of Section Uninstall:
+;   `${If} $DeleteAppDataCheckboxState = 1` / `${AndIf} $UpdateMode <> 1`
+;   with its 5 registry lines (copied in NSIS_HOOK_POSTUNINSTALL) and its
+;   2 `RmDir /r` lines on $APPDATA\${BUNDLEID} and $LOCALAPPDATA\${BUNDLEID};
+; - no other `RmDir /r` on nogoji's folders;
+; - Section WebView2: the registry check repeated in nogoji.WebView2Missing
+;   and the unquoted `ExecWait "$6 ${WEBVIEW2INSTALLERARGS} /install" $1`.
 
 !include WinVer.nsh
 
@@ -363,7 +378,9 @@ FunctionEnd
 ; An elevated uninstaller deletes no app data and keeps the registry entries:
 ; with admin rights, a link planted by a normal-rights program during the
 ; walk would reach files the user cannot delete, and $APPDATA and HKCU may
-; belong to another account.
+; belong to another account. The kept install location
+; (Software\nogoji\nogoji) may make the next install default to the old
+; folder; that is accepted.
 ;
 ; Otherwise the template's app-running check runs first, as it would before
 ; its own deletion: when nogoji is running and is not closed, the uninstall
