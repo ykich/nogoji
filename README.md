@@ -6,7 +6,6 @@ On macOS, it runs in the menu bar and needs an Apple Silicon Mac with macOS 14 o
 On Windows, it runs in the notification area and needs 64-bit (x64) Windows 10 version 1709 or later. The Windows version has been tested on one Windows 11 PC only.
 Proofreading runs entirely on your computer with local models.
 nogoji itself uses the network only to download the models and the dictionary (about 1.6 GB) on first run.
-On Windows, WebView2's own background traffic is turned off; this was measured on one PC only (see 通信とプライバシー).
 On Windows, if the WebView2 runtime is missing, the installer runs Microsoft's WebView2 setup, which downloads it from Microsoft.
 The rest of this README is in Japanese.
 
@@ -467,10 +466,9 @@ Mac と Windows で同じです。
 
 ## 通信とプライバシー
 
-nogoji のアプリがネットワークを使うのは、最初にモデルと辞書をダウンロードするときだけです。
-Mac と Windows で同じです。
+nogoji がネットワークを使うのは、最初にモデルと辞書をダウンロードするときだけです。
 「ダウンロードする」を押すまで、通信しません。
-Windows の WebView2 の通信については、下の測った結果を見てください。
+Mac と Windows で同じです。
 
 | ファイル | ダウンロード元 | 大きさ |
 | --- | --- | --- |
@@ -481,53 +479,20 @@ Windows の WebView2 の通信については、下の測った結果を見て�
 - ダウンロード元は Hugging Face と GitHub です（そこからの転送先を含みます）。
 - nogoji は、届いたファイルの SHA-256 と大きさを、アプリに書かれた値と比べます。
   合わないファイルは使いません。
-- nogoji は、修正する文章をパソコンの外へ送りません。
-  ただし、選んだ文章のコピー（⌘C・Ctrl+C）は OS のクリップボードを通ります。
-  OS のクリップボードの同期（Mac のユニバーサルクリップボード、Windows のクラウドのクリップボード）がオンなら、ほかのデバイスにも届きます。
-- Windows では、次のことに注意してください。
-  nogoji は選んだ文章を Ctrl+C でコピーします。
-  そのため文章は、クリップボードの履歴（Win+V）がオンなら、そこに残ります。
-  クラウドのクリップボードがオンなら、ほかのデバイスにも送られます。
-  nogoji が自分でクリップボードに書くもの（修正後の文章と、元に戻すクリップボードの中身）には、履歴とクラウドのクリップボードに入れないための印を付けています。
-  選んだ文章のコピーは元のアプリが書くので、この印は付きません。
-- Windows の nogoji のインストーラーは、自分では通信しません。
-  WebView2 が入っていないときだけ、インストーラーは、中に含む Microsoft の WebView2 のセットアップを実行します。
-  このセットアップが、Microsoft から WebView2 をダウンロードします。
-  このとき通信するのは Microsoft のプログラムで、通信の相手も Microsoft です。
-- Windows の nogoji は、画面を Microsoft の WebView2 で表示します。
-  WebView2 は、何も指定しないと、nogoji とは関係なく Microsoft と通信します（部品の更新の確認など）。
-  nogoji は、WebView2 を起動するときに、この通信を止める指定を付けています。
-  WebView2 の SmartScreen（開くページが安全かを Microsoft に問い合わせる機能）も、オフにしています。
-  1 台のパソコン（WebView2 ランタイム 158.0.4370.61）で 15 分間測り、nogoji の WebView2 からの通信が 0 件であることを確かめました。
-  ほかのバージョンの WebView2 で同じになるかは、確かめていません。
-- Mac の nogoji は、画面を macOS の WKWebView で表示します。
-  1 台の Mac（macOS 26.7.3）で、起動してから 15 分間、nogoji と WKWebView のプロセスの通信を測りました。
-  通信は 0 件でした。
-  測ったのは、起動して待ち受けている状態だけです。
-  ウィンドウを開いて使っている間は、測っていません。
-  1 秒より短い通信と、名前の問い合わせ（DNS）は、この測り方では見えません。
-- Windows では、次の 4 つを nogoji から止められません。
-  通信するのは Windows と Microsoft のプログラムで、nogoji ではありません。
-  - WebView2 ランタイムの自動更新。
-    Microsoft が、nogoji とは関係なく更新します。
-  - Windows の診断データ。
-    Windows の「設定」>「プライバシーとセキュリティ」>「診断とフィードバック」の「診断データ」の設定に従います。
-  - クラッシュの報告。
-    Microsoft の文書では、nogoji や WebView2 が異常終了すると、Windows がその記録を Microsoft に送ることがあります。
-    送るかどうかと、送る中身は、上の「診断データ」の設定に従います。
-    nogoji は、異常終了したときの通信を測っていません。
-    「オプションの診断データ」を送る設定のときは、異常終了したときのメモリの中身が記録に入ることがあります。
-    そのとき、nogoji が扱っていた文章が含まれる可能性があります。
-    nogoji 自身は、クラッシュの報告を送りません。開発者にも届きません。
-  - インストーラーを実行するときの SmartScreen。
-    これは Windows の機能です。
-    Microsoft の説明では、Windows は、確かめるためにファイルの情報（ファイル名や、中身のハッシュなど）を Microsoft に送ります。
-- Mac でも、クラッシュの報告は macOS の設定に従います。
-  「システム設定」>「プライバシーとセキュリティ」>「解析と改善」の「Mac解析を共有」がオンのとき、macOS は、アプリが異常終了した記録を Apple に送ります。
-  nogoji 自身は、クラッシュの報告を送りません。
+- 修正する文章を、パソコンの外へ送ることはありません。
 - 利用状況の送信（テレメトリー）はしません。
-- 更新の自動確認もしません。Mac と Windows で同じです。
-  新しいバージョンは、[Releases](https://github.com/ykich/nogoji/releases) のページでだけお知らせします。
+- 更新の自動確認もしません。
+  新しいバージョンは、[Releases](https://github.com/ykich/nogoji/releases) のページでお知らせします。
+
+次の 3 つは、OS や Microsoft の部品の動きです。
+
+- nogoji は、選んだ文章を ⌘C・Ctrl+C でコピーします。
+  そのため文章は、OS のクリップボードを通ります。
+  クリップボードの履歴（Windows の Win+V）や、デバイスの間の同期をオンにしていると、文章が履歴に残ったり、ほかのデバイスに届いたりします。
+  nogoji が自分でクリップボードに書くもの（修正後の文章など）は、Windows の履歴と同期に入らないようにしています。
+- Windows に WebView2 が入っていないときは、インストーラーが Microsoft から WebView2 をダウンロードします。
+  WebView2 は、nogoji が画面の表示に使う Microsoft の部品です。
+- WebView2 の診断データは、Windows の「設定」>「プライバシーとセキュリティ」>「診断とフィードバック」の「診断データ」の設定に従います。
 
 ## 公証と署名
 
