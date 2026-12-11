@@ -740,3 +740,58 @@ git config core.hooksPath tools/hooks
 gitleaks が見つからないときも止まります。PATH になくても、Homebrew の置き場（`/opt/homebrew/bin` と `/usr/local/bin`）は探します。
 この設定をすると、`.git/hooks` に置いた自分のフックは動かなくなります。動くのは `tools/hooks` のフックだけです。
 検査を飛ばしたいときだけ、`git commit --no-verify` を使います。
+
+## 8. Windows でのビルド（開発のとき）
+
+Windows 版は、Windows 11（x64）の上でビルドします。Mac からのクロスビルドはしません。
+
+### 8.1 必要なもの
+
+| もの | 使うところ |
+|---|---|
+| Visual Studio Build Tools（「C++ によるデスクトップ開発」、x64） | C/C++ のコンパイラとリンカー（`cl.exe`・`link.exe`・`dumpbin`） |
+| Vulkan SDK | GPU で動かすための部品。インストーラーが環境変数 `VULKAN_SDK` を作る。`Bin\glslc.exe` が要る |
+| CMake と Ninja | llama.cpp のビルド。Ninja が PATH にないと止まる |
+| LLVM | bindgen が使う `libclang.dll`。`C:\Program Files\LLVM\bin` にあれば自動で見つける。ほかの場所なら `LIBCLANG_PATH` を指す |
+| rustup | Rust 本体の版は `rust-toolchain.toml` が決める（今は 1.100.1） |
+| Node と pnpm | 画面のビルドとテスト |
+| Python 3.9 以上 | `py -3`（Python ランチャー）か `python`。`tools\run_python.mjs` が `python3`・`py -3`・`python` の順に探す。Windows の `python3` は動かない代わりの入り口のことがあり、`python` は Microsoft Store へ誘うだけのことがある。手で動かすときは `py -3` を使う |
+| Git | |
+
+Windows では試していないもの: `pnpm tauri dev`、コミット前のシークレット検査の hook（7 節）。
+
+注意: リポジトリの中で `cargo` か `rustup` を初めて動かすと、rustup は `rust-toolchain.toml` の版を黙ってダウンロードして入れます（rustup 1.29）。勝手に入れたくないときは、先に `$env:RUSTUP_AUTO_INSTALL = '0'` を設定し、`rustup show active-toolchain` で確かめてから入れます。
+
+### 8.2 確認のコマンド
+
+`app\src-tauri` で実行します。先に、Vulkan SDK の `Bin` を PATH に入れ、Visual Studio の環境（`vcvars64.bat`、または「x64 Native Tools Command Prompt」）を読み込みます。`LIBCLANG_PATH` も自分で設定します（例: `C:\Program Files\LLVM\bin`）。8.3 のスクリプトと違い、ここでは自動では見つけません。
+ビルドの出力先（`CARGO_TARGET_DIR`）は短いパスにします（例: `$env:CARGO_TARGET_DIR = 'C:\t\nogoji'`）。長さの上限とその理由は 8.3 にあります。リポジトリを深いフォルダに置いたときの `target` も同じです。
+
+```powershell
+cargo test --locked --features vulkan
+cargo clippy --locked --all-targets --features vulkan -- -D warnings
+cargo clippy --locked --features vulkan -- -D warnings
+cargo fmt --check
+```
+
+画面を変えたときは、`app` で `pnpm typecheck`・`pnpm test`・`pnpm e2e` も実行します。
+`--features vulkan` を付けないと GPU なしの版になり、配る版と違うものを確かめることになります。
+
+### 8.3 インストーラーを作る
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\release_build.ps1 -ModelsDir <起動の確認に使うファイルのフォルダ>
+```
+
+- ふつうの PowerShell から起動してよい。`cl.exe` が PATH になければ、Visual Studio の環境を自分で読み込みます。環境の変更は子のプロセスの中だけで、呼んだ側には残りません。
+- コミットしていない変更があると止まります。試しのビルドだけ `-AllowDirty` を付けます。
+- nogoji が動いていると止まります（「quit nogoji first」）。先に終了します。
+- ビルドの出力先は `C:\nogoji-build`（システムドライブ）です。`-TargetDir` で変えられますが、40 文字までです。これより長いと、スクリプトが止めます。llama.cpp の Vulkan のシェーダーを作る道具が、出力先の下 211 文字の深さで設定され、パスが 260 文字以上になるとコンパイラが失敗するためです（llama-cpp-sys-2 0.1.161 で実測。限界は 48 文字で、一時ファイルの名前のために余裕を見て 40 にしています）。`C:\nb` のような短いフォルダを使います。
+- ビルドのあとに、exe が読み込む DLL（Vulkan の関数の一覧と DLL を探す場所の設定も）、インストーラーの雛形の行、同梱する WebView2 の署名、ライセンス表記が最新か、exe の版が `tauri.conf.json` と同じか、を確かめます。続けて `tools\launch_check.py` で起動を確かめ、インストーラーの隣に `SHA256SUMS-windows.txt` を書きます。
+- `-ModelsDir` には、起動の確認に使う 3 つのファイル（zenz のモデル、校正のモデル、`system.dic`）を平らに置いたフォルダを指します。名前と大きさは `tools/launch_check.py` の `EXPECTED` にあります。省くと環境変数 `NOGOJI_TEST_MODELS_DIR` を使い、それもなければリポジトリの中の `models` と `eval/.venv` を探します。どれもなければ止まります。
+- できたインストーラーは `C:\nogoji-build\release\bundle\nsis\nogoji_<版>_x64-setup.exe` です。署名はしていません。
+
+### 8.4 手で動かして確かめるとき
+
+- 環境変数 `NOGOJI_DATA_DIR` を、使い捨てのフォルダの絶対パスに向けてから起動します。モデルもその下の `models` に入ります。向けないと（相対パスや空の値も無視されます）、ふだん使っている `%APPDATA%\nogoji`（設定と単語）と `%LOCALAPPDATA%\nogoji\models`（モデル）を読み書きします。
+- インストーラーを試すときは、アンインストールの「アプリケーションデータを削除する」に気をつけます。印を付けると、`%APPDATA%\nogoji`（設定と単語）、`%LOCALAPPDATA%\nogoji\models`（モデル、数 GB）、`%APPDATA%\dev.nogoji.desktop` と `%LOCALAPPDATA%\dev.nogoji.desktop`（WebView2 のデータ）が消えます。`NOGOJI_DATA_DIR` は見ません。管理者として実行したときは何も消しません。ここまでは `app/src-tauri/windows/installer-hooks.nsh` のコードから読んだことです。実際に確かめたのは、印を付けないときに `%LOCALAPPDATA%\dev.nogoji.desktop` と `NOGOJI_DATA_DIR` のフォルダが残ることだけです。
