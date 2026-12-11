@@ -1,15 +1,20 @@
 # nogoji
 
-nogoji is a macOS menu-bar app that fixes typos in Japanese text you have selected.
-You press a shortcut (Control+Option+X by default), check the changes side by side, and press Enter to replace the text.
-It needs an Apple Silicon Mac with macOS 14 or later.
-Proofreading runs entirely on your Mac with local models; the network is used only to download the models and the dictionary (about 1.6 GB) on first run.
+nogoji is an app for macOS and Windows that fixes typos in Japanese text you have selected.
+You press a shortcut (Control+Option+X on macOS and Ctrl+Shift+X on Windows by default), check the changes side by side, and press Enter to replace the text.
+On macOS, it runs in the menu bar and needs an Apple Silicon Mac with macOS 14 or later.
+On Windows, it runs in the notification area and needs 64-bit (x64) Windows 10 version 1709 or later. The Windows version has been tested on one Windows 11 PC only.
+Proofreading runs entirely on your computer with local models.
+nogoji itself uses the network only to download the models and the dictionary (about 1.6 GB) on first run.
+On Windows, WebView2's own background traffic is turned off; this was measured on one PC only (see 通信とプライバシー).
+On Windows, if the WebView2 runtime is missing, the installer runs Microsoft's WebView2 setup, which downloads it from Microsoft.
 The rest of this README is in Japanese.
 
 ## できること
 
 nogoji は、選んだ日本語の文章の打ち間違いを直すアプリです。
-直すためのモデルは、Mac の中で動きます。
+Mac と Windows で使えます。
+直すためのモデルは、パソコン（Mac か Windows）の中で動きます。
 
 ショートカットを押すと、nogoji のウィンドウが開きます。
 ウィンドウには、元の文章と修正後の文章が左右に並びます。
@@ -51,21 +56,57 @@ nogoji は、次の 6 種類の誤りを直します。
 
 ## 動作環境
 
+| 項目 | Mac | Windows |
+| --- | --- | --- |
+| パソコン | Apple Silicon | 64 ビット（x64） |
+| OS | macOS 14 以降 | Windows 10 バージョン 1709 以降（Windows 11 を含む） |
+| GPU | 条件はありません | なくても動きます。ただし修正が遅くなります（下の「Windows の GPU」） |
+| WebView2（ウィンドウを表示する Microsoft の部品） | いりません | 必要です。入っていなければ、インストーラーが入れます（「インストール（Windows）」） |
+
+次の 3 つは、Mac と Windows で同じです。
+
 | 項目 | 条件 |
 | --- | --- |
-| Mac | Apple Silicon |
-| macOS | 14 以降 |
 | ダウンロードする量 | 約 1.6 GB（1,649,142,384 バイト） |
 | ディスクの空き | ダウンロードの間は約 2.2 GB 必要です |
 | ダウンロード後に使う量 | 約 1.8 GB（モデルと辞書） |
 
-## インストール
+Windows 10 バージョン 1709 より古い Windows では、インストーラーが「nogoji には Windows 10 バージョン 1709 以降が必要です。」と表示して止まります。
+
+### Windows の GPU
+
+nogoji は、Vulkan に対応した GPU があれば、その GPU でモデルを動かします。
+Vulkan は、アプリが GPU を使うためのしくみの 1 つです。ふつうは GPU のドライバと一緒に入ります。
+
+Vulkan で使える GPU が見つからないときは、CPU でモデルを動かします。
+例えば、Vulkan のファイル（`vulkan-1.dll`）がないときや、そのファイルが古いときです。
+このときは、文章の修正に数秒かかります。
+設定ウィンドウと「nogoji の準備」ウィンドウには、「GPU が見つからないため、文章の修正に数秒かかります。」と出ます。
+
+### Windows 版を試した環境
+
+Windows 版を試したのは、次の 1 台だけです。
+
+- Windows 11 Home 26H2（ビルド 26300）
+- GPU: NVIDIA GeForce RTX 3080 Ti
+
+次の環境では、まだ試していません。
+
+- Windows 10
+- Vulkan のファイルがないパソコン
+- WebView2 が入っていないパソコン（インストーラーが WebView2 を入れる流れ）
+- AMD や Intel の GPU（CPU に内蔵の GPU を含みます）
+- Microsoft Word と Excel での修正
+- ブラウザで実際にダウンロードしたインストーラー（下の SmartScreen の文言は、ダウンロードしたファイルとして印が付いたコピーを、エクスプローラーから開いて確かめました）
+- PowerShell 7 での SHA-256 の確認（Windows PowerShell 5.1 で確かめました）
+
+## インストール（Mac）
 
 ### 1. ダウンロードと確認
 
 [Releases](https://github.com/ykich/nogoji/releases) から、次の 2 つを同じフォルダにダウンロードします。
 
-- `nogoji_0.3.0_aarch64.dmg`
+- `nogoji_0.4.0_aarch64.dmg`
 - `SHA256SUMS.txt`
 
 ダウンロードしたフォルダで、ターミナルから次のコマンドを実行します。
@@ -76,7 +117,7 @@ cd ~/Downloads
 shasum -a 256 -c SHA256SUMS.txt
 ```
 
-`nogoji_0.3.0_aarch64.dmg: OK` と出れば問題ありません。
+`nogoji_0.4.0_aarch64.dmg: OK` と出れば問題ありません。
 `FAILED` と出たときは、その dmg を開かずに削除してください。
 
 ### 2. アプリケーションフォルダへの移動
@@ -134,18 +175,155 @@ nogoji には、アクセシビリティの許可が必要です。
 1. 一覧の nogoji を選び、「-」で一覧から消します。
 2. 「+」を押し、アプリケーションフォルダの nogoji を足し直します。
 
+## インストール（Windows）
+
+### 1. ダウンロードと確認
+
+[Releases](https://github.com/ykich/nogoji/releases) から、次の 2 つを同じフォルダにダウンロードします。
+
+- `nogoji_0.4.0_x64-setup.exe`（インストーラー）
+- `SHA256SUMS-windows.txt`
+
+Windows 版の SHA-256 の値は、Mac 版の `SHA256SUMS.txt` とは別のファイル `SHA256SUMS-windows.txt` にあります。
+
+ダウンロードしたフォルダで、PowerShell から次のコマンドを実行します。
+インストーラーが改ざんされていないかを確かめるためです。
+PowerShell は、スタートメニューで「PowerShell」と検索すると開けます。
+
+```powershell
+cd $HOME\Downloads
+$file = 'nogoji_0.4.0_x64-setup.exe'
+$line = Select-String -Path .\SHA256SUMS-windows.txt -Pattern $file -SimpleMatch
+(Get-FileHash -Algorithm SHA256 $file).Hash -eq ($line.Line -split ' ')[0]
+```
+
+このコマンドは、インストーラーの SHA-256 を計算し、`SHA256SUMS-windows.txt` に書かれた値と比べます。
+SHA-256 は、ファイルの中身から計算する値です。中身が 1 バイトでも違えば、別の値になります。
+
+`True` と出れば問題ありません。
+`False` と出たときは、そのインストーラーを実行せずに削除してください。
+このコマンドは、Windows PowerShell 5.1（Windows に最初から入っているもの）で確かめました。
+
+### 2. インストール
+
+1. `nogoji_0.4.0_x64-setup.exe` をダブルクリックします。
+2. Windows の SmartScreen が警告を出します。
+   下の「SmartScreen の警告」の手順で進みます。
+3. インストーラーの画面は、次の順に出ます。
+   1. 「nogoji セットアップへようこそ」
+   2. 「インストール先の選択」
+      インストール先のフォルダは、変えずにそのまま進みます（理由は下の「インストール先とサインイン時の起動」）。
+      約 66 MB の空きが必要です。
+   3. インストール中の画面
+   4. 「インストールの完了」
+   5. 「nogoji セットアップの完了」
+4. 最後の「nogoji セットアップの完了」の画面には、チェックボックスが 2 つあります。
+   どちらも、最初からオンです。
+   - 「nogoji を実行(R)」: オンのままなら、インストーラーを閉じると nogoji が起動します。
+   - 「デスクトップショートカットを作成する」: オンのままなら、デスクトップに nogoji のショートカットを作ります。
+
+   いらないほうは、外せます。
+5. 次からは、スタートメニューの nogoji から起動します。
+   スタートメニューの項目は、チェックボックスに関係なく、いつも作ります。
+
+- 管理者の権限はいりません。
+  nogoji は、いまサインインしているユーザーだけに入ります。
+- 既定のインストール先は `%LOCALAPPDATA%\nogoji` です。
+  `%LOCALAPPDATA%` は、ユーザーごとにアプリのデータを置く Windows のフォルダです。ふつうは `C:\Users\<ユーザー名>\AppData\Local` です。
+- 前のバージョンが入っているパソコンに入れると、「既にインストールされています」の画面が出ます。
+  この画面では、「コンポーネントの追加・再インストール」が最初から選ばれています。
+  そのまま進みます。
+
+nogoji は、起動するとタスクバーの右下（通知領域）にアイコンを出します。
+試したパソコン（Windows 11）では、アイコンはタスクバーにそのまま出ました。
+ほかのパソコンでは、アイコンが隠れていることがあります。
+そのときは、タスクバーの右端の「^」を押して、nogoji のアイコンを探します。
+
+#### SmartScreen の警告
+
+SmartScreen は、知られていないアプリの実行を止める Windows の機能です。
+nogoji のインストーラーには署名がないため、この警告が出ます（「公証と署名」）。
+
+警告のウィンドウには、次のように出ます。
+
+- タイトル: 「Windows によって PC が保護されました」
+- 本文: 「Microsoft Defender SmartScreen は認識されないアプリの起動を停止しました。このアプリを実行すると、PC が危険にさらされる可能性があります。」
+- ボタン: 最初は「実行しない」だけです。
+
+次の手順は、「1. ダウンロードと確認」のコマンドで `True` と出たときだけ行ってください。
+
+1. 「詳細情報」を押します。
+   「アプリ: nogoji_0.4.0_x64-setup.exe」と「発行元: 不明な発行元」が出ます。
+   「実行」のボタンも出ます。
+2. 「アプリ:」の名前が、ダウンロードしたファイルの名前と同じかを確かめます。
+3. 「実行」を押します。
+
+- ファイルの開き方によっては、SmartScreen の代わりに、古い形の警告が出ることがあります。
+  タイトルは「開いているファイル - セキュリティの警告」です。
+  本文は「発行元を確認できませんでした。このソフトウェアを実行しますか?」です。
+  ボタンは「実行(R)」と「キャンセル」です。
+  このときも、`True` と出たときだけ「実行(R)」を押してください。
+- ダウンロードのときに、ブラウザが自分の警告を出すことがあります。
+  その文言は、確かめていません。
+
+### 3. モデルのダウンロード
+
+最初に起動すると、「nogoji の準備」ウィンドウが開きます。
+手順とボタンは、Mac と同じです（「インストール（Mac）」の「4. モデルのダウンロード」）。
+Mac と違うのは、次の点です。
+
+- 「あとで」で閉じたときは、通知領域の nogoji のアイコンから「モデルをダウンロード…」を選びます。
+- モデルと辞書は `%LOCALAPPDATA%\nogoji\models` に保存します。
+- このウィンドウには、クリップボードの履歴（Win+V）についての注意も出ます（「通信とプライバシー」）。
+
+Windows には、Mac のアクセシビリティの許可にあたる手順はありません。
+
+### インストール先とサインイン時の起動
+
+「サインイン時に起動する」は、nogoji を次のどちらかに入れたときだけ使えます。
+これは Mac の「ログイン時に起動する」にあたる設定です。
+
+- `%LOCALAPPDATA%\nogoji`（インストーラーの既定）
+- 次の 3 つのフォルダの、すぐ下のフォルダ（例: `%LOCALAPPDATA%\Programs\nogoji`）
+  - `%LOCALAPPDATA%\Programs`
+  - Program Files（ふつうは `C:\Program Files`）
+  - Program Files (x86)（ふつうは `C:\Program Files (x86)`）
+
+ほかの場所に入れたときは、設定ウィンドウで「サインイン時に起動する」を押しても、オンになりません。
+そのとき nogoji は、既定のフォルダの場所を示し、いったんアンインストールしてそこに入れ直すよう案内します。
+
+上の場所でも、次のときは使えません。
+
+- フォルダを、このパソコンのほかのユーザーも書き換えられるとき
+- フォルダが OneDrive などで同期されているとき
+- フォルダのすぐ中のファイルとフォルダが、合わせて 1,000 個を超えるとき
+- ネットワークの場所や、取り外せるドライブにあるとき
+- nogoji.exe の名前を変えたときや、フォルダの中にリンクがあるとき
+
+前にアンインストールしたときに、インストール先の記録が残ることがあります（「アプリケーションデータを削除する」を選ばなかったときと、管理者として実行したとき）。
+そのときは、インストーラーは前のインストール先を最初に示します。
+前のインストール先が既定と違うときは、`%LOCALAPPDATA%\nogoji` に書き直してください。
+
+### WebView2
+
+WebView2 は、nogoji のウィンドウを表示するための Microsoft の部品です。
+Windows 11 と、更新している Windows 10 には、ふつう入っています。
+
+- 入っていないときは、インストーラーが、中に含む Microsoft の WebView2 のセットアップを実行します。
+  このセットアップが、WebView2 を Microsoft からダウンロードして入れます。
+- WebView2 が入っておらず、さらに一時フォルダ（`%TEMP%`）のパスに空白が含まれるときは、インストーラーは止まります。
+  このときは、Microsoft の配布ページから「WebView2 ランタイム」を入れてから、もう一度インストーラーを実行してください。
+
 ## 使い方
 
 1. ほかのアプリで、直したい文章を選びます。
-2. Control+Option+X（⌃⌥X）を押します。
+2. ショートカットを押します。既定は、Mac が Control+Option+X（⌃⌥X）、Windows が Ctrl+Shift+X です。
 3. nogoji のウィンドウで、変更を確かめます。
 4. Enter で置き換えます。やめるときは Esc を押します。
 
-nogoji は、選んだ文章を ⌘C で読み取り、修正後の文章を ⌘V で貼り付けます。
+nogoji は、選んだ文章を ⌘C で読み取り、修正後の文章を ⌘V で貼り付けます（Windows では Ctrl+C と Ctrl+V）。
 クリップボードの中身は、貼り付けたあとに元へ戻します。
-
-Windows では、選んだ文章を Ctrl+C でコピーします。
-クリップボードの中身は元へ戻しますが、クリップボードの履歴（Win+V）がオンなら、選んだ文章はそこに残ります。
+Windows では、クリップボードの履歴（Win+V）がオンなら、選んだ文章はそこに残ります。
 くわしくは「通信とプライバシー」を見てください。
 
 直すところがないときは、ウィンドウに「修正なし」と出ます。
@@ -153,19 +331,37 @@ Enter か Esc で閉じます。
 
 ### ウィンドウのキー
 
-| キー | 動き |
+| キー（Mac） | キー（Windows） | 動き |
+| --- | --- | --- |
+| Enter | Enter | 修正後の文章で置き換えます |
+| Esc | Esc | やめます |
+| ⌘E | Ctrl+E | 手で修正します。修正後の文章を、自分で正しい文に書き直せます |
+| ⌘Enter | Ctrl+Enter | 手で修正した文章で置き換えます（手で修正しているとき） |
+| Esc（手で修正しているとき） | Esc（手で修正しているとき） | 手で修正するのをやめ、結果の表示に戻ります |
+
+### Windows で修正しないところ
+
+Windows では、次の場所では修正しません。
+ショートカットを押すと、nogoji は理由をウィンドウに表示します。
+
+| 場所 | 理由 |
 | --- | --- |
-| Enter | 修正後の文章で置き換えます |
-| Esc | やめます |
-| ⌘E | 手で修正します。修正後の文章を、自分で正しい文に書き直せます |
-| ⌘Enter | 手で修正した文章で置き換えます（手で修正しているとき） |
-| Esc（手で修正しているとき） | 手で修正するのをやめ、結果の表示に戻ります |
+| コマンドプロンプト、PowerShell、Windows Terminal などのターミナル | Ctrl+C で、実行中の処理が止まることがあるため |
+| リモートデスクトップや仮想マシンの画面 | キー操作が別のパソコンに届くため |
+| 管理者として動いているアプリ | nogoji が送るキー操作を、Windows が届けないことがあるため |
+
+- パスワードなどを入力する欄でも、修正しません。
+- どのアプリか、管理者として動いているか、パスワードの欄かを確かめられなかったときも、修正しません。
+- ターミナル、リモートデスクトップ、仮想マシンかどうかは、よく使われるアプリの名前で見分けます。
+  名前を変えたアプリや一覧にないアプリは、見分けられないことがあります。
+  VS Code の中のターミナルも、見分けられません。
+  これらの中では、nogoji を使わないでください。
 
 ### 何も選んでいないとき
 
 既定では、何も選ばずにショートカットを押しても、何も起きません。
 
-設定の「何も選んでいないときは、入力欄の全文を修正する」をオンにすると、nogoji はカーソルのある入力欄の文章を ⌘A ですべて選び、それを修正します。
+設定の「何も選んでいないときは、入力欄の全文を修正する」をオンにすると、nogoji はカーソルのある入力欄の文章を ⌘A（Windows は Ctrl+A）ですべて選び、それを修正します。
 
 - 入力欄でないところでは、全文を選びません。理由をウィンドウに短く表示します。
 - パスワードの欄では使えません。
@@ -192,7 +388,11 @@ nogoji は、修正の最後に、ふつうはひらがなで書く語をひら�
 - オフにするには、設定ウィンドウの「ひらがなで書くのがふつうの語を、ひらがなにする」を外します。
   `config.toml` の `kana_style` を `false` にしても同じです。
 
-### メニューバーのメニュー
+### アイコンのメニュー
+
+nogoji のアイコンを押すと、メニューが出ます。
+アイコンは、Mac ではメニューバー、Windows ではタスクバーの右下（通知領域）にあります。
+メニューの項目は、Mac と Windows で同じです。
 
 | 項目 | 内容 |
 | --- | --- |
@@ -205,21 +405,71 @@ nogoji は、修正の最後に、ふつうはひらがなで書く語をひら�
 
 | 項目 | 内容 | 既定 |
 | --- | --- | --- |
-| ショートカット | 「変更」を押してから、新しい組み合わせを押します。Control、Option、Command のどれかと、ほかのキーの組み合わせです | ⌃⌥X |
+| ショートカット | 「変更」を押してから、新しい組み合わせを押します。Mac は Control、Option、Command のどれか、Windows は Ctrl、Alt、Win のどれかと、ほかのキーの組み合わせです | Mac: ⌃⌥X、Windows: Ctrl+Shift+X |
 | 修正の強さ | 同じ読みの漢字の取り違えを、どのくらい積極的に直すかです。「控えめ」は正しい文をなるべく変えません。「強め」はもっと直しますが、正しい文を変えることも少し増えます | 強め |
 | 英語のまま残す語 | 全文ローマ字のとき、ここにある語は打ったまま残します | なし |
 | ひらがなにする語 | ひらがなで書くのがふつうの語を、ひらがなにします（上の「ひらがなにする語」） | オン |
 | 選んでいないとき | 何も選んでいないときは、入力欄の全文を修正します | オフ |
-| 起動 | ログイン時に起動します | オフ |
+| 起動 | Mac はログイン時、Windows はサインイン時に起動します（Windows で使える場所は「インストール（Windows）」の「インストール先とサインイン時の起動」） | オフ |
 | このアプリについて | バージョンとライセンスを表示します | |
 
-設定ファイル `~/Library/Application Support/nogoji/config.toml` でも設定を変えられます。
+設定ファイル `config.toml` でも設定を変えられます。
 書き換えたあとは、nogoji を起動し直してください。
+
+| OS | 設定ファイルの場所 |
+| --- | --- |
+| Mac | `~/Library/Application Support/nogoji/config.toml` |
+| Windows | `%APPDATA%\nogoji\config.toml` |
+
+`%APPDATA%` は、ユーザーごとの設定を置く Windows のフォルダです。ふつうは `C:\Users\<ユーザー名>\AppData\Roaming` です。
+
+### Windows で config.toml にパスを書くとき
+
+- フォルダの区切りは `/` で書きます（例: `models_dir = "D:/nogoji-models"`）。
+- `\` で書くときは、`'` で囲むか（例: `models_dir = 'D:\nogoji-models'`）、`\\` と 2 つ重ねます（例: `models_dir = "D:\\nogoji-models"`）。
+- `"` で囲んだ中に `\` を 1 つだけ書くと、設定ファイルが読めなくなるか、別の文字として読まれます。
+
+### モデルを別の場所に置くとき（models_dir）
+
+`config.toml` の `models_dir` で、モデルと辞書を置くフォルダを変えられます。
+Mac と Windows で同じです。
+
+- `models_dir` で別の場所を指定すると、nogoji はそこにはダウンロードしません。
+  そこに自分で置いたモデルと辞書を使います。
+- ほかのユーザーがモデルのファイルやフォルダを置き換えられる場所では、モデルを読み込みません。
+
+Windows では、さらに次の場所も使えません。
+
+- 外付けのドライブや、ネットワークの場所
+- OneDrive などで同期しているフォルダ
+
+Mac でも、外付けのドライブでは使えないことがあります。
+
+Windows で既定の場所（`%LOCALAPPDATA%\nogoji\models`）を使うときは、`models_dir` を書かないでください。
+同じ場所を書くと、別の場所として扱われ、ダウンロードしないことがあります。
+
+### 困ったとき: GPU のドライバのせいで nogoji が落ちる・動かない
+
+GPU のドライバの不具合で、nogoji が落ちたり動かなかったりすることがあります。
+そのときは、GPU を使わないように設定できます。
+Mac と Windows で同じです。
+
+1. nogoji を終了します。
+2. `config.toml` の `gpu_enabled` を `false` にします。
+   この行がないときは、`gpu_enabled = false` の 1 行を足します（`[` で始まる行があれば、それより前に書きます）。
+3. nogoji を起動します。
+
+- モデルを CPU で動かすので、文章の修正に数秒かかります。
+- この設定は、設定ウィンドウにはありません。
+- 設定ウィンドウには、「設定ファイルで GPU を使わないようにしているため、文章の修正に数秒かかります。」と出ます。
+- 元に戻すときは、`gpu_enabled` を `true` にして、nogoji を起動し直します。
 
 ## 通信とプライバシー
 
-nogoji がネットワークを使うのは、最初にモデルと辞書をダウンロードするときだけです。
+nogoji のアプリがネットワークを使うのは、最初にモデルと辞書をダウンロードするときだけです。
+Mac と Windows で同じです。
 「ダウンロードする」を押すまで、通信しません。
+Windows の WebView2 の通信については、下の測った結果を見てください。
 
 | ファイル | ダウンロード元 | 大きさ |
 | --- | --- | --- |
@@ -237,10 +487,44 @@ nogoji がネットワークを使うのは、最初にモデルと辞書をダ�
   nogoji は選んだ文章を Ctrl+C でコピーします。
   そのため文章は、クリップボードの履歴（Win+V）がオンなら、そこに残ります。
   クラウドのクリップボードがオンなら、ほかのデバイスにも送られます。
+  nogoji が自分でクリップボードに書くもの（修正後の文章と、元に戻すクリップボードの中身）には、履歴とクラウドのクリップボードに入れないための印を付けています。
+  選んだ文章のコピーは元のアプリが書くので、この印は付きません。
+- Windows の nogoji のインストーラーは、自分では通信しません。
+  WebView2 が入っていないときだけ、インストーラーは、中に含む Microsoft の WebView2 のセットアップを実行します。
+  このセットアップが、Microsoft から WebView2 をダウンロードします。
+  このとき通信するのは Microsoft のプログラムで、通信の相手も Microsoft です。
+- Windows の nogoji は、画面を Microsoft の WebView2 で表示します。
+  WebView2 は、何も指定しないと、nogoji とは関係なく Microsoft と通信します（部品の更新の確認など）。
+  nogoji は、WebView2 を起動するときに、この通信を止める指定を付けています。
+  WebView2 の SmartScreen（開くページが安全かを Microsoft に問い合わせる機能）も、オフにしています。
+  1 台のパソコン（WebView2 ランタイム 158.0.4370.61）で 15 分間測り、nogoji の WebView2 からの通信が 0 件であることを確かめました。
+  ほかのバージョンの WebView2 で同じになるかは、確かめていません。
+- Windows では、次の 4 つを nogoji から止められません。
+  通信するのは Windows と Microsoft のプログラムで、nogoji ではありません。
+  - WebView2 ランタイムの自動更新。
+    Microsoft が、nogoji とは関係なく更新します。
+  - Windows の診断データ。
+    Windows の「設定」>「プライバシーとセキュリティ」>「診断とフィードバック」の「診断データ」の設定に従います。
+  - クラッシュの報告。
+    Microsoft の文書では、nogoji や WebView2 が異常終了すると、Windows がその記録を Microsoft に送ることがあります。
+    送るかどうかと、送る中身は、上の「診断データ」の設定に従います。
+    nogoji は、異常終了したときの通信を測っていません。
+    「オプションの診断データ」を送る設定のときは、異常終了したときのメモリの中身が記録に入ることがあります。
+    そのとき、nogoji が扱っていた文章が含まれる可能性があります。
+    nogoji 自身は、クラッシュの報告を送りません。開発者にも届きません。
+  - インストーラーを実行するときの SmartScreen。
+    これは Windows の機能です。
+    Microsoft の説明では、Windows は、確かめるためにファイルの情報（ファイル名や、中身のハッシュなど）を Microsoft に送ります。
+- Mac でも、クラッシュの報告は macOS の設定に従います。
+  「システム設定」>「プライバシーとセキュリティ」>「解析と改善」の「Mac解析を共有」がオンのとき、macOS は、アプリが異常終了した記録を Apple に送ります。
+  nogoji 自身は、クラッシュの報告を送りません。
 - 利用状況の送信（テレメトリー）はしません。
-- 更新の自動確認もしません。
+- 更新の自動確認もしません。Mac と Windows で同じです。
+  新しいバージョンは、[Releases](https://github.com/ykich/nogoji/releases) のページでだけお知らせします。
 
 ## 公証と署名
+
+### Mac
 
 nogoji の作者は、有料の Apple Developer Program に登録していません。
 そのため、nogoji は Apple の公証を受けていません。
@@ -248,7 +532,13 @@ nogoji の作者は、有料の Apple Developer Program に登録していませ
 - nogoji は、自己署名の証明書「nogoji release」で署名しています。
 - 同じ証明書で署名した更新版なら、アクセシビリティの許可は更新後も残ります。
 
-## アンインストール
+### Windows
+
+- インストーラー（`nogoji_0.4.0_x64-setup.exe`）と、その中の `nogoji.exe` には、署名をしていません。
+- そのため、SmartScreen が警告を出します（「インストール（Windows）」の「2. インストール」）。
+- ファイルが改ざんされていないかは、SHA-256 で確かめます（「インストール（Windows）」の「1. ダウンロードと確認」）。
+
+## アンインストール（Mac）
 
 1. 「ログイン時に起動する」をオンにしていたら、設定ウィンドウの「起動」でオフにします。
    nogoji をもう開けないときは、`~/Library/LaunchAgents/dev.nogoji.desktop.plist` を削除します。
@@ -286,14 +576,91 @@ nogoji を入れ直すと、もう一度ダウンロード（約 1.6 GB）が必
 
 `config.toml` の `models_dir` でモデルを別の場所に置いたときは、その場所も自分で削除してください。
 
+## アンインストール（Windows）
+
+1. 通知領域の nogoji のアイコンから「終了」を選びます。
+   終了していなくても、アンインストーラーが nogoji を終了するかを聞きます（下の注意）。
+2. 「設定」>「アプリ」>「インストールされているアプリ」を開きます。
+3. nogoji の「…」を押し、「アンインストール」を押します。
+   インストールしたフォルダの `uninstall.exe` を実行しても同じです。
+4. 「nogoji のアンインストール」の画面が出ます。
+   「nogoji をこのコンピュータから削除します。」と出ます。
+5. 「アプリケーションデータを削除する」を選ぶかどうかを決めます（下の表）。
+   このチェックボックスは、最初は外れています。
+6. 「アンインストール(U)」を押します。
+   やめるときは「キャンセル」を押します。
+7. 「アンインストールの完了」の画面に「アンインストールに成功しました。」と出たら、「閉じる(C)」を押します。
+
+- 2 と 3 の画面の名前は、Windows 11 のものです。
+  Windows 10 では試していません。名前や手順が違うことがあります。
+- nogoji が動いているときは、「nogoji は動作中です。「OK」を押すと動作中のプログラムを終了します。」と出ます。
+  「OK」を押すと、アンインストーラーが nogoji を終了します。
+- 「アンインストールの完了」の画面の進み具合のバーは、最後まで進まずに止まることがあります（7 割ほど）。
+  それでも、アンインストールは終わっています。
+
+「アプリケーションデータを削除する」を選ばなかったときも、アンインストーラーは次のものを削除します。
+
+- インストール先のフォルダの中の、nogoji のプログラムのファイル
+  フォルダそのもの（既定は `%LOCALAPPDATA%\nogoji`）は、空になったときだけ消えます。
+  モデルの既定の場所（`%LOCALAPPDATA%\nogoji\models`）はこのフォルダの中にあるので、モデルを残したときは、フォルダも残ります。
+  自分でファイルを置いていたときも、フォルダが残ります。
+- スタートメニューとデスクトップのショートカット
+- 「インストールされているアプリ」の一覧の nogoji
+- 「サインイン時に起動する」の登録
+
+| 「アプリケーションデータを削除する」 | 削除するもの |
+| --- | --- |
+| 選ぶ | 下の表の 3 つと、インストール先とインストーラーの言語の記録（レジストリの `HKEY_CURRENT_USER\Software\nogoji\nogoji`） |
+| 選ばない | 下の表の 3 つも、レジストリの記録も削除しません |
+
+| 削除するもの | 場所 |
+| --- | --- |
+| 設定と「英語のまま残す語」 | `%APPDATA%\nogoji` |
+| ダウンロードしたモデルと辞書（約 1.8 GB） | `%LOCALAPPDATA%\nogoji\models` |
+| WebView2 のデータ | `%APPDATA%\dev.nogoji.desktop` と `%LOCALAPPDATA%\dev.nogoji.desktop` |
+
+- 選ばなかったときは、インストール先の記録も残ります。
+  次にインストールするとき、インストーラーは前のインストール先を最初に示します。
+- `config.toml` の `models_dir` で別の場所に置いたモデルには、アンインストーラーは触れません。
+  その場所は、自分で削除してください。
+- フォルダの中のリンク（ジャンクションやシンボリックリンク）は、リンクだけを消します。
+  リンク先のファイルは消しません。
+  ジャンクションは、別のフォルダを指す Windows のリンクです。
+- アンインストーラーを管理者として実行したときは、「アプリケーションデータを削除する」を選んでも、データを削除しません。
+  このときは「管理者として実行されたため、設定とモデルは残しました。通常の権限でアンインストールすると削除できます。」と表示します。
+  インストール先の記録も残ります。
+  ユーザーアカウント制御（UAC）をオフにしているときや、Administrator アカウントで使っているときも、同じく削除しません。
+- 「アプリケーションデータを削除する」を選んだときに、削除できなかったフォルダがあれば、最後にその一覧を表示します。
+  ネットワークの場所にあるフォルダなど、安全のために削除しなかったフォルダも、この一覧に出ます。
+  必要なら、自分で削除してください。
+
+注意: モデルと辞書を削除すると、nogoji を入れ直したときに、もう一度ダウンロード（約 1.6 GB）が必要です。
+設定と「英語のまま残す語」も元に戻せません。
+
+### データのフォルダの中身（Windows）
+
+| 場所 | ファイル | 中身 |
+| --- | --- | --- |
+| `%APPDATA%\nogoji` | `config.toml` | 設定（`config.toml.bak` があることもあります） |
+| `%APPDATA%\nogoji` | `words.txt` | 「英語のまま残す語」 |
+| `%APPDATA%\nogoji` | `window-state.json` | ウィンドウの大きさ |
+| `%LOCALAPPDATA%\nogoji` | `models\` | ダウンロードしたモデルと辞書（約 1.8 GB） |
+
+モデルは、設定とは別の `%LOCALAPPDATA%` に置きます。
+`%LOCALAPPDATA%` の中身は、ほかのパソコンへ移りません（移動プロファイルを使っていても移りません）。
+
 ## ライセンス
 
 nogoji は MIT ライセンスです。全文は [LICENSE](LICENSE) にあります。
 
-ほかのソフトウェアのライセンスは、次の 2 か所で読めます。
+ほかのソフトウェアのライセンスは、次の場所で読めます。
 
-- 設定ウィンドウの「このアプリについて」>「ライセンスの全文を開く」
-- `nogoji.app/Contents/Resources/THIRD_PARTY_NOTICES.txt`
+- 設定ウィンドウの「このアプリについて」>「ライセンスの全文を開く」（Mac・Windows）
+- Mac: `nogoji.app/Contents/Resources/THIRD_PARTY_NOTICES.txt`
+- Windows: インストールしたフォルダの `THIRD_PARTY_NOTICES.txt`（既定は `%LOCALAPPDATA%\nogoji\THIRD_PARTY_NOTICES.txt`）
+
+Windows 版の一覧は、Mac 版とは別のものです。
+Windows 版だけに入る部品（Vulkan と WebView2 の SDK の一部など）を含みます。
 
 モデルと辞書は、アプリには入っていません。
 最初の起動のときに、元の配布元からダウンロードします。
