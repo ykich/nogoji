@@ -56,8 +56,11 @@ tools/release_build.sh
 | 場所 | 中身 |
 | --- | --- |
 | `macos/nogoji.app` | 署名済みのアプリ |
-| `dmg/nogoji_0.3.0_aarch64.dmg` | 配布用の dmg |
+| `dmg/nogoji_0.4.0_aarch64.dmg` | 配布用の dmg |
 | `dmg/SHA256SUMS.txt` | dmg のハッシュ。利用者が改ざんを確かめるのに使う |
+
+Windows のインストーラーは、Windows のパソコンで別に作ります（`app/TESTING.md` の「8. Windows でのビルド」）。
+リリースには、インストーラー（`nogoji_0.4.0_x64-setup.exe`）と、そのハッシュのファイル `SHA256SUMS-windows.txt` も載せます。
 
 スクリプトは次の順に確認し、1つでも失敗すると止まります。
 
