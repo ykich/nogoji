@@ -179,7 +179,7 @@ RUST_STD_TITLE = "Rust standard library (std, core, alloc)"
 RUST_STD_LICENSE = "MIT OR Apache-2.0"
 RUST_STD_URL = "https://github.com/rust-lang/rust"
 # Wording of "COPYRIGHT-library.html" in the Rust toolchain's share/doc/rust
-# (rustc 1.100.0): "Copyright: The Rust Project Developers (see
+# (rustc 1.100.1): "Copyright: The Rust Project Developers (see
 # https://thanks.rust-lang.org)".
 RUST_STD_COPYRIGHT = "Copyright (c) The Rust Project Developers"
 RUST_STD_NOTE = """\
