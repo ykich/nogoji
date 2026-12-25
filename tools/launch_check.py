@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch check: starts the debug nogoji binary on a scratch data folder and
+r"""Launch check: starts the debug nogoji binary on a scratch data folder and
 reads its log. Stdlib only. See app/E2E.md (C).
 
     python3 tools/launch_check.py                  # build, then both scenarios

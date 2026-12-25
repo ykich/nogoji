@@ -278,9 +278,10 @@ mod tests {
     }
 
     /// Not TOML: quotes in comments and in one-line strings do not open a
-    /// multi-line string, and only spaces and tabs count as indentation.
+    /// multi-line string, and only spaces and tabs count as whitespace
+    /// around the key (before a table header, a full-width space does too).
     #[test]
-    fn the_line_based_fallback_ignores_quotes_outside_multi_line_strings() {
+    fn the_line_based_fallback_handles_quotes_comments_and_indentation() {
         let cases = [
             // `'''` in comment lines: the header is still a header.
             (
@@ -314,6 +315,11 @@ mod tests {
             ("strength = strong\ngpu_enabled =\u{3000}false\n", false),
             // Tabs are.
             ("strength = strong\n\tgpu_enabled\t=\tfalse\t# CPU\n", true),
+            // A header indented with a full-width space is still a header.
+            (
+                "strength = strong\n\u{3000}[models]\ngpu_enabled = false\n",
+                false,
+            ),
         ];
         for (text, off) in cases {
             assert!(text.parse::<toml::Table>().is_err(), "{text:?}");
@@ -322,15 +328,11 @@ mod tests {
     }
 
     /// Not TOML: how the quote scanner closes, carries and reopens
-    /// multi-line strings, and a header indented with a full-width space.
+    /// multi-line strings, and that broken quotes neither panic nor turn
+    /// the GPU off.
     #[test]
-    fn the_line_based_fallback_follows_multi_line_strings() {
+    fn the_line_based_fallback_follows_multi_line_strings_and_broken_quotes() {
         let cases = [
-            // A header indented with a full-width space is still a header.
-            (
-                "strength = strong\n\u{3000}[models]\ngpu_enabled = false\n",
-                false,
-            ),
             // Closing with four and five quotes.
             (
                 "strength = strong\nnote = \"\"\"a\"\"\"\"\ngpu_enabled = false\n",
